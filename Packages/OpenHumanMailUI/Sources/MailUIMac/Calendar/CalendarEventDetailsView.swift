@@ -17,7 +17,8 @@ struct CalendarEventDetailsOverlay: View {
                 ScrollView(.vertical) {
                     CalendarEventDetailsView(details: details,
                                              onClose: { byKeyboard in model.closeEvent(keepsFocus: byKeyboard) },
-                                             onEdit: details.canOpenEditor ? { edit(details) } : nil)
+                                             onEdit: details.canOpenEditor ? { edit(details) } : nil,
+                                             onOpenInCalendar: details.canOpenEditor ? { openInCalendar(details) } : nil)
                 }
                 .frame(maxHeight: max(proxy.size.height - 2 * theme.space4, 160))
                 .fixedSize(horizontal: false, vertical: true)
@@ -29,7 +30,17 @@ struct CalendarEventDetailsOverlay: View {
         }
     }
 
+    // The details stay until the card opens over them; an event whose calendar can't change it here opens in Calendar
     private func edit(_ details: CalendarEventDetails) {
+        guard let window = router.environment.calendarWindow else { return }
+        Task {
+            let inPlace = await window.editInSidebar(details.event, calendarKey: details.calendarKey)
+            model.closeEvent(keepsFocus: inPlace)
+            if !inPlace { await window.openEditor(for: details.event, calendarKey: details.calendarKey) }
+        }
+    }
+
+    private func openInCalendar(_ details: CalendarEventDetails) {
         guard let window = router.environment.calendarWindow else { return }
         model.closeEvent()
         Task { await window.openEditor(for: details.event, calendarKey: details.calendarKey) }
@@ -40,6 +51,7 @@ struct CalendarEventDetailsView: View {
     let details: CalendarEventDetails
     var onClose: (_ byKeyboard: Bool) -> Void = { _ in }
     var onEdit: (() -> Void)?
+    var onOpenInCalendar: (() -> Void)?
     @Environment(\.theme) private var theme
     @AccessibilityFocusState private var titleFocused: Bool
 
@@ -59,11 +71,23 @@ struct CalendarEventDetailsView: View {
                     .padding(.leading, CalendarDraftEditor.iconColumn)
                     .accessibilityIdentifier("calendar.details.organizer")
             }
-            if let onEdit {
-                Button("Edit in Calendar", action: onEdit)
-                    .help("Opens this event in Calendar to change it")
-                    .padding(.leading, CalendarDraftEditor.iconColumn)
-                    .accessibilityIdentifier("calendar.details.edit")
+            if onEdit != nil || onOpenInCalendar != nil {
+                HStack(spacing: theme.space3) {
+                    if let onEdit {
+                        Button("Edit", action: onEdit)
+                            .help("Change this event here")
+                            .accessibilityIdentifier("calendar.details.edit")
+                    }
+                    if let onOpenInCalendar {
+                        Button("Open in Calendar", action: onOpenInCalendar)
+                            .buttonStyle(.link)
+                            .themeFont(theme.typeMeta)
+                            .lineLimit(1)
+                            .help("Opens this event in Calendar, with guests, alerts and more")
+                            .accessibilityIdentifier("calendar.details.openInCalendar")
+                    }
+                }
+                .padding(.leading, CalendarDraftEditor.iconColumn)
             }
         }
         .padding(theme.space4)
