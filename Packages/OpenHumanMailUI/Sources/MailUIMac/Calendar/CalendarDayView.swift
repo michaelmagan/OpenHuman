@@ -144,6 +144,9 @@ struct CalendarDayView: View {
                         let width = geometry.size.width
                         ZStack(alignment: .topLeading) {
                             hourLines(timeline, width: width, height: height)
+                            if picksAvailability {
+                                CalendarAvailabilityPicker(model: model, day: day, width: width, height: height)
+                            }
                             let beside = showsPicked && !timeline.conflicts.isEmpty
                             if let focus = timeline.focus, !showsPicked { focusSlot(focus, width: width, height: height) }
                             ForEach(timeline.blocks) { block in
@@ -247,6 +250,8 @@ struct CalendarDayView: View {
     }
 
     private var showsPicked: Bool { !compact && model.showsPickedTime }
+
+    private var picksAvailability: Bool { !compact && !showsPicked && model.suggestion != nil }
 
     private var pickedTransition: AnyTransition {
         reduceMotion ? .opacity : .scale(scale: 0.96, anchor: .center).combined(with: .opacity)

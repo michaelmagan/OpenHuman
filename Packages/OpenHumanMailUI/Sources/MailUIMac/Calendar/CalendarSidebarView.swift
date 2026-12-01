@@ -228,12 +228,12 @@ public struct CalendarSidebarView: View {
                 Task { await model.suggestTimes(for: live) }
             }
                 .disabled(model.isSuggesting)
-                .help("Up to 3 free 30-minute times in the next five working days, as text. Nothing is added to your calendar.")
+                .help("A few free times in the next working days, as text. Nothing is added to your calendar.")
                 .accessibilityIdentifier("calendar.suggestTimes")
         }
         if let suggestion = model.suggestion,
            !model.isForAnotherConversation(model.availabilityContext(for: availabilityComposer)) {
-            suggestionBox(suggestion)
+            CalendarAvailabilityBox(model: model, suggestion: suggestion, composer: availabilityComposer)
         } else if let note = model.suggestionNote {
             Text(note).themeFont(theme.typeMeta).foregroundStyle(theme.textWarning.color)
         }
@@ -247,103 +247,7 @@ public struct CalendarSidebarView: View {
         return session
     }
 
-    private func suggestionBox(_ suggestion: CalendarAvailability) -> some View {
-        let text = model.suggestionText(suggestion) ?? ""
-        let composer = availabilityComposer
-        let live = model.availabilityContext(for: composer)
-        let stale = model.staleReason(for: live)
-        let inserted = model.hasInsertedAvailability(in: composer)
-        return VStack(alignment: .leading, spacing: theme.space3) {
-            HStack(alignment: .center, spacing: theme.space2) {
-                Text("Suggested times").themeFont(theme.typeLabel).foregroundStyle(theme.textTertiary.color)
-                Spacer(minLength: 0)
-                if model.isSuggesting { ProgressView().controlSize(.mini) }
-                CalendarHeaderGlyph(symbol: "xmark", help: "Clear the suggested times", label: "Clear the suggested times") {
-                    model.clearSuggestion()
-                }
-                .accessibilityIdentifier("calendar.suggestion.clear")
-            }
-            Text(text).themeFont(theme.typeMeta).foregroundStyle(theme.textPrimary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .opacity(stale == nil ? 1 : 0.45)
-                .animation(.easeOut(duration: 0.2), value: stale)
-                .accessibilityIdentifier("calendar.suggestion.text")
-            if let stale { staleLine(stale, live: live) }
-            Toggle("Ignore conflicts", isOn: Binding(
-                get: { model.ignoreConflictsSetting.value },
-                set: { on in Task { await model.ignoreConflictsSetting.set(on); await model.suggestTimes(for: live) } }))
-                .accessibilityIdentifier("calendar.ignoreConflicts")
-            if let note = model.suggestionNote {
-                Text(note).themeFont(theme.typeCaption).foregroundStyle(theme.textWarning.color)
-            }
-            if inserted, let composer { insertedLine(composer, stale: stale != nil) }
-            HStack(spacing: theme.space3) {
-                Button("Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                }
-                if let composer, !inserted {
-                    Button("Insert in draft") { Task { await model.insertAvailability(into: composer) } }
-                        .help("Puts the times in the open draft  ⇧⌘A")
-                        .accessibilityIdentifier("calendar.insertAvailability")
-                }
-                Button("Other times") { Task { await model.suggestTimes(for: live, others: true) } }
-                    .disabled(model.isSuggesting)
-                    .help("Skips these times and offers the next free ones")
-                    .accessibilityIdentifier("calendar.suggestion.other")
-            }
-            Text("Text only: nothing is added to your calendar.")
-                .themeFont(theme.typeCaption).foregroundStyle(theme.textTertiary.color)
-        }
-        .padding(theme.space4)
-        .background(RoundedRectangle(cornerRadius: theme.radiusLG).fill(theme.bgWindow.color))
-        .overlay(RoundedRectangle(cornerRadius: theme.radiusLG)
-            .strokeBorder(theme.borderHairline.color, lineWidth: theme.borderWidthHairline))
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("calendar.suggestion")
-    }
-
     static let staleDelay: Duration = .milliseconds(450)
-
-    private func staleLine(_ stale: CalendarSidebarModel.StaleReason,
-                           live: CalendarSidebarModel.AvailabilityContext) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
-            Image(systemName: "clock.arrow.circlepath").accessibilityHidden(true)
-            Text(model.isSuggesting ? String(localized: "Finding times again…") : stale.text)
-                .fixedSize(horizontal: false, vertical: true)
-            if !model.isSuggesting {
-                Button("Update") { Task { await model.suggestTimes(for: live) } }
-                    .buttonStyle(.link)
-                    .accessibilityIdentifier("calendar.suggestion.update")
-            }
-        }
-        .themeFont(theme.typeCaption)
-        .foregroundStyle(theme.textWarning.color)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("calendar.suggestion.stale")
-    }
-
-    private func insertedLine(_ composer: ComposeSession, stale: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: theme.space3) {
-            Label("In your draft", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(theme.textSuccess.color)
-                .labelStyle(.titleAndIcon)
-            Spacer(minLength: 0)
-            Button("Replace") { Task { await model.insertAvailability(into: composer) } }
-                .buttonStyle(.link)
-                .help(stale ? "Puts the new times in place of the ones in the draft"
-                            : "Puts these times in place of the ones in the draft")
-                .accessibilityIdentifier("calendar.suggestion.replace")
-            Button("Remove") { model.removeInsertedAvailability(from: composer) }
-                .buttonStyle(.link)
-                .help("Takes the times out of the draft. ⌘Z in the draft puts them back.")
-                .accessibilityIdentifier("calendar.suggestion.remove")
-        }
-        .themeFont(theme.typeMeta)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("calendar.suggestion.inserted")
-    }
 
     @ViewBuilder
     private func pickedConflicts(_ timeline: CalendarDayTimeline) -> some View {
@@ -753,7 +657,7 @@ final class CalendarDayKeyView: NSView, TextInputHost {
     }
 }
 
-private struct CalendarHeaderGlyph: View {
+struct CalendarHeaderGlyph: View {
     let symbol: String
     let help: String
     let label: String
