@@ -332,26 +332,28 @@ final class GoogleCalendarSession: CalendarConnecting, Sendable {
     }
 }
 
-private final class FetchRelay: Sendable {
-    private let target = Mutex<(@Sendable (CalendarFetchRecord) -> Void)?>(nil)
+final class FetchRelay: Sendable {
+    private let target = Mutex<SendableBox<@Sendable (CalendarFetchRecord) -> Void>?>(nil)
 
     func set(_ handler: @escaping @Sendable (CalendarFetchRecord) -> Void) {
-        target.withLock { $0 = handler }
+        let box = SendableBox(handler)
+        target.withLock { $0 = box }
     }
 
     func send(_ record: CalendarFetchRecord) {
-        target.withLock { $0 }?(record)
+        target.withLock { $0 }?.value(record)
     }
 }
 
-private final class TokenEventRelay: Sendable {
-    private let target = Mutex<(@Sendable (TokenEvent) -> Void)?>(nil)
+final class TokenEventRelay: Sendable {
+    private let target = Mutex<SendableBox<@Sendable (TokenEvent) -> Void>?>(nil)
 
     func set(_ handler: @escaping @Sendable (TokenEvent) -> Void) {
-        target.withLock { $0 = handler }
+        let box = SendableBox(handler)
+        target.withLock { $0 = box }
     }
 
     func send(_ event: TokenEvent) {
-        target.withLock { $0 }?(event)
+        target.withLock { $0 }?.value(event)
     }
 }

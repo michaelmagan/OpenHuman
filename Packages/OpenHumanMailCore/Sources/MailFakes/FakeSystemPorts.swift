@@ -1,5 +1,6 @@
 import Foundation
 import MailModel
+import OpenHumanCore
 import Synchronization
 
 public final class FakeSystemNotifier: SystemNotifying, Sendable {
@@ -12,7 +13,7 @@ public final class FakeSystemNotifier: SystemNotifying, Sendable {
         var log: [String] = []
     }
     private let state: Mutex<State>
-    private let responder = Mutex<(@MainActor @Sendable (NotificationResponse) -> Void)?>(nil)
+    private let responder = Mutex<SendableBox<@MainActor @Sendable (NotificationResponse) -> Void>?>(nil)
 
     public init(authorization: NotificationAuthorization = .notDetermined, grantOnRequest: Bool = true) {
         state = Mutex(State(authorization: authorization, grantOnRequest: grantOnRequest))
@@ -55,7 +56,8 @@ public final class FakeSystemNotifier: SystemNotifying, Sendable {
     public func deliveredIdentifiers() async -> [String] { state.withLock { Array($0.delivered.keys).sorted() } }
 
     @MainActor public func setResponder(_ new: (@MainActor @Sendable (NotificationResponse) -> Void)?) {
-        responder.withLock { $0 = new }
+        let box = new.map { SendableBox($0) }
+        responder.withLock { $0 = box }
     }
 
     public var authorizationRequests: Int { state.withLock { $0.requests } }
@@ -71,7 +73,7 @@ public final class FakeSystemNotifier: SystemNotifying, Sendable {
 
     @MainActor public func respond(_ response: NotificationResponse) {
         let handler = responder.withLock { $0 }
-        handler?(response)
+        handler?.value(response)
     }
 }
 

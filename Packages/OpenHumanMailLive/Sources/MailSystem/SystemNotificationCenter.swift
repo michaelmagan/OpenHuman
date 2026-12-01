@@ -1,5 +1,6 @@
 import Foundation
 import MailModel
+import OpenHumanCore
 import Synchronization
 @preconcurrency import UserNotifications
 
@@ -10,7 +11,7 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
     static let remindIfNoReplyAction = "mail.remindIfNoReply"
 
     private let center: UNUserNotificationCenter
-    private let responder = Mutex<(@MainActor @Sendable (NotificationResponse) -> Void)?>(nil)
+    private let responder = Mutex<SendableBox<@MainActor @Sendable (NotificationResponse) -> Void>?>(nil)
 
     @MainActor
     public override init() {
@@ -49,7 +50,8 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
     public func deliveredIdentifiers() async -> [String] { await center.deliveredNotifications().map(\.request.identifier) }
 
     @MainActor public func setResponder(_ new: (@MainActor @Sendable (NotificationResponse) -> Void)?) {
-        responder.withLock { $0 = new }
+        let box = new.map { SendableBox($0) }
+        responder.withLock { $0 = box }
     }
 
     static func content(for notification: SystemNotification) -> UNMutableNotificationContent {
@@ -107,7 +109,7 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
         let info = (response.notification.request.content.userInfo as? [String: String]) ?? [:]
         let value = NotificationResponse(identifier: response.notification.request.identifier, action: action, userInfo: info)
         let handler = responder.withLock { $0 }
-        await MainActor.run { handler?(value) }
+        await MainActor.run { handler?.value(value) }
     }
 
     public func userNotificationCenter(_ center: UNUserNotificationCenter,
