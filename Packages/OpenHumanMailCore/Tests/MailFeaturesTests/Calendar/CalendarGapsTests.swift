@@ -503,9 +503,13 @@ private struct GapsFixture {
         #expect(f.calendar.calls.count == reads, "half an hour later the chosen times still go in as they are")
         let text = try #require(model.insertedAvailability?.text)
         #expect(text.contains(CalendarAvailability.range(on(10, 12, 15), on(10, 12, 15, 30), newYork)))
-        #expect(!text.contains(CalendarAvailability.range(found.slots[1].start, found.slots[1].end, newYork)))
+        // Tuesday's and Wednesday's found times read the same without their dates, so the dropped one is found by its day
+        let bullets = text.split(separator: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }
+        #expect(bullets == model.suggestion?.lines(zones: model.availabilityZones))
+        let dropped = found.slots[1].start.formatted(Date.FormatStyle(timeZone: newYork).weekday(.abbreviated).month(.abbreviated).day())
+        #expect(!bullets.contains { $0.hasPrefix(dropped) }, "the time taken out does not go in")
         #expect(editor.text == "Hi Sam,\n\n" + text && text.hasSuffix("\n"))
-        #expect(text.split(separator: "\n").filter { $0.hasPrefix("- ") }.count == 2, "Monday's two times share a line")
+        #expect(bullets.count == 2, "Monday's two times share a line")
 
         session.to.setTokens([EmailAddress(name: "Sam Lee", email: "sam@example.org")])
         await model.followAvailability(model.availabilityContext(for: session))
