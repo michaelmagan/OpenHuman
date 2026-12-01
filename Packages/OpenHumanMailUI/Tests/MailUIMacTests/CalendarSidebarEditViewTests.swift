@@ -78,6 +78,7 @@ private func at(_ hour: Int, _ minute: Int = 0) -> Date {
         try await until { !patches(fake).isEmpty }
         #expect(patches(fake).first?.0.title == "Design review" && patches(fake).first?.1 == .thisEvent)
         try await until { model.sidebarCard == nil }
+        try await until { env.undo?.stack.isEmpty == false }
     }
 
     @Test func cancelClosesTheCardAndSendsNothing() async throws {
@@ -106,6 +107,7 @@ private func at(_ hour: Int, _ minute: Int = 0) -> Date {
         #expect(try await HostedAccessibility.control("calendar.edit.scope.allEvents", in: hosting).press())
         try await until { !patches(fake).isEmpty }
         #expect(patches(fake).first?.1 == .allEvents && patches(fake).first?.0.title == "Weekly design sync")
+        try await until { env.undo?.stack.isEmpty == false }
     }
 
     @Test func theCardFitsTheSidebarInBothThemes() async throws {
