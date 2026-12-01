@@ -747,6 +747,30 @@ public final class ComposerTextView: NSTextView {
         return true
     }
 
+    // Formatted text, such as a bulleted list, as one undoable edit; returns where it went and selects it
+    @discardableResult
+    public func replaceText(in range: NSRange, with document: RichTextDocument) -> NSRange? {
+        let total = (string as NSString).length
+        guard range.location != NSNotFound, range.location >= 0, NSMaxRange(range) <= total,
+              let storage = textStorage else { return nil }
+        let body = NSMutableAttributedString(attributedString: bridge.attributedString(document,
+                                                                                       images: { inlineImageProvider?($0) }))
+        guard body.length > 0 else { return nil }
+        breakUndoCoalescing()
+        undoManager?.beginUndoGrouping()
+        defer {
+            undoManager?.endUndoGrouping()
+            breakUndoCoalescing()
+        }
+        guard shouldChangeText(in: range, replacementString: body.string) else { return nil }
+        storage.replaceCharacters(in: range, with: body)
+        didChangeText()
+        let placed = NSRange(location: range.location, length: body.length)
+        setSelectedRange(placed)
+        typingAttributes = bridge.typingAttributes
+        return placed
+    }
+
     public func load(_ document: RichTextDocument) {
         textStorage?.setAttributedString(bridge.attributedString(document, images: { inlineImageProvider?($0) }))
         typingAttributes = bridge.typingAttributes
