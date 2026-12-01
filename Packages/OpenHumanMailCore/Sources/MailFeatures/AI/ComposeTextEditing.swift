@@ -1,10 +1,13 @@
 import Foundation
+import MailRender
 
 @MainActor
 public protocol ComposeTextEditing: AnyObject {
     var editorText: String { get }
     var editorSelection: Range<Int> { get }
     func replaceText(in range: Range<Int>, with text: String) -> Bool
+    // Puts formatted text, such as a bulleted list, in place of the range as one undoable edit; returns where it went
+    func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>?
     func focusEditor()
     func placeCaret(at offset: Int)
     var isOnScreen: Bool { get }
@@ -15,6 +18,13 @@ extension ComposeTextEditing {
     public func placeCaret(at offset: Int) {}
     public var isOnScreen: Bool { true }
     public var editorUndoManager: UndoManager? { nil }
+
+    // An editor without formatting gets the text part: lists as "- " lines
+    public func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>? {
+        let text = ComposeSerializer.plainText(document, signature: nil)
+        guard replaceText(in: range, with: text) else { return nil }
+        return range.lowerBound..<(range.lowerBound + (text as NSString).length)
+    }
 
     func text(in range: Range<Int>) -> String? {
         let text = editorText as NSString
