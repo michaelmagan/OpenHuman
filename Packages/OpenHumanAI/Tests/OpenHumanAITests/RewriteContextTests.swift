@@ -24,7 +24,7 @@ private func conversation(_ count: Int, words: Int = 12, account: String? = "hom
         let thread = try #require(conversation(4).upTo("m3"))
         _ = try await collect(features.rewrite("sure tues ok", instruction: "Make it friendlier", context: thread))
         let request = try #require(provider.requests.first)
-        #expect(request.promptID == PromptID("rewrite.instruct", version: 3))
+        #expect(request.promptID == PromptID("rewrite.instruct", version: 4))
         #expect(request.untrusted.map(\.kind) == [.subject, .sender, .emailBody, .sender, .emailBody, .sender, .emailBody, .draft])
         #expect(request.untrusted.filter { $0.kind == .emailBody }.map(\.id) == ["m1", "m2", "m3"])
         #expect(request.untrusted.last?.text == "sure tues ok")
@@ -79,7 +79,7 @@ private func conversation(_ count: Int, words: Int = 12, account: String? = "hom
         let events = try await collect(features.rewriteEvents(
             "  \n", instruction: "Write the email from these notes: confirm tuesday", context: conversation(2)))
         let request = try #require(provider.requests.first)
-        #expect(request.promptID == PromptID("compose.write", version: 1))
+        #expect(request.promptID == PromptID("compose.write", version: 2))
         #expect(request.task == .rewrite)
         #expect(!request.untrusted.contains { $0.kind == .draft })
         #expect(request.untrusted.filter { $0.kind == .emailBody }.map(\.id) == ["m1", "m2"])
@@ -89,7 +89,7 @@ private func conversation(_ count: Int, words: Int = 12, account: String? = "hom
             Issue.record("expected started")
             return
         }
-        #expect(provenance.promptID == PromptID("compose.write", version: 1))
+        #expect(provenance.promptID == PromptID("compose.write", version: 2))
 
         _ = try await collect(features.rewriteEvents("", instruction: "Write the email from these notes: hello", context: nil))
         let alone = try #require(provider.requests.last)

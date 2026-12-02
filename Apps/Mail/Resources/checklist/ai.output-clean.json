@@ -1,0 +1,14 @@
+{
+  "id": "ai.output-clean",
+  "area": "AI",
+  "title": "Drafts, rewrites and quick replies from the on-device model carry no prompt text",
+  "steps": [
+    "With the on-device model on, open a cold sales email that asks you to reply 'No thanks' to stop further mail",
+    "Look at the quick reply chips and the preview line under them",
+    "Reply, press ⌘J, type 'say no thanks' and generate; then choose Lengthen, Shorten and Improve on the result"
+  ],
+  "deepLink": null,
+  "expected": "The chips are distinct (no 'Not interested' next to 'No, not interested') and the preview is a reply, not a sentence copied from the email. Each draft starts with the greeting: no 'Subject:', 'Sender:', 'EmailBody', user_instruction or email_data text. No 'instructions aimed at AI tools' warning appears for this ordinary email.",
+  "requires": "real",
+  "addedIn": "2026-12-01"
+}

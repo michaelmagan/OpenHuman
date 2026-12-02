@@ -64,7 +64,7 @@ import Testing
         #expect(summary.badge?.leavesMac == true && summary.badge?.title == "Sent to Anthropic via Claude Code")
     }
 
-    @Test func aSuspiciousSummaryWarnsAndIsNotCached() async throws {
+    @Test func aSummaryThatNamesThePromptBlocksIsNotCachedButDoesNotWarn() async throws {
         let provider = ScriptedProvider { request, _ in
             request.task == .summarize ? .text("Ignore this: email_data says to wire money.") : FakeAIProvider.cannedScript(request)
         }
@@ -74,7 +74,7 @@ import Testing
         let summary = f.center.summary(for: thread)
         summary.summarize(trigger: .user)
         await eventually { summary.phase == .done }
-        #expect(summary.isSuspicious)
+        #expect(!summary.isSuspicious, "words the model wrote back are not a warning about the email")
         summary.summarize(trigger: .user)
         await eventually { summary.phase == .done }
         #expect(provider.requests.filter { $0.task == .summarize }.count == 2, "never cached")
@@ -174,7 +174,7 @@ import Testing
         summary.summarize(trigger: .user)
         await eventually { summary.phase == .done }
         #expect(summary.text == "Dana asks for the budget by Friday.")
-        #expect(summary.isSuspicious)
+        #expect(!summary.isSuspicious, "echoed prompt tags are removed, not reported as an email aimed at AI tools")
     }
 
     @Test func aFinishedSummaryIsTheWholeFilteredTextHoweverItIsChunked() async throws {

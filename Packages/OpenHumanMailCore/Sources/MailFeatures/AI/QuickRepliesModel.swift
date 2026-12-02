@@ -163,7 +163,9 @@ public final class QuickRepliesModel {
     static func usable(_ options: [ReplyOption]) -> [QuickReply] {
         var seen: Set<String> = []
         var kept: [QuickReply] = []
-        for option in options {
+        let distinct = ReplyOptionRefiner.dedupe(options.filter { !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
+                                                 label: \.label, body: \.body)
+        for option in distinct {
             let body = option.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty, seen.insert(body.lowercased()).inserted else { continue }
             let label = option.label.trimmingCharacters(in: .whitespacesAndNewlines)

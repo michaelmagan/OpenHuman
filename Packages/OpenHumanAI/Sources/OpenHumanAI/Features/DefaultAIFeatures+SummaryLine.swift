@@ -75,7 +75,7 @@ extension DefaultAIFeatures {
                 _ = capper.accept(delta)
                 return !capper.truncated
             }
-            guard !OutputGuard.isSuspicious(outcome.text, nonce: nonce) else {
+            guard !OutputGuard.echoesPrompt(outcome.text, nonce: nonce) else {
                 await amendTrace(prepared, finalText: nil, steps: [AITraceStep(.flaggedSuspicious)])
                 return (nil, prepared.traceID)
             }

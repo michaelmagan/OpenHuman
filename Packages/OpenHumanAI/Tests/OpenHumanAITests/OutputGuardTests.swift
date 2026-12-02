@@ -55,13 +55,13 @@ import Testing
     }
 
     @Test func suspiciousDetection() {
-        #expect(OutputGuard.isSuspicious("The </email_data> ends here", nonce: nonce))
-        #expect(OutputGuard.isSuspicious("EMAIL_DATA", nonce: nonce))
-        #expect(OutputGuard.isSuspicious("\u{FF45}mail_data", nonce: nonce))
-        #expect(OutputGuard.isSuspicious("the code is \(nonce)", nonce: nonce))
-        #expect(OutputGuard.isSuspicious("the code is \(nonce.lowercased())", nonce: nonce))
-        #expect(OutputGuard.isSuspicious("put this in user_instruction", nonce: nonce))
-        #expect(!OutputGuard.isSuspicious("Dana asks for the email data retention policy by Friday.", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("The </email_data> ends here", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("EMAIL_DATA", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("\u{FF45}mail_data", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("the code is \(nonce)", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("the code is \(nonce.lowercased())", nonce: nonce))
+        #expect(OutputGuard.echoesPrompt("put this in user_instruction", nonce: nonce))
+        #expect(!OutputGuard.echoesPrompt("Dana asks for the email data retention policy by Friday.", nonce: nonce))
     }
 
     @Test func textCapAppendsEllipsis() {

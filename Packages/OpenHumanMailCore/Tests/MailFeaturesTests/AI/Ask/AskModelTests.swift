@@ -247,7 +247,7 @@ import Testing
         let f = AskFixture(providers: [provider])
         await f.loaded()
         await f.ask("invoice 2214 paid")
-        #expect(f.model.phase == .done && f.model.isSuspicious, "the warning strip shows")
+        #expect(f.model.phase == .done && !f.model.isSuspicious, "prompt words in the answer are not a warning about the emails")
         #expect(f.model.sources.isEmpty)
         await f.ask("invoice 2214 paid", followUp: false)
         #expect(f.model.isTruncated && !f.model.isSuspicious)
