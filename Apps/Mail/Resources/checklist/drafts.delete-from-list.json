@@ -1,0 +1,14 @@
+{
+  "id": "drafts.delete-from-list",
+  "area": "Composer",
+  "title": "Delete a draft from the Drafts list, undo it, then let it go",
+  "steps": [
+    "Launch Mail with -UseFakeGmail, write a new draft (not a reply), close it, then go to Drafts and click its row",
+    "Go back to Drafts, select a reply draft's row and press Delete, then ⌘Z while the toast is shown",
+    "Press Delete again and wait for the toast to go, then refresh"
+  ],
+  "deepLink": null,
+  "expected": "The new draft's row opens its composer, not an empty conversation. Delete removes the row at once with a Deleted draft toast; ⌘Z brings it back. After the toast the row stays gone after a refresh, and the reply's conversation keeps its other messages, not in Trash.",
+  "requires": "fake",
+  "addedIn": "2026-12-01"
+}

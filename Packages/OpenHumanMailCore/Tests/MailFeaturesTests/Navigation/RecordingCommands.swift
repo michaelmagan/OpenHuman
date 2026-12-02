@@ -44,6 +44,11 @@ final class RecordingCommands: MailCommanding {
         if let failure = discardFailure.withLock({ $0 }) { throw failure }
         try await store.discardDraft(key)
     }
+    func discardDrafts(in threads: [ThreadKey]) async throws {
+        record("discardDrafts")
+        if let failure = discardFailure.withLock({ $0 }) { throw failure }
+        try await store.discardDrafts(in: threads)
+    }
     func setReviewState(_ key: DraftKey, _ state: DraftReview) async throws {
         record("setReviewState"); try await store.setReviewState(key, state)
     }

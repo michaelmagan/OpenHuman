@@ -182,7 +182,10 @@ enum DraftMutations {
                 account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: GmailDraftID(gmailDraftID)),
                 origin: row.opOrigin, coalesceKey: nil, in: db))
         }
-        if let tid = row.tid { try ThreadAggregator.refresh(tids: [tid], in: db) }
+        var tids = try DraftMessages.remove(account: row.account, gmailMessageIDs: row.gmailMessageID.map { [$0] } ?? [],
+                                            in: db)
+        if let tid = row.tid { tids.insert(tid) }
+        try ThreadAggregator.refresh(tids: tids, in: db)
         return (op, row.uuid)
     }
 

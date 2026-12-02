@@ -84,6 +84,23 @@ import Testing
         #expect(throws: StoreError.notFound("operation 999")) { try f.store.complete(OperationID(rawValue: 999), outcome: .labelsApplied) }
     }
 
+    @Test func aSavedNewDraftIsLinkedToTheConversationGmailGaveIt() throws {
+        let f = try MutationFixture()
+        let id = try f.newDraft()
+        #expect(try f.store.draft(id)?.thread == nil)
+        let upload = try f.store.saveDraftRemotely(id)
+        _ = try f.claim()
+        try f.store.complete(upload, outcome: .draftSaved(gmailDraftID: GmailDraftID("r-new"),
+                                                          gmailMessageID: GmailMessageID("dm-new"), version: 1,
+                                                          gmailThreadID: GmailThreadID("t-new")))
+        let thread = try #require(try f.store.draft(id)?.thread)
+        #expect(thread.gmailThreadID.rawValue == "t-new")
+        #expect(try f.draftRow(id)["gmail_thread_id"] as String? == "t-new")
+        try f.upsert([.fixture("dm-new", thread: "t-new", labels: ["DRAFT"], from: "me@example.com")])
+        #expect(try f.ref("t-new").rowID == thread.rowID)
+        #expect(try f.view(.drafts) == ["t-new"])
+    }
+
     @Test func aLabelCreatedElsewhereFirstIsTheSameRow() throws {
         let f = try MutationFixture()
         let refs = try f.seed(1)

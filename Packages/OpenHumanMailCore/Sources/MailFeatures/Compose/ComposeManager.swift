@@ -36,6 +36,7 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored var held: [UUID: HeldSend] = [:]
     @ObservationIgnored var sendsStarting: Set<UUID> = []
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
+    @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
     @ObservationIgnored var scheduled: [UUID: ComposeSession] = [:]
     @ObservationIgnored var pendingSendConditions: [UUID: SendLaterCondition] = [:]
     @ObservationIgnored var archivedBySend: [DraftKey: ArchivedBySend] = [:]

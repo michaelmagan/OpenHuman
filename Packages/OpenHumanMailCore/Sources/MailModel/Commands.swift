@@ -55,6 +55,8 @@ public protocol MailCommanding: MailUndoing {
     func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int
     func flushDraft(_ key: DraftKey) async throws
     func discardDraft(_ key: DraftKey) async throws
+    /// Delete in Drafts: discards every draft in the conversations and leaves their other messages alone.
+    func discardDrafts(in threads: [ThreadKey]) async throws
     func setReviewState(_ key: DraftKey, _ state: DraftReview) async throws
     func resolveDraftConflict(_ key: DraftKey, _ resolution: DraftConflictResolution) async throws
     func send(_ key: DraftKey, undoWindow: Duration) async throws -> SendToken
@@ -91,6 +93,12 @@ extension MailCommanding {
 
     public func storeSnippetAttachment(data: Data, filename: String, mimeType: String) async throws -> SnippetAttachmentInfo {
         throw MailPortError.unsupported("snippet attachments")
+    }
+}
+
+extension MailCommanding {
+    public func discardDrafts(in threads: [ThreadKey]) async throws {
+        throw MailPortError.unsupported("deleting drafts by conversation")
     }
 }
 

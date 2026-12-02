@@ -313,17 +313,32 @@ public actor OperationDrainer {
     }
 
     private func deleteDraft(_ draft: DraftID, gmailDraftID: GmailDraftID?, report: inout PassReport) async -> Decision {
-        let target = gmailDraftID ?? ((try? store.draft(draft)) ?? nil)?.gmailDraftID
-        if let target {
-            do {
-                report.gmailCalls += 1
-                try await api.deleteDraft(id: target.rawValue)
-            } catch GmailError.notFound {
-            } catch {
-                return Self.classify(error, now: clock.now)
+        let local = (try? store.draft(draft)) ?? nil
+        do {
+            var target = gmailDraftID?.rawValue ?? local?.gmailDraftID?.rawValue
+            if target == nil, let message = local?.gmailMessageID?.rawValue {
+                target = try await gmailDraft(withMessage: message, report: &report)
             }
+            if let target {
+                report.gmailCalls += 1
+                do { try await api.deleteDraft(id: target) } catch GmailError.notFound {}
+            }
+        } catch {
+            return Self.classify(error, now: clock.now)
         }
         return Decision(.complete(.draftDeleted))
+    }
+
+    // A Gmail draft known only by its message: drafts.list names each draft's current message
+    private func gmailDraft(withMessage message: String, report: inout PassReport) async throws -> String? {
+        var token: String?
+        repeat {
+            report.gmailCalls += 1
+            let page = try await api.listDrafts(pageToken: token, q: nil, maxResults: 500)
+            if let found = page.drafts?.first(where: { $0.message?.id == message }) { return found.id }
+            token = page.nextPageToken
+        } while token != nil
+        return nil
     }
 
     static func concurrently(_ ids: [String], limit: Int,

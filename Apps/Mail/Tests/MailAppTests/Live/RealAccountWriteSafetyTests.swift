@@ -34,6 +34,7 @@ private final class RecordingEngine: MailEngineWriting {
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int { record("saveDraft"); return 2 }
     func flushDraft(_ id: DraftID) async throws { record("flushDraft") }
     func discardDraft(_ id: DraftID) async throws { record("discardDraft") }
+    func discardDrafts(in threads: [ThreadRef]) async throws { record("discardDrafts") }
     func setReviewState(_ id: DraftID, _ state: DraftReviewState) async throws { record("setReviewState") }
     func resolveDraftConflict(_ id: DraftID, keep: DraftConflictChoice) async throws { record("resolveDraftConflict") }
     func send(_ id: DraftID, authorization: SendAuthorization, undoWindow: Duration?) async throws -> SendReceipt {
@@ -82,6 +83,7 @@ private let portCalls: [(name: String, call: @Sendable (any MailCommanding) asyn
     ("updateDraft", { _ = try await $0.updateDraft(draft, DraftFields(subject: "x"), expectedVersion: 1) }),
     ("flushDraft", { try await $0.flushDraft(draft) }),
     ("discardDraft", { try await $0.discardDraft(draft) }),
+    ("discardDrafts", { try await $0.discardDrafts(in: [thread]) }),
     ("setReviewState", { try await $0.setReviewState(draft, .approved) }),
     ("resolveDraftConflict", { try await $0.resolveDraftConflict(draft, .keepLocal) }),
     ("send", { _ = try await $0.send(draft, undoWindow: .seconds(10)) }),
@@ -455,9 +457,9 @@ private enum RepoSources {
     let gmailWrites = #"\b(api|client|gmail|session\.api)\s*\.\s*(batchModifyMessages|modifyMessage|modifyThread|trashThread|untrashThread|trashMessage|untrashMessage|sendMessage|createDraft|updateDraft|deleteDraft|sendDraft|insertMessage|createLabel)\("#
     #expect(AppSources.files(sources, matching: gmailWrites).isEmpty)
 
-    let engineWrites = #"engine(\(\))?\s*\.\s*(perform|undo|newDraft|saveDraft|flushDraft|discardDraft|setReviewState|send|sendNow|scheduleSend|cancelScheduledSend|cancelSend|createLabel|createAgentDraft|updateAgentDraft|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|resolveDraftConflict|dismissFailedOperation)\("#
+    let engineWrites = #"engine(\(\))?\s*\.\s*(perform|undo|newDraft|saveDraft|flushDraft|discardDrafts|discardDraft|setReviewState|send|sendNow|scheduleSend|cancelScheduledSend|cancelSend|createLabel|createAgentDraft|updateAgentDraft|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|resolveDraftConflict|dismissFailedOperation)\("#
     #expect(AppSources.files(sources, matching: engineWrites) == ["MailStoreCommands.swift"])
-    let storeWrites = #"store\s*\.\s*(apply|undo|createDraft|updateDraft|updateAgentDraft|saveDraftRemotely|discardDraft|setReviewState|send|scheduleSend|cancelScheduledSend|cancelSend|sendNow|resolveDraftConflict|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|dismissFailedOperation)\("#
+    let storeWrites = #"store\s*\.\s*(apply|undo|createDraft|updateDraft|updateAgentDraft|saveDraftRemotely|discardDrafts|discardDraft|setReviewState|send|scheduleSend|cancelScheduledSend|cancelSend|sendNow|resolveDraftConflict|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|dismissFailedOperation)\("#
     #expect(AppSources.files(sources, matching: storeWrites) == ["MailStoreCommands.swift"])
     #expect(AppSources.files(sources, matching: #"flushPendingSends\("#) == ["SyncSession.swift"])
     #expect(AppSources.files(sources, matching: #"refreshOnce\(|refreshInBackground\("#) == ["SyncSession.swift"])
