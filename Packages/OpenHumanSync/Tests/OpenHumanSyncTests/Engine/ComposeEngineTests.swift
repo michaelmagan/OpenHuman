@@ -196,6 +196,24 @@ import Testing
         await engine.stop()
     }
 
+    @Test func flushingAnUnchangedDraftQueuesNoUpload() async throws {
+        let h = try await EngineHarness()
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let created = try await engine.newDraft(account: h.account, mode: .new, replyTo: nil, origin: .user,
+                                                initial: DraftContent(to: [EmailAddress(email: "bob@example.invalid")],
+                                                                      cc: [], bcc: [], subject: "Hello", bodyHTML: "",
+                                                                      attachments: []))
+        try await engine.flushDraft(created.id)
+        try await eventually("uploaded") { try uploads(h, created.id).first?.status == .succeeded }
+        #expect(try !#require(try h.store.draft(created.id)).isDirty)
+
+        try await engine.flushDraft(created.id)
+        #expect(try uploads(h, created.id).count == 1, "closing the composer on an unchanged draft uploads nothing")
+        await engine.stop()
+    }
+
     @Test func aDiscardOrASendDropsThePendingUploadAndQuitOrStopQueuesTheRest() async throws {
         let h = try await EngineHarness()
         let engine = h.engine()

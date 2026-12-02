@@ -61,7 +61,8 @@ public enum OperationPayload: Hashable, Codable, Sendable {
 public enum OperationOutcome: Sendable {
     case labelsApplied
     case messagesReturned([MessageUpsert])
-    case draftSaved(gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID, version: Int)
+    case draftSaved(gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID, version: Int,
+                    gmailThreadID: GmailThreadID? = nil)
     case draftDeleted
     case sent(MessageUpsert)
     case labelCreated(LabelUpsert)

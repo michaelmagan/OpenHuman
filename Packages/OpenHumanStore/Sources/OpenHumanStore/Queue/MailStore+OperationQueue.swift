@@ -69,12 +69,14 @@ extension MailStore: OperationQueueStoring {
             case let .messagesReturned(messages):
                 guard [.modifyLabels, .trash, .untrash].contains(op.kind) else { throw Self.mismatch(op, outcome) }
                 try Self.fold(op, returned: messages, mids: &mids, tids: &tids, answered: &answered, in: db)
-            case let .draftSaved(gmailDraftID, gmailMessageID, version):
+            case let .draftSaved(gmailDraftID, gmailMessageID, version, gmailThreadID):
                 guard case let .upsertDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
                 tids.formUnion(try Self.draftSaved(draftID, gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
-                                                   version: version, origin: op.origin, in: db))
+                                                   gmailThreadID: gmailThreadID, version: version, origin: op.origin,
+                                                   in: db))
             case .draftDeleted:
-                guard op.kind == .deleteDraft else { throw Self.mismatch(op, outcome) }
+                guard case let .deleteDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
+                tids.formUnion(try Self.draftDeleted(draftID, account: op.accountID.rawValue, in: db))
             case let .sent(message):
                 guard case let .sendDraft(draftID) = op.payload else { throw Self.mismatch(op, outcome) }
                 let tid = try Int64.fetchOne(db, sql: "SELECT tid FROM messages WHERE account_id = ? AND gmail_message_id = ?",
@@ -201,7 +203,8 @@ extension MailStore: OperationQueueStoring {
 }
 
 extension MailStore {
-    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule"]
+    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", deletedElsewhere]
+    public static let deletedElsewhere = "deleted_elsewhere"
 
     static let notBehindAnOlderOp = """
         NOT EXISTS (SELECT 1 FROM pending_op_messages mine
@@ -258,7 +261,8 @@ extension MailStore {
         }
     }
 
-    static func draftSaved(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID, version: Int,
+    static func draftSaved(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID,
+                           gmailThreadID: GmailThreadID? = nil, version: Int,
                            origin: OperationOrigin, in db: Database) throws -> Set<Int64> {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return []
@@ -284,7 +288,22 @@ extension MailStore {
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)
+            tids.formUnion(try DraftMessages.remove(account: row.account, gmailMessageIDs: [gmailMessageID.rawValue],
+                                                    in: db))
+        } else if let gmailThreadID {
+            // Why: a new draft has no conversation until Gmail names one; without it the Drafts row can't open it
+            tids.formUnion(try DraftMessages.link(draft: row.uuid, gmailThreadID: gmailThreadID.rawValue, in: db))
         }
+        return tids
+    }
+
+    // The Gmail draft is gone: its message goes too, so the conversation leaves Drafts before history sync catches up
+    static func draftDeleted(_ id: DraftID, account: Int64, in db: Database) throws -> Set<Int64> {
+        guard let r = try Row.fetchOne(db, sql: "SELECT gmail_message_id, tid FROM drafts WHERE draft_uuid = ?",
+                                       arguments: [id.rawValue]) else { return [] }
+        var tids = try DraftMessages.remove(account: account, gmailMessageIDs: [r["gmail_message_id"] as String?].compactMap { $0 },
+                                            in: db)
+        if let tid: Int64 = r["tid"] { tids.insert(tid) }
         return tids
     }
 
@@ -325,7 +344,12 @@ extension MailStore {
         guard db.changesCount == 1 else { return nil }
         try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id])
         var removed: String?
-        if let op = try operationItem(id: id, in: db), case let .sendDraft(draft) = op.payload {
+        var tids = Set(linked.map(\.tid))
+        if let op = try operationItem(id: id, in: db), case let .upsertDraft(draft, _) = op.payload, code == deletedElsewhere {
+            let gone = try draftDeletedElsewhere(draft, in: db)
+            tids.formUnion(gone.tids)
+            removed = gone.removed
+        } else if let op = try operationItem(id: id, in: db), case let .sendDraft(draft) = op.payload {
             if code == "target_gone" {
                 try setDraftState(draft, to: .discarded, from: [.sending], error: nil, in: db)
                 removed = draft.rawValue
@@ -334,9 +358,29 @@ extension MailStore {
             }
         }
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
-        try ThreadAggregator.refresh(tids: Set(linked.map(\.tid)), in: db)
+        try ThreadAggregator.refresh(tids: tids, in: db)
         try failDependents(of: id, in: db)
         return removed
+    }
+
+    // Why: a save of an unchanged draft whose Gmail copy is gone means it was deleted elsewhere; creating it again
+    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again.
+    static func draftDeletedElsewhere(_ id: DraftID, in db: Database) throws -> (tids: Set<Int64>, removed: String?) {
+        guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
+            return ([], nil)
+        }
+        let row = DraftRow(r)
+        guard [.editing, .scheduled, .failed].contains(row.state) else { return ([], nil) }
+        if row.isDirty {
+            try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?",
+                           arguments: [nowMillis(), row.uuid])
+            _ = try DraftMutations.enqueueUpsert(row, origin: row.opOrigin, in: db)
+            return (Set([row.tid].compactMap { $0 }), nil)
+        }
+        // Its message is left to history sync: a draft sent from another device can keep its message id
+        try db.execute(sql: "UPDATE drafts SET state = 'discarded', updated_at = ? WHERE draft_uuid = ?",
+                       arguments: [nowMillis(), row.uuid])
+        return (Set([row.tid].compactMap { $0 }), row.uuid)
     }
 
     static func failDependents(of id: Int64, in db: Database) throws {

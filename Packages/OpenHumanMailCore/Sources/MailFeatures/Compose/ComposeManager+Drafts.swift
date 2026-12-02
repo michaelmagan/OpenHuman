@@ -6,7 +6,14 @@ import OpenHumanCore
 extension ComposeManager {
     func drafts(in thread: ThreadKey) async -> [DraftSummary] {
         let rows = await Self.first(environment.data.drafts(thread.account, review: false)) ?? []
-        return rows.filter { $0.thread == thread }
+        return Self.drafts(rows, in: thread)
+    }
+
+    // Why: a draft whose conversation row was replaced still names the same Gmail conversation
+    static func drafts(_ rows: [DraftSummary], in thread: ThreadKey) -> [DraftSummary] {
+        let exact = rows.filter { $0.thread == thread }
+        guard exact.isEmpty else { return exact }
+        return rows.filter { $0.thread?.account == thread.account && $0.thread?.gmailThreadID == thread.gmailThreadID }
     }
 
     func scheduledDraft(in thread: ThreadKey) async -> DraftSummary? {

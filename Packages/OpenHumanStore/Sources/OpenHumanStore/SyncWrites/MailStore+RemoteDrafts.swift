@@ -27,6 +27,8 @@ extension MailStore {
                     SELECT * FROM drafts WHERE account_id = ? AND gmail_draft_id = ?
                     """, arguments: [a, remote.gmailDraftID.rawValue]) else {
                     if creationInFlight { continue }
+                    // Why: deleted here while its Gmail delete is still queued; the delete removes it from Gmail
+                    if try Self.deletedLocally(account: a, gmailMessageID: remote.gmailMessageID.rawValue, in: db) { continue }
                     tids.insert(try insertRemoteDraft(remote, account: account, labelNames: names,
                                                       agentLabel: agentKey.map { messageLabels.contains($0) } ?? false,
                                                       now: now, in: db))
@@ -38,6 +40,11 @@ extension MailStore {
                 let dirty = (row["local_version"] as Int) > (row["synced_version"] as Int)
                 let changed = (row["gmail_message_id"] as String?) != remote.gmailMessageID.rawValue
                 if let tid: Int64 = row["tid"] { tids.insert(tid) }
+                // Why: our own upload leaves the message id unchanged, so a draft saved before its conversation was
+                // known is linked here
+                if !changed, (row["tid"] as Int64?) == nil || (row["gmail_thread_id"] as String?) != remote.gmailThreadID.rawValue {
+                    tids.formUnion(try DraftMessages.link(draft: uuid, gmailThreadID: remote.gmailThreadID.rawValue, in: db))
+                }
 
                 if dirty {
                     guard changed, try !Self.upsertInFlight(draft: uuid, in: db) else { continue }
@@ -188,6 +195,15 @@ extension MailStore {
                                 arguments: [draftID.rawValue]) != nil { return true }
         }
         return false
+    }
+
+    private static func deletedLocally(account: Int64, gmailMessageID: String, in db: Database) throws -> Bool {
+        if try Int.fetchOne(db, sql: """
+            SELECT 1 FROM drafts WHERE account_id = ? AND gmail_message_id = ? AND state = 'discarded' LIMIT 1
+            """, arguments: [account, gmailMessageID]) != nil { return true }
+        return try Int.fetchOne(db, sql: """
+            SELECT 1 FROM deleted_messages WHERE account_id = ? AND gmail_message_id = ? AND history_id = ?
+            """, arguments: [account, gmailMessageID, DraftMessages.tombstoneHistoryID]) != nil
     }
 
     private static func upsertInFlight(draft uuid: String, in db: Database) throws -> Bool {

@@ -97,6 +97,17 @@ extension FakeMailStore {
         }
     }
 
+    public func discardDrafts(in threads: [ThreadKey]) async throws {
+        try mutate { s in
+            try checkWritable(&s)
+            let wanted = Set(threads)
+            let keys = s.drafts.values.filter { draft in
+                draft.status != .sending && draft.thread.map { wanted.contains($0) } == true
+            }.map(\.id)
+            for key in keys { s.removeDraft(key) }
+        }
+    }
+
     public func setReviewState(_ key: DraftKey, _ state: DraftReview) async throws {
         let now = self.now
         try mutate { s in
