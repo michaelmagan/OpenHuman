@@ -74,6 +74,8 @@ public enum AITraceWording {
         case .summaryUsedForConversation: String(localized: "Used the saved summary instead of the whole conversation")
         case .conversationShortened: String(localized: "Shortened the conversation to fit the model")
         case .promptTagsRemoved: String(localized: "Removed prompt tags the model copied into its answer")
+        case .promptLabelsRemoved: String(localized: "Removed prompt labels the model put at the top of its answer")
+        case .retriedAfterPromptEcho: String(localized: "Asked again: the model repeated the request instead of answering")
         }
         guard let detail = step.detail, !detail.isEmpty else { return text }
         return text + ": " + detail

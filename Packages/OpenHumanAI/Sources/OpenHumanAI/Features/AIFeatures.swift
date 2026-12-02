@@ -150,6 +150,8 @@ public enum SummaryEvent: Sendable {
 public enum RewriteEvent: Sendable {
     case started(AIProvenance)
     case textDelta(String)
+    /// Everything streamed so far is replaced by this text: the cleaned answer, or "" before asking the model again.
+    case replaced(String)
     case completed(AIOutputReport)
 }
 
@@ -233,9 +235,16 @@ extension AIFeatures {
         return AsyncThrowingStream { continuation in
             let task = Task {
                 do {
+                    // Why: a replacement cannot be taken back from a stream of pieces, so the final text is one piece
+                    var result = ""
                     for try await event in events {
-                        if case .textDelta(let text) = event { continuation.yield(text) }
+                        switch event {
+                        case .textDelta(let delta): result += delta
+                        case .replaced(let replacement): result = replacement
+                        case .started, .completed: break
+                        }
                     }
+                    if !result.isEmpty { continuation.yield(result) }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)

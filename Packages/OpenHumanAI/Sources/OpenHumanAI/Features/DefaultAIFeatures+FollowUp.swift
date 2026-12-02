@@ -48,7 +48,7 @@ extension DefaultAIFeatures {
             let (answer, outcome, raw) = try await structuredAnswer(prepared, engine: engine, untrustedTokens: used) {
                 try OutputGuard.followUp(from: $0)
             }
-            if OutputGuard.isSuspicious(raw, nonce: nonce) {
+            if OutputGuard.echoesPrompt(raw, nonce: nonce) {
                 return FollowUpResult(needsFollowUp: false, reason: "", providerID: engine.provider.id)
             }
             var result = answer

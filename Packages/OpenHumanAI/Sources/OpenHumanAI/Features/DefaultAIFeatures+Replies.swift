@@ -74,13 +74,17 @@ extension DefaultAIFeatures {
                 return ReplyOptionsResult(options: options, provenance: provenance,
                                           report: AIOutputReport(traceID: prepared.traceID, model: hit.model))
             }
-            let (options, outcome, raw) = try await structuredAnswer(prepared, engine: engine, untrustedTokens: used) {
-                try OutputGuard.replyOptions(from: $0, sources: sources)
+            let (parsed, outcome, raw) = try await structuredAnswer(prepared, engine: engine, untrustedTokens: used) {
+                try OutputGuard.replyOptions(from: $0, sources: sources, nonce: nonce)
             }
-            let suspicious =
-                OutputGuard.isSuspicious(raw, nonce: nonce)
-                || options.contains { OutputGuard.isSuspicious($0.label + "\n" + $0.body, nonce: nonce) }
-            if !suspicious, let key, let data = try? JSONEncoder().encode(options) {
+            let options = ReplyOptionRefiner.refine(
+                parsed, quoting: prepared.request.untrusted.filter { $0.kind == .emailBody }.map(\.text))
+            // Why: the warning is about the email itself; a model that copies prompt tags back is only not cached
+            let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
+            let echoed =
+                OutputGuard.echoesPrompt(raw, nonce: nonce)
+                || options.contains { OutputGuard.echoesPrompt($0.label + "\n" + $0.body, nonce: nonce) }
+            if !suspicious, !echoed, let key, let data = try? JSONEncoder().encode(options) {
                 await cache.put(
                     key, cachedResult(.json(data), engine: engine, model: outcome.model),
                     ttl: engine.ttl(AIPolicy.replyOptionsTTL))

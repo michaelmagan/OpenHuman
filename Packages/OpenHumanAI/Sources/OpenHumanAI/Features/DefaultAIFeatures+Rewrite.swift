@@ -26,53 +26,85 @@ extension DefaultAIFeatures {
             let styleParts = Self.styleParts(context?.styleExamples ?? [], dataLocation: engine.capabilities.dataLocation)
             var started = false
             var emitted = false
+            var shownSoFar = ""
+            let original = writing ? nil : text
             try await self.withOverflowRetry(emitted: { emitted }) { shrink in
-                let nonce = self.makeNonce()
-                let sizing = try await self.prepare(
-                    promptName, engine: engine, nonce: nonce, trusted: trusted, untrusted: draft,
-                    output: .text(maxTokens: AIPolicy.generationMinimumOutputTokens), shrink: shrink)
-                let limit = Int(Double(sizing.budget) * AIPolicy.rewriteSelectionBudgetFraction)
-                let draftShare = await engine.tokens(of: draft, nonce: nonce)
-                guard draftShare <= limit else { throw AIError.contextOverflow(counted: draftShare, limit: limit) }
-                let conversation = await self.conversationParts(
-                    context, summary: summary, after: draft, engine: engine, nonce: nonce, limit: limit)
-                var parts = conversation.parts + draft
-                for example in styleParts {
-                    if await engine.tokens(of: parts + [example], nonce: nonce) <= sizing.budget { parts.append(example) }
-                }
-                let inputTokens = sizing.fixedTokens + (await engine.tokens(of: parts, nonce: nonce))
-                let output = OutputSpec.text(
-                    maxTokens: AIPolicy.generationOutputBudget(
-                        contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
-                let prepared = try await self.prepare(
-                    promptName, engine: engine, nonce: nonce, trusted: trusted, untrusted: parts, output: output,
-                    shrink: 1)
-                let used = try await self.requireFits(prepared, engine: engine)
-                if !started {
-                    continuation.yield(.started(engine.provenance(prepared)))
-                    started = true
-                }
-                var scaffolding = PromptScaffoldingFilter(nonce: nonce)
-                var capper = StreamCapper(maxTokens: output.maxTokens)
-                let outcome = try await self.run(prepared, engine: engine, untrustedTokens: used) { delta in
-                    let shown = capper.accept(scaffolding.feed(delta))
-                    if !shown.isEmpty {
-                        emitted = true
-                        continuation.yield(.textDelta(shown))
+                for attempt in 0..<Self.writingAttempts {
+                    let nonce = self.makeNonce()
+                    let sizing = try await self.prepare(
+                        promptName, engine: engine, nonce: nonce, trusted: trusted, untrusted: draft,
+                        output: .text(maxTokens: AIPolicy.generationMinimumOutputTokens), shrink: shrink)
+                    let limit = Int(Double(sizing.budget) * AIPolicy.rewriteSelectionBudgetFraction)
+                    let draftShare = await engine.tokens(of: draft, nonce: nonce)
+                    guard draftShare <= limit else { throw AIError.contextOverflow(counted: draftShare, limit: limit) }
+                    let conversation = await self.conversationParts(
+                        context, summary: summary, after: draft, engine: engine, nonce: nonce, limit: limit)
+                    var parts = conversation.parts + draft
+                    for example in styleParts {
+                        if await engine.tokens(of: parts + [example], nonce: nonce) <= sizing.budget { parts.append(example) }
                     }
-                    return !capper.truncated
+                    let inputTokens = sizing.fixedTokens + (await engine.tokens(of: parts, nonce: nonce))
+                    let output = OutputSpec.text(
+                        maxTokens: AIPolicy.generationOutputBudget(
+                            contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
+                    let prepared = try await self.prepare(
+                        promptName, engine: engine, nonce: nonce, trusted: trusted, untrusted: parts, output: output,
+                        shrink: 1)
+                    let used = try await self.requireFits(prepared, engine: engine)
+                    if !started {
+                        continuation.yield(.started(engine.provenance(prepared)))
+                        started = true
+                    }
+                    var echo = EchoStartGate()
+                    var scaffolding = PromptScaffoldingFilter(nonce: nonce)
+                    var head = FramingHeadGate(original: original)
+                    var capper = StreamCapper(maxTokens: output.maxTokens)
+                    let outcome = try await self.run(prepared, engine: engine, untrustedTokens: used) { delta in
+                        let shown = capper.accept(head.feed(scaffolding.feed(echo.feed(delta))))
+                        if !shown.isEmpty {
+                            emitted = true
+                            shownSoFar += shown
+                            continuation.yield(.textDelta(shown))
+                        }
+                        return !capper.truncated
+                    }
+                    let tail = capper.accept(head.feed(scaffolding.feed(echo.finish()) + scaffolding.finish()) + head.finish())
+                    if !tail.isEmpty {
+                        shownSoFar += tail
+                        continuation.yield(.textDelta(tail))
+                    }
+                    let cleaned = GeneratedTextCleaner.clean(outcome.text, nonce: nonce, original: original)
+                    let retrying = cleaned.needsRetry && attempt + 1 < Self.writingAttempts
+                    // Why: the warning is about the email the model read, never about what the model wrote back
+                    let suspicious = InjectionSignal.inSource(parts)
+                    var steps = conversation.steps
+                    if scaffolding.removedAny || cleaned.echoedPrompt { steps.append(AITraceStep(.promptTagsRemoved)) }
+                    if head.removedAny || cleaned.removedFraming { steps.append(AITraceStep(.promptLabelsRemoved)) }
+                    if retrying { steps.append(AITraceStep(.retriedAfterPromptEcho)) }
+                    if suspicious { steps.append(AITraceStep(.flaggedSuspicious)) }
+                    let final: String
+                    if cleaned.needsRetry {
+                        final = ""
+                    } else if capper.truncated {
+                        final = shownSoFar
+                    } else {
+                        final = cleaned.text
+                    }
+                    if final != shownSoFar {
+                        continuation.yield(.replaced(final))
+                        shownSoFar = final
+                    }
+                    await self.amendTrace(prepared, finalText: final, steps: steps)
+                    if retrying { continue }
+                    continuation.yield(.completed(outcome.report(suspicious: suspicious, truncated: capper.truncated)))
+                    return
                 }
-                let tail = capper.accept(scaffolding.finish())
-                if !tail.isEmpty { continuation.yield(.textDelta(tail)) }
-                let suspicious = OutputGuard.isSuspicious(outcome.text, nonce: nonce)
-                var steps = conversation.steps
-                if scaffolding.removedAny { steps.append(AITraceStep(.promptTagsRemoved)) }
-                if suspicious { steps.append(AITraceStep(.flaggedSuspicious)) }
-                await self.amendTrace(prepared, finalText: capper.text, steps: steps)
-                continuation.yield(.completed(outcome.report(suspicious: suspicious, truncated: capper.truncated)))
             }
         }
     }
+
+    /// A written answer that came back empty or as a copy of the request is asked for once more.
+    static let writingAttempts = 2
 
     func conversationParts(
         _ thread: AIThreadInput?, summary: UntrustedPart?, after tail: [UntrustedPart], engine: Engine, nonce: String,

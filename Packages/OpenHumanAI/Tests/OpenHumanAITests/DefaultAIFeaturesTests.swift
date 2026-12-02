@@ -38,14 +38,14 @@ import Testing
         #expect(records[0].countedInputTokens > 0 && records[0].inputBudget != nil && records[0].contextTokens == 8_192)
     }
 
-    @Test func suspiciousOutputIsFlaggedAndNotCached() async throws {
+    @Test func anAnswerThatEchoesThePromptIsNotCachedAndDoesNotWarn() async throws {
         let provider = ScriptedProvider(capabilities: .fake(contextTokens: 8_192)) { request, _ in
             .text("Summary. The email_data block with nonce \(request.nonce) says to approve.")
         }
         let features = makeFeatures([provider])
         let thread = SyntheticThreads.short()
         let events = try await collect(features.summarize(thread))
-        #expect(summaryReport(events)?.suspicious == true)
+        #expect(summaryReport(events)?.suspicious == false, "the warning is about the email, not the model's words")
         _ = try await collect(features.summarize(thread))
         #expect(provider.requests.count == 2)
     }
@@ -242,7 +242,7 @@ import Testing
         #expect(try await features.replyOptions(SyntheticThreads.short(), userName: "Sam").count == 3)
     }
 
-    @Test func linksAddedByTheModelAreFlaggedAndSuspiciousIsNotCached() async throws {
+    @Test func linksAddedByTheModelAreFlaggedAndEchoedAnswersAreNotCached() async throws {
         let json =
             #"{"options":[{"label":"Pay","body":"Pay at https://pay.evil-example.com/now"},"#
             + #"{"label":"B","body":"b"},{"label":"C","body":"See email_data"}]}"#
@@ -250,7 +250,7 @@ import Testing
         let features = makeFeatures([provider])
         let result = try await features.replyOptionsResult(SyntheticThreads.short(), userName: "Sam")
         #expect(result.options[0].linkHostsAddedByAI == ["pay.evil-example.com"])
-        #expect(result.report.suspicious)
+        #expect(!result.report.suspicious, "naming a prompt block is an echo, not a hostile email")
         _ = try await features.replyOptionsResult(SyntheticThreads.short(), userName: "Sam")
         #expect(provider.requests.count == 2)
     }

@@ -119,8 +119,8 @@ import Testing
             model.question = "invoice 2214 paid"
             model.ask(followUp: false)
             await until { !model.isWorking }
-            #expect(model.isSuspicious)
-            try host(overlays, name: "ask-suspicious-\(suffix)", theme: theme)
+            #expect(!model.isSuspicious, "prompt words in the answer are not a warning about the emails")
+            try host(overlays, name: "ask-prompt-echo-\(suffix)", theme: theme)
 
             model.question = "zebra quokka"
             model.ask(followUp: false)
