@@ -63,7 +63,8 @@ final class ProbeGmail: GmailAPI {
     struct Write: Sendable { var method: GmailMethod; var raw: Data? }
     typealias Hook = @Sendable (FakeGmail, GmailDraft) async -> Void
     let inner: FakeGmail
-    private let state = Mutex<(writes: [Write], hideSentLookups: Bool, afterUpdate: Hook?)>(([], false, nil))
+    private let state = Mutex<(writes: [Write], hideSentLookups: Bool, afterUpdate: SendableBox<Hook>?)>(
+        ([], false, nil))
     private let gates = Mutex<[GmailMethod: Gate]>([:])
 
     init(_ inner: FakeGmail) { self.inner = inner }
@@ -71,7 +72,10 @@ final class ProbeGmail: GmailAPI {
     var accountEmail: String { inner.accountEmail }
     var writes: [Write] { state.withLock { $0.writes } }
     func hideSentLookups(_ on: Bool) { state.withLock { $0.hideSentLookups = on } }
-    func afterNextUpdate(_ hook: Hook?) { state.withLock { $0.afterUpdate = hook } }
+    func afterNextUpdate(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        state.withLock { $0.afterUpdate = box }
+    }
     private func note(_ method: GmailMethod, _ raw: Data? = nil) { state.withLock { $0.writes.append(Write(method: method, raw: raw)) } }
 
     func pauseNext(_ method: GmailMethod) -> Gate {
@@ -181,11 +185,11 @@ final class ProbeGmail: GmailAPI {
         await pass(.updateDraft)
         note(.updateDraft, rawRFC822)
         let draft = try await inner.updateDraft(id: id, rawRFC822: rawRFC822, threadID: threadID)
-        let hook = state.withLock { s -> Hook? in
+        let hook = state.withLock { s -> SendableBox<Hook>? in
             defer { s.afterUpdate = nil }
             return s.afterUpdate
         }
-        await hook?(inner, draft)
+        await hook?.value(inner, draft)
         return draft
     }
     func deleteDraft(id: String) async throws { note(.deleteDraft); try await inner.deleteDraft(id: id) }

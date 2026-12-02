@@ -34,7 +34,7 @@ public struct Log: Sendable {
     private func emit(_ level: Level, _ message: String) {
         let text = Log.redact(message)
         if let mirror = Log.mirror.withLock({ $0 }) {
-            mirror(Record(date: Date(), category: category, level: level.rawValue, message: text))
+            mirror.value(Record(date: Date(), category: category, level: level.rawValue, message: text))
         }
         #if canImport(os)
         switch level {
@@ -64,10 +64,11 @@ public struct Log: Sendable {
         }
     }
 
-    private static let mirror = Mutex<(@Sendable (Record) -> Void)?>(nil)
+    private static let mirror = Mutex<SendableBox<@Sendable (Record) -> Void>?>(nil)
 
     public static func setMirror(_ sink: (@Sendable (Record) -> Void)?) {
-        mirror.withLock { $0 = sink }
+        let box = sink.map { SendableBox($0) }
+        mirror.withLock { $0 = box }
     }
 
     public static func redact(_ text: String) -> String {

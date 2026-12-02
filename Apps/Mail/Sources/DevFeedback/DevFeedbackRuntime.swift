@@ -37,7 +37,7 @@ enum DevFeedbackRuntime {
         let host = AppDevFeedbackHost(availability: availability, arguments: arguments, environment: environment,
                                       app: app, theme: { AppThemes.themeInfo })
         center.host = host
-        Log.setMirror(center.logs.sink)
+        Log.setMirror(availability.isAvailable ? center.logs.sink : nil)
         return center
     }
 

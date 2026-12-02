@@ -21,4 +21,35 @@ import Testing
         #expect(records.first?.level == "error")
         #expect(records.first?.message == "\(marker) token <redacted> refresh=<redacted> end")
     }
+
+    @Test func mirrorStaysCallableAfterManyLinesOnASmallStack() async {
+        let count = Mutex(0)
+        let marker = "flat-\(UUID().uuidString)"
+        Log.setMirror { record in
+            guard record.message == marker else { return }
+            count.withLock { $0 += 1 }
+        }
+        defer { Log.setMirror(nil) }
+
+        await SmallStack.run {
+            let log = Log(.sync)
+            for _ in 0..<20_000 { log.debug(marker) }
+        }
+
+        #expect(count.withLock { $0 } == 20_000)
+    }
+}
+
+enum SmallStack {
+    /// Runs `body` on a thread with a 256 KB stack, so unbounded closure nesting overflows quickly.
+    static func run(_ body: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            let thread = Thread {
+                body()
+                done.resume()
+            }
+            thread.stackSize = 256 * 1024
+            thread.start()
+        }
+    }
 }

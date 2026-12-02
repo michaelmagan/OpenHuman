@@ -81,16 +81,22 @@ final class RecordingGmail: GmailAPI {
 
     let inner: FakeGmail
     private let log = Mutex<[Call]>([])
-    private let hookBox = Mutex<Hook?>(nil)
-    private let afterBox = Mutex<Hook?>(nil)
+    private let hookBox = Mutex<SendableBox<Hook>?>(nil)
+    private let afterBox = Mutex<SendableBox<Hook>?>(nil)
 
     init(_ inner: FakeGmail) { self.inner = inner }
 
     var accountEmail: String { inner.accountEmail }
     var calls: [Call] { log.withLock { $0 } }
     func calls(_ method: GmailMethod) -> [Call] { calls.filter { $0.method == method } }
-    func setHook(_ hook: Hook?) { hookBox.withLock { $0 = hook } }
-    func setAfterThreadsHook(_ hook: Hook?) { afterBox.withLock { $0 = hook } }
+    func setHook(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        hookBox.withLock { $0 = box }
+    }
+    func setAfterThreadsHook(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        afterBox.withLock { $0 = box }
+    }
     func reset() { log.withLock { $0 = [] } }
 
     private func record(_ method: GmailMethod, _ priority: RequestPriority?, items: Int = 1, query: String? = nil) async {
@@ -99,7 +105,7 @@ final class RecordingGmail: GmailAPI {
             l.append(call)
             return l.filter { $0.method == method }.count
         }
-        if let hook = hookBox.withLock({ $0 }) { await hook(call, n) }
+        if let hook = hookBox.withLock({ $0 }) { await hook.value(call, n) }
     }
 
     func getProfile(priority: RequestPriority) async throws -> GmailProfile {
@@ -129,7 +135,8 @@ final class RecordingGmail: GmailAPI {
                                                 priority: priority)
         if let after = afterBox.withLock({ $0 }) {
             let n = calls(.getThread).count
-            await after(Call(method: .getThread, priority: priority, items: ids.count, query: ids.joined(separator: ",")), n)
+            let call = Call(method: .getThread, priority: priority, items: ids.count, query: ids.joined(separator: ","))
+            await after.value(call, n)
         }
         return answer
     }
