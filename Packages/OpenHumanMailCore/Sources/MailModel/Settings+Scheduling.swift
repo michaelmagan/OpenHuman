@@ -13,6 +13,11 @@ extension AppSettings {
     public static let calendarSchedulingLink = AppSettingKey<String?>(name: "calendar.scheduling_link", defaultValue: nil)
     public static let calendarSuggestReplyTimes = AppSettingKey(name: "calendar.suggest_reply_times", defaultValue: true)
     public static let calendarOfferMoves = AppSettingKey(name: "calendar.offer_moves", defaultValue: true)
+    public static let calendarAvailabilityZones = AppSettingKey<[String]?>(name: "calendar.availability_zones",
+                                                                         defaultValue: nil)
+    public static let calendarAvailabilityMinutes = AppSettingKey(name: "calendar.availability_minutes", defaultValue: 30)
+    public static let calendarAvailabilityDays = AppSettingKey(name: "calendar.availability_days", defaultValue: 5)
+    public static let calendarAvailabilityRanges = AppSettingKey(name: "calendar.availability_ranges", defaultValue: false)
 }
 
 extension AppSettings {

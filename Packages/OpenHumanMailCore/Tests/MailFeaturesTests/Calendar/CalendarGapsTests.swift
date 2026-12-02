@@ -153,9 +153,11 @@ private struct GapsFixture {
         #expect(f.calendar.calls == [.freeBusy(from: on(10, 12), to: on(10, 17))], "one read, Monday to Friday")
         #expect(f.calendar.createCalls == 0, "never an event or a hold")
         let text = try #require(model.suggestionText(found))
-        #expect(text.hasPrefix("Here are a few times that work for me (New York time, free as of "))
-        #expect(text.split(separator: "\n").filter { $0.hasPrefix("• ") }.count == 3)
-        #expect(text.contains(CalendarSidebarModel.range(on(10, 12, 12), on(10, 12, 12, 30), newYork)))
+        let zone = CalendarAvailability.abbreviation(newYork, at: on(10, 12, 12))
+        #expect(text.hasPrefix("Here are a few times that work for me (\(zone)):\n"), "the zone's short name, no time checked")
+        #expect(!text.contains("free as of"))
+        #expect(text.split(separator: "\n").filter { $0.hasPrefix("- ") }.count == 3, "a list in the text part")
+        #expect(text.contains(CalendarAvailability.range(on(10, 12, 12), on(10, 12, 12, 30), newYork)))
     }
 
     @Test func ignoreConflictsOffersTheWindowWithoutReadingTheCalendar() async throws {
@@ -179,8 +181,9 @@ private struct GapsFixture {
         let slots = [CalendarAvailability.Slot(start: on(10, 12, 9), end: on(10, 12, 9, 30))]
         let london = try #require(TimeZone(identifier: "Europe/London"))
         let text = try #require(CalendarAvailability(slots: slots, asOf: on(10, 10, 9), ignoresConflicts: false)
-            .text(timeZone: newYork, secondTimeZone: london))
-        #expect(text.contains("(" + CalendarSidebarModel.range(on(10, 12, 9), on(10, 12, 9, 30), london) + " London)"))
+            .text(zones: [newYork, london]))
+        #expect(text.contains(" / " + CalendarAvailability.range(on(10, 12, 9), on(10, 12, 9, 30), london) + " "
+                              + CalendarAvailability.abbreviation(london, at: on(10, 12, 9))))
     }
 
     @Test func workingDaysSkipTheWeekendAndAFinishedToday() {
@@ -430,5 +433,104 @@ private struct GapsFixture {
                                                        otherThreads: [], queryText: nil, queryAccount: nil, gmailQuery: nil,
                                                        searched: "x", planLine: "", completeness: nil), events: events)
         #expect(few.candidates.count == 20 && few.candidates.prefix(3).map(\.messageKey) == ["m0", "m1", "m2"])
+    }
+}
+
+@MainActor
+@Suite struct CalendarChosenTimesTests {
+    private let mondayMorning = CalendarEvent(id: "busy", title: "Standup", start: on(10, 12, 9), end: on(10, 12, 12))
+
+    private func composer(_ f: GapsFixture) async throws -> (ComposeSession, FakeEditor) {
+        f.env.router.start()
+        await eventually { f.env.router.active != nil }
+        let session = try #require(f.env.compose.openNew(placement: .modal))
+        return (session, FakeEditor(session: session, text: "Hi Sam,\n\n", selection: nil))
+    }
+
+    @Test func theRememberedLengthHoursAndDaysShapeTheSuggestion() async throws {
+        let f = GapsFixture(events: [mondayMorning])
+        let model = f.sidebar()
+        try await f.env.settings!.set(AppSettings.calendarAvailabilityMinutes, 60)
+        try await f.env.settings!.set(AppSettings.calendarWorkdayStartHour, 13)
+        try await f.env.settings!.set(AppSettings.calendarWorkdayEndHour, 16)
+        try await f.env.settings!.set(AppSettings.calendarAvailabilityDays, 3)
+        let found = try #require(await model.suggestTimes())
+        #expect(found.options == CalendarAvailability.Options(minutes: 60, days: 3, startHour: 13, endHour: 16))
+        #expect(found.slots.map(\.start) == [on(10, 12, 13), on(10, 13, 13), on(10, 14, 13)])
+        #expect(found.slots.allSatisfy { $0.duration == 3600 })
+        #expect(f.calendar.calls == [.freeBusy(from: on(10, 12), to: on(10, 15))], "three working days are read")
+    }
+
+    @Test func rangesOfferTheFreeStretches() async throws {
+        let f = GapsFixture(events: [mondayMorning])
+        let model = f.sidebar()
+        try await f.env.settings!.set(AppSettings.calendarAvailabilityRanges, true)
+        let found = try #require(await model.suggestTimes())
+        #expect(found.offered.map(\.start) == [on(10, 12, 12), on(10, 13, 9), on(10, 14, 9)])
+        #expect(found.offered.first?.end == on(10, 12, 18), "Monday after the standup, to the end of the day")
+    }
+
+    @Test func zonesStartWithMineAndTheSecondZoneAndAreRemembered() async throws {
+        let f = GapsFixture()
+        let model = f.sidebar()
+        await model.secondTimeZoneSetting.set("Europe/London")
+        #expect(model.availabilityZones.map(\.identifier) == ["America/New_York", "Europe/London"])
+        await model.addAvailabilityZone("Asia/Tokyo")
+        await model.addAvailabilityZone("Not/AZone")
+        await model.removeAvailabilityZone("Europe/London")
+        #expect(model.availabilityZones.map(\.identifier) == ["America/New_York", "Asia/Tokyo"])
+        #expect(try await f.env.settings!.get(AppSettings.calendarAvailabilityZones) == ["America/New_York", "Asia/Tokyo"])
+        await model.removeAvailabilityZone("America/New_York")
+        await model.removeAvailabilityZone("Asia/Tokyo")
+        #expect(model.availabilityZones.map(\.identifier) == ["Asia/Tokyo"], "the last zone stays")
+    }
+
+    @Test func chosenTimesGoInAsChosenAndAreNotFoundAgain() async throws {
+        let f = GapsFixture(events: [mondayMorning])
+        let model = f.sidebar()
+        let (session, editor) = try await composer(f)
+        let context = model.availabilityContext(for: session)
+        let found = try #require(await model.suggestTimes(for: context))
+        model.toggleOffered(at: found.slots[1].start)
+        model.toggleOffered(at: on(10, 12, 15, 10))
+        #expect(model.suggestion?.slots == [found.slots[0],
+                                            CalendarAvailability.Slot(start: on(10, 12, 15), end: on(10, 12, 15, 30)),
+                                            found.slots[2]])
+        #expect(model.suggestion?.isChosen == true)
+        let reads = f.calendar.calls.count
+        model.now = { on(10, 10, 9, 30) }
+        #expect(await model.insertAvailability(into: session))
+        #expect(f.calendar.calls.count == reads, "half an hour later the chosen times still go in as they are")
+        let text = try #require(model.insertedAvailability?.text)
+        #expect(text.contains(CalendarAvailability.range(on(10, 12, 15), on(10, 12, 15, 30), newYork)))
+        // Tuesday's and Wednesday's found times read the same without their dates, so the dropped one is found by its day
+        let bullets = text.split(separator: "\n").filter { $0.hasPrefix("- ") }.map { String($0.dropFirst(2)) }
+        #expect(bullets == model.suggestion?.lines(zones: model.availabilityZones))
+        let dropped = found.slots[1].start.formatted(Date.FormatStyle(timeZone: newYork).weekday(.abbreviated).month(.abbreviated).day())
+        #expect(!bullets.contains { $0.hasPrefix(dropped) }, "the time taken out does not go in")
+        #expect(editor.text == "Hi Sam,\n\n" + text && text.hasSuffix("\n"))
+        #expect(bullets.count == 2, "Monday's two times share a line")
+
+        session.to.setTokens([EmailAddress(name: "Sam Lee", email: "sam@example.org")])
+        await model.followAvailability(model.availabilityContext(for: session))
+        #expect(model.suggestion?.isChosen == true && f.calendar.calls.count == reads, "new recipients keep the choice")
+    }
+
+    @Test func timesGoOnTheirOwnLineAndAnEmptyChoiceSaysSo() async throws {
+        let f = GapsFixture(events: [mondayMorning])
+        let model = f.sidebar()
+        f.env.router.start()
+        await eventually { f.env.router.active != nil }
+        let session = try #require(f.env.compose.openNew(placement: .modal))
+        let editor = FakeEditor(session: session, text: "Hi Sam,", selection: nil)
+        #expect(await model.insertAvailability(into: session))
+        #expect(editor.text.hasPrefix("Hi Sam,\nHere are a few times"))
+        #expect(model.removeInsertedAvailability(from: session) && editor.text == "Hi Sam,")
+
+        let found = try #require(model.suggestion)
+        for slot in found.slots { model.toggleOffered(at: slot.start) }
+        #expect(model.suggestion?.slots.isEmpty == true)
+        #expect(!(await model.insertAvailability(into: session)))
+        #expect(session.notice?.text == CalendarSidebarModel.noTimesChosen && editor.text == "Hi Sam,")
     }
 }

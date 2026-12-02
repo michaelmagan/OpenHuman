@@ -57,9 +57,15 @@ public final class CalendarSidebarModel {
     public private(set) var isCreating = false
     public let secondTimeZoneSetting: StoredSetting<String?>
     public let ignoreConflictsSetting: StoredSetting<Bool>
+    public let availabilityZonesSetting: StoredSetting<[String]?>
+    public let availabilityMinutesSetting: StoredSetting<Int>
+    public let availabilityDaysSetting: StoredSetting<Int>
+    public let availabilityRangesSetting: StoredSetting<Bool>
+    public let workdayStartSetting: StoredSetting<Int>
+    public let workdayEndSetting: StoredSetting<Int>
     public private(set) var isBrowsing = false
     public private(set) var followsDraft = false
-    public private(set) var suggestion: CalendarAvailability?
+    public internal(set) var suggestion: CalendarAvailability?
     public private(set) var suggestionNote: String?
     public private(set) var isSuggesting = false
     public private(set) var progress: CalendarLoadProgress?
@@ -106,6 +112,12 @@ public final class CalendarSidebarModel {
         self.now = now
         secondTimeZoneSetting = StoredSetting(AppSettings.calendarSecondTimeZone, port: environment.settings)
         ignoreConflictsSetting = StoredSetting(AppSettings.calendarAvailabilityIgnoresConflicts, port: environment.settings)
+        availabilityZonesSetting = StoredSetting(AppSettings.calendarAvailabilityZones, port: environment.settings)
+        availabilityMinutesSetting = StoredSetting(AppSettings.calendarAvailabilityMinutes, port: environment.settings)
+        availabilityDaysSetting = StoredSetting(AppSettings.calendarAvailabilityDays, port: environment.settings)
+        availabilityRangesSetting = StoredSetting(AppSettings.calendarAvailabilityRanges, port: environment.settings)
+        workdayStartSetting = StoredSetting(AppSettings.calendarWorkdayStartHour, port: environment.settings)
+        workdayEndSetting = StoredSetting(AppSettings.calendarWorkdayEndHour, port: environment.settings)
         showAllSetting = StoredSetting(AppSettings.calendarShowAll, port: environment.settings)
         shownProvider = provider
         let loader = CalendarThreadLoader(data: environment.data)
@@ -324,6 +336,11 @@ public final class CalendarSidebarModel {
             followConnections()
             secondTimeZoneSetting.start()
             ignoreConflictsSetting.start()
+            for setting in [availabilityMinutesSetting, availabilityDaysSetting, workdayStartSetting, workdayEndSetting] {
+                setting.start()
+            }
+            availabilityZonesSetting.start()
+            availabilityRangesSetting.start()
             showAllSetting.start()
         }
         if opened, !sources.isEmpty { Task { [weak self] in await self?.revalidateShown(force: false) } }
@@ -498,11 +515,12 @@ public final class CalendarSidebarModel {
         let zone = timeZone
         let calendar = CalendarDateMentions.calendar(zone)
         let current = now()
-        let workdays = CalendarAvailability.days(from: current, calendar: calendar)
+        let options = await availabilityOptions()
+        let workdays = CalendarAvailability.days(from: current, calendar: calendar, options: options)
         guard let first = workdays.first, let last = workdays.last,
               let end = calendar.date(byAdding: .day, value: 1, to: last) else {
             suggestion = nil
-            suggestionNote = Self.noFreeTimes
+            suggestionNote = Self.noFreeTimes(options)
             return nil
         }
         let ignore = await ignoresConflicts()
@@ -519,24 +537,26 @@ public final class CalendarSidebarModel {
             }
         }
         let slots = CalendarAvailability.slots(days: workdays, busy: busy, now: current, calendar: calendar,
-                                               ignoreConflicts: ignore, excluding: skippedSlots)
+                                               ignoreConflicts: ignore, excluding: skippedSlots, options: options)
         guard !slots.isEmpty else {
             suggestion = nil
-            suggestionNote = skippedSlots.isEmpty ? Self.noFreeTimes : Self.noOtherTimes
+            suggestionNote = skippedSlots.isEmpty ? Self.noFreeTimes(options) : Self.noOtherTimes
             return nil
         }
-        let made = CalendarAvailability(slots: slots, asOf: current, ignoresConflicts: ignore)
+        let made = CalendarAvailability(slots: slots, asOf: current, ignoresConflicts: ignore, options: options, busy: busy)
         suggestion = made
         return made
     }
 
-    public static let noOtherTimes = String(localized: "No other free 30-minute times in the next five working days.")
+    public static let noOtherTimes = String(localized: "No other free times in the days shown.")
 
     public static let suggestionLifetime: TimeInterval = 10 * 60
 
     public func suggestionText(_ availability: CalendarAvailability) -> String? {
-        availability.text(timeZone: timeZone, secondTimeZone: secondTimeZone)
+        availability.text(zones: availabilityZones)
     }
+
+    var environmentSettings: (any SettingsPort)? { environment.settings }
 
     public struct AvailabilityContext: Hashable, Sendable {
         public var account: AccountID?
@@ -576,7 +596,7 @@ public final class CalendarSidebarModel {
 
     public func availabilityContext(for session: ComposeSession?) -> AvailabilityContext {
         let calendar = CalendarDateMentions.calendar(timeZone)
-        let firstDay = CalendarAvailability.days(from: now(), calendar: calendar).first
+        let firstDay = CalendarAvailability.days(from: now(), calendar: calendar, options: shownAvailabilityOptions).first
         let people = session.map { ($0.to.tokens + $0.cc.tokens + $0.bcc.tokens).map { $0.email.lowercased() } } ?? []
         return AvailabilityContext(account: session?.account.id ?? thread?.account, thread: session?.thread ?? thread,
                                    draft: session?.id, recipients: Array(Set(people)).sorted(), firstDay: firstDay)
@@ -596,11 +616,12 @@ public final class CalendarSidebarModel {
         return .days
     }
 
-    // Times found for another conversation go away at once; stale ones for this email are found again
+    // Times found for another conversation go away at once; stale ones for this email are found again unless the
+    // person chose them
     public func followAvailability(_ context: AvailabilityContext) async {
         if isForAnotherConversation(context) {
             clearSuggestion()
-        } else if staleReason(for: context) != nil {
+        } else if staleReason(for: context) != nil, suggestion?.isChosen != true {
             await suggestTimes(for: context)
         }
     }
@@ -614,15 +635,20 @@ public final class CalendarSidebarModel {
     public func insertAvailability(into session: ComposeSession) async -> Bool {
         let context = availabilityContext(for: session)
         var found = suggestion
-        if let shown = found, suggestionContext != context || now().timeIntervalSince(shown.asOf) > Self.suggestionLifetime {
+        // Times the person chose on the day go in as they are; found ones are found again when old or for another email
+        if let shown = found, shown.isChosen ? suggestionContext?.thread != context.thread
+            : suggestionContext != context || now().timeIntervalSince(shown.asOf) > Self.suggestionLifetime {
             found = nil
         }
         if found == nil { found = await suggestTimes(for: context) }
-        guard let found, let text = suggestionText(found) else {
+        if let found, found.slots.isEmpty {
+            session.notice = ComposeSession.Notice(.info, Self.noTimesChosen)
+            return false
+        }
+        guard let found, var document = suggestionDocument(found) else {
             session.notice = ComposeSession.Notice(.info, suggestionNote ?? Self.noFreeTimes)
             return false
         }
-        let block = text + "\n"
         guard let editor = session.editor else {
             session.notice = ComposeSession.Notice(.info, Self.couldNotInsert)
             return false
@@ -632,11 +658,18 @@ public final class CalendarSidebarModel {
            let range = Self.range(of: earlier.text, in: editor.editorText) {
             target = range
         }
-        guard editor.replaceText(in: target, with: block) else {
+        // The times start on a line of their own, and the line after the list stays ordinary text
+        let written = editor.editorText as NSString
+        if target.lowerBound > 0, target.lowerBound <= written.length, written.character(at: target.lowerBound - 1) != 0x0A {
+            document.blocks.insert(.paragraph([]), at: 0)
+        }
+        document.blocks.append(.paragraph([]))
+        guard let placed = editor.replaceText(in: target, with: document), let block = editor.text(in: placed),
+              !block.isEmpty else {
             session.notice = ComposeSession.Notice(.info, Self.couldNotInsert)
             return false
         }
-        insertedAvailability = InsertedAvailability(draft: session.id, text: block, slots: found.slots)
+        insertedAvailability = InsertedAvailability(draft: session.id, text: block, slots: found.offered)
         return true
     }
 
@@ -665,6 +698,7 @@ public final class CalendarSidebarModel {
         skippedSlots = []
     }
 
+    static let noTimesChosen = String(localized: "No times are chosen. Click the day in the calendar to add one.")
     static let couldNotInsert = String(localized: "Couldn't put the free times in the draft. Click in the message and try again.")
     static let timesWereEdited = String(localized: "The times were changed in the draft, so Mail left them. Remove them by hand or press ⌘Z.")
 

@@ -434,6 +434,13 @@ extension ComposerEditor.Coordinator: ComposeTextEditing {
         return textView.replaceText(in: NSRange(location: range.lowerBound, length: range.count), with: text)
     }
 
+    public func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>? {
+        guard let textView,
+              let placed = textView.replaceText(in: NSRange(location: range.lowerBound, length: range.count), with: document)
+        else { return nil }
+        return placed.location..<NSMaxRange(placed)
+    }
+
     public func focusEditor() {
         guard let textView else { return }
         textView.window?.makeFirstResponder(textView)

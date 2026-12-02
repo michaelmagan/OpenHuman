@@ -1,0 +1,15 @@
+{
+  "id": "calendar.free-times-picker",
+  "area": "Calendar",
+  "title": "Free times go in as a real list, in the chosen zones",
+  "steps": [
+    "Launch with -UseFakeData -UseFakeCalendar, open a conversation, press r, show the calendar (Control-Command-C) and press Suggest times",
+    "Add a zone with + Zone (type London), set 60 min and turn on Ranges",
+    "Click an empty hour on the day, drag over another stretch, click an offered time to take it out",
+    "Press Insert in draft, then Copy and paste into TextEdit"
+  ],
+  "deepLink": null,
+  "expected": "The intro names the zones by short name, such as (PST / GMT), with no time it was checked; the box says when it was checked instead. Each line shows the time in both zones, and a day with several times lists them on one line. The draft gets a bulleted list (Cmd+Shift+8 shows it as a list) and TextEdit gets the same list. The zones, length, days, hours and Ranges are kept the next time.",
+  "requires": "fake",
+  "addedIn": "2026-12-01"
+}
