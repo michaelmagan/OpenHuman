@@ -61,6 +61,9 @@ public struct CalendarSidebarView: View {
             }
             .overlay(alignment: .top) { CalendarEventDetailsOverlay(model: model, router: router) }
             .overlay(alignment: .top) { CalendarDraftOverlay(model: model, takeKeys: { dayKeys.take() }) }
+            .overlay(alignment: .top) {
+                if let window = router.environment.calendarWindow { CalendarSidebarEditOverlay(window: window) }
+            }
             CalendarSidebarBottomBar(model: model, router: router)
         }
         .frame(width: theme.component.sidebar.width)

@@ -17,7 +17,7 @@ enum SidebarDetailsSweep {
 
     static var now: Date { SweepClock.weekday(4, 9) }
 
-    static func environment() -> AppEnvironment {
+    static func environment(abilities: CalendarAbilities = [.respond, .editDetails, .remove]) -> AppEnvironment {
         let corpus = FakeCorpus.rich(threadCount: 200, now: SweepClock.now)
         let owner = corpus.accounts[0].email
         let sam = CalendarGuest(email: "sam@example.test", name: "Sam Rivera", response: .accepted)
@@ -46,7 +46,8 @@ enum SidebarDetailsSweep {
             CalendarEvent(id: offsiteID, title: "Team offsite planning", start: SweepClock.weekday(4, 0),
                           end: SweepClock.weekday(5, 0), isAllDay: true, timeZone: SweepClock.timeZone.identifier),
         ]
-        let calendar = FakeCalendar(events: events, info: CalendarProviderInfo(name: "Google Calendar", account: owner))
+        let calendar = FakeCalendar(events: events, info: CalendarProviderInfo(name: "Google Calendar", account: owner),
+                                    abilities: abilities)
         return AppEnvironment.fake(corpus: corpus, options: .init(remoteAck: .immediate, now: { SweepClock.now }),
                                    featureFlags: FeatureFlags(), calendar: calendar)
     }
@@ -75,6 +76,32 @@ extension RenderSweepTests {
         sidebar.closeEvent(keepsFocus: true)
         try await sweepShoot(w.window, screen: "calendar-sidebar-event-focused", theme: theme)
         sidebar.closeEvent()
+        sidebar.setVisible(false)
+    }
+
+    @Test(arguments: SweepTheme.builtIns)
+    func calendarSidebarEventEdit(_ theme: SweepTheme) async throws {
+        let environment = SidebarDetailsSweep.environment(abilities: [.respond, .editDetails, .remove, .editFull])
+        let w = try await SweepWindow.make(environment, theme: theme)
+        defer { w.close() }
+        let sidebar = try #require(environment.calendarSidebar)
+        sidebar.timeZone = SweepClock.timeZone
+        sidebar.now = { SidebarDetailsSweep.now }
+        let window = try #require(environment.calendarWindow)
+        window.timeZone = SweepClock.timeZone
+        window.now = { SidebarDetailsSweep.now }
+        sidebar.setVisible(true)
+        await sidebar.show(thread: nil)
+        try await until { sidebar.state == .loaded && sidebar.focusableEvents.count == 3 }
+        let event = try #require(sidebar.focusableEvents.first { $0.id == SidebarDetailsSweep.ownID })
+        let details = sidebar.details(for: event)
+        #expect(await window.editInSidebar(details.event, calendarKey: details.calendarKey))
+        try await sweepShoot(w.window, screen: "calendar-sidebar-event-edit", theme: theme)
+        window.card?.form?.title = "Design sync and review"
+        await window.saveCard()
+        try await until { window.sidebarScopeQuestion != nil }
+        try await sweepShoot(w.window, screen: "calendar-sidebar-event-edit-scope", theme: theme)
+        window.cancelSidebarEdit()
         sidebar.setVisible(false)
     }
 }

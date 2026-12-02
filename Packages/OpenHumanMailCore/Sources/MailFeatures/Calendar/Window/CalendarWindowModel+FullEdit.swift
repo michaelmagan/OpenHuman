@@ -59,6 +59,10 @@ extension CalendarWindowModel {
 
     func commitPatch(_ current: CalendarEventCard, _ patch: CalendarEventPatch, scope: CalendarRecurrenceScope) async {
         guard let target = provider(for: current.event).provider else { return }
+        // Why: the card closes before the calendar answers, so the save can finish after the sidebar or window that
+        // started it is gone; the environment stays alive until the save has offered its undo
+        let owner = environment
+        defer { withExtendedLifetime(owner) {} }
         let event = current.event
         let key = current.calendarKey
         let zone = timeZone.identifier

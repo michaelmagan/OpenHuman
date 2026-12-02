@@ -44,6 +44,8 @@ public final class CalendarWindowModel {
     public internal(set) var removeQuestion: CalendarRemoveQuestion?
     public private(set) var meetNote: String?
     public private(set) var hiddenKeys: Set<String> = []
+    // The card the sidebar shows instead of this window: the identity of `card` while it is edited there
+    var sidebarCardID: UUID?
 
     var overlays: [UUID: Overlay] = [:]
 
@@ -115,6 +117,7 @@ public final class CalendarWindowModel {
     public func open(_ requested: CalendarViewKind? = nil, source: ActionSource? = nil, around day: Date? = nil) async {
         let wasOpen = isOpen
         isOpen = true
+        sidebarCardID = nil
         if !wasOpen {
             sidebar.activeAccount = { [weak status = environment.status] in status?.activeAccount }
             hiddenKeys = Set(await read(AppSettings.calendarHiddenCalendars))
@@ -233,13 +236,7 @@ public final class CalendarWindowModel {
         let store = eventStore
         await store.restore(now: now())
         guard mine == generation, !Task.isCancelled else { return }
-        providers = Dictionary(all.map { ($0.key, $0.provider) }, uniquingKeysWith: { first, _ in first })
-        storeKeys = Dictionary(all.map { ($0.key, CalendarEventStore.key(for: $0.provider)) },
-                               uniquingKeysWith: { first, _ in first })
-        sources = all.map { item in
-            Source(key: item.key, title: item.title, colorIndex: CalendarDayTimeline.colorIndex(forCalendar: item.key),
-                   isVisible: !hiddenKeys.contains(item.key))
-        }
+        adopt(all)
         let visible = all.filter { !hiddenKeys.contains($0.key) }
         let shown = period
         let calendar = calendar
@@ -298,6 +295,16 @@ public final class CalendarWindowModel {
         if note != text { note = text }
         state = !visible.isEmpty && !complete && failures.count == visible.count && events.isEmpty ? .failed(failures[0])
             : .loaded
+    }
+
+    func adopt(_ all: [CalendarSource]) {
+        providers = Dictionary(all.map { ($0.key, $0.provider) }, uniquingKeysWith: { first, _ in first })
+        storeKeys = Dictionary(all.map { ($0.key, CalendarEventStore.key(for: $0.provider)) },
+                               uniquingKeysWith: { first, _ in first })
+        sources = all.map { item in
+            Source(key: item.key, title: item.title, colorIndex: CalendarDayTimeline.colorIndex(forCalendar: item.key),
+                   isVisible: !hiddenKeys.contains(item.key))
+        }
     }
 
     @discardableResult
