@@ -1,0 +1,91 @@
+import Foundation
+import MailModel
+
+extension ComposeManager {
+    /// The drafts a conversation shows after its messages: not one a composer has open, is sending or is discarding,
+    /// so a draft is never shown twice. `shown` are the cards on screen now.
+    public func draftCards(_ drafts: [DraftSummary], in thread: ThreadKey, shown: Set<DraftKey> = []) -> [DraftSummary] {
+        guard !drafts.isEmpty else { return [] }
+        let creating = sessions.contains { session in
+            session.draftKey == nil && session.canPersist && session.thread.map { Self.sameConversation($0, thread) } == true
+        }
+        return Self.draftCards(drafts, inUse: draftKeysInUse, discarding: discardingDrafts,
+                               adding: !creating, shown: shown)
+    }
+
+    // Why: a reply composer stores its draft before it learns the draft's key; until then a new card could be its own
+    static func draftCards(_ drafts: [DraftSummary], inUse: Set<DraftKey>, discarding: Set<DraftKey>,
+                           adding: Bool = true, shown: Set<DraftKey> = []) -> [DraftSummary] {
+        drafts.filter { !inUse.contains($0.id) && !discarding.contains($0.id) && (adding || shown.contains($0.id)) }
+    }
+
+    static func sameConversation(_ a: ThreadKey, _ b: ThreadKey) -> Bool {
+        a == b || (a.account == b.account && a.gmailThreadID == b.gmailThreadID)
+    }
+
+    var draftKeysInUse: Set<DraftKey> {
+        var keys = Set(sessions.compactMap(\.draftKey))
+        for send in held.values { if let key = send.session.draftKey { keys.insert(key) } }
+        for pending in pendingDiscards.values { if let key = pending.session.draftKey { keys.insert(key) } }
+        for session in scheduled.values { if let key = session.draftKey { keys.insert(key) } }
+        return keys
+    }
+
+    /// Continues a draft shown in its conversation: its composer opens under the conversation.
+    @discardableResult
+    public func continueDraft(_ draft: DraftSummary) -> Task<ComposeSession?, Never> {
+        openDraft(draft.id)
+    }
+
+    // Discard on a draft shown in its conversation: the draft goes after the same window as a composer's Discard,
+    // through the draft discard that leaves the conversation's messages alone. Nothing is sent.
+    @discardableResult
+    public func discardDraft(_ draft: DraftSummary) -> Task<Void, Never>? {
+        guard environment.commands != nil else {
+            environment.notices.post(String(localized: "Drafts can't be discarded here"), style: .info,
+                                     duration: NoticeCenter.infoDuration)
+            return nil
+        }
+        let key = draft.id
+        guard !discardingDrafts.contains(key), !draftKeysInUse.contains(key) else { return nil }
+        let id = UUID()
+        discardingDrafts.insert(key)
+        pendingDraftDiscards[id] = key
+        push("Discarded draft", .discardStoredDraft(batch: id),
+             expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)),
+             threads: draft.thread.map { [$0] } ?? [])
+        let timing = self.timing
+        let task = Task { [weak self] in
+            try? await timing.sleep(timing.discardWindow)
+            await self?.finishDiscardingDraft(id)
+        }
+        track(task)
+        return task
+    }
+
+    func finishDiscardingDraft(_ id: UUID) async {
+        guard let key = pendingDraftDiscards.removeValue(forKey: id) else { return }
+        // Why: opened in a composer meanwhile (from Drafts or a link); what is open there is not thrown away
+        guard !draftKeysInUse.contains(key), let commands = environment.commands else {
+            discardingDrafts.remove(key)
+            return
+        }
+        do {
+            try await commands.discardDraft(key)
+        } catch MailPortError.notFound(_) {
+            // Deleted elsewhere already: nothing to bring back
+        } catch {
+            discardingDrafts.remove(key)
+            let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
+            environment.notices.post(String(localized: "Couldn't discard the draft. \(detail)"), style: .error)
+            return
+        }
+        // Why: kept hidden until the conversation's next update drops the draft, so it doesn't flash back
+        recovery.remove(key)
+    }
+
+    func undoDiscardingDraft(_ id: UUID) {
+        guard let key = pendingDraftDiscards.removeValue(forKey: id) else { return }
+        discardingDrafts.remove(key)
+    }
+}
