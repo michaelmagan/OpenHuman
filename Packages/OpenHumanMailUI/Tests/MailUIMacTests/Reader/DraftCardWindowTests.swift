@@ -50,7 +50,7 @@ enum DraftCardWindow {
                 "after the conversation's messages")
         #expect(!model.messages.contains { $0.id.gmailMessageID.rawValue == draft.gmailDraftID?.rawValue })
 
-        card.editButton.performClick(nil)
+        card.editButton.onPress?()
         let composer = try await w.inlineComposer()
         #expect(composer.session.draftKey == draft.id && composer.session.placement == .docked(thread))
         try await until { w.reader.draftViews.isEmpty }
@@ -71,7 +71,7 @@ enum DraftCardWindow {
         let messages = model.messages.map(\.id)
         let card = try await DraftCardWindow.card(w, draft.id)
 
-        card.discardButton.performClick(nil)
+        card.discardButton.onPress?()
         try await until { w.reader.draftViews.isEmpty }
         try await until { w.environment.notices.toasts.contains { $0.message == "Discarded draft" } }
         let toast = try #require(w.environment.notices.toasts.first { $0.message == "Discarded draft" })
