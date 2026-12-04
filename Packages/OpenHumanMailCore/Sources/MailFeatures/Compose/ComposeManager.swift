@@ -17,6 +17,8 @@ public final class ComposeManager: ActionPresenting {
     public internal(set) var shownSendingID: UUID?
     /// The drafts the last batch send couldn't send; they stay in Drafts.
     public internal(set) var lastBatchFailures: [DraftKey] = []
+    /// Drafts discarded from their conversation: hidden there from the click on, while the undo window runs and after.
+    public internal(set) var discardingDrafts: Set<DraftKey> = []
 
     @ObservationIgnored public weak var next: (any ActionPresenting)?
     @ObservationIgnored public var openWindow: (@MainActor (ComposeSession) -> Void)?
@@ -37,6 +39,7 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored var sendsStarting: Set<UUID> = []
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
     @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
+    @ObservationIgnored var pendingDraftDiscards: [UUID: DraftKey] = [:]
     @ObservationIgnored var scheduled: [UUID: ComposeSession] = [:]
     @ObservationIgnored var pendingSendConditions: [UUID: SendLaterCondition] = [:]
     @ObservationIgnored var archivedBySend: [DraftKey: ArchivedBySend] = [:]

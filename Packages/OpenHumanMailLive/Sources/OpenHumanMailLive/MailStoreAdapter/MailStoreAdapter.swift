@@ -397,7 +397,9 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                 },
                 hasCalendarInvite: item.hasCalendarInvite)
         }
+        // Why: a draft's Gmail message is left out above; the reader shows the draft itself from its row
         return ConversationDetail(id: threadKey, subject: detail.thread.subject, messages: messages,
+                                  drafts: detail.drafts.compactMap(Self.draft),
                                   userLabelIDs: detail.thread.userLabelIDs.map(\.rawValue),
                                   isStarred: detail.thread.isStarred, returnedByReminder: detail.thread.returnedByReminder)
     }

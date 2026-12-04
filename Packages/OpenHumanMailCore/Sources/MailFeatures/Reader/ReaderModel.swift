@@ -37,6 +37,8 @@ public final class ReaderModel {
     public private(set) var returnedByReminder = false
     public private(set) var userLabelIDs: [Int64] = []
     public private(set) var messages: [Message] = []
+    /// The conversation's unsent drafts, oldest first. The reader shows them after its messages.
+    public private(set) var drafts: [DraftSummary] = []
     public private(set) var state: LoadState = .loading
     public private(set) var revision = 0
     public private(set) var focusedMessage: MessageKey?
@@ -510,6 +512,7 @@ public final class ReaderModel {
             state = .missing
             returnedByReminder = false
             messages = []
+            drafts = []
             pendingMessages = []
             latest = []
             revision += 1
@@ -519,6 +522,8 @@ public final class ReaderModel {
         isStarred = detail.isStarred
         returnedByReminder = detail.returnedByReminder
         userLabelIDs = detail.userLabelIDs
+        let shownDrafts = Self.threadDrafts(detail.drafts)
+        if shownDrafts != drafts { drafts = shownDrafts }
         var held = Set(pendingMessages)
         if state == .loaded, hasInteracted {
             let known = held.union(messages.map(\.id))
@@ -528,6 +533,12 @@ public final class ReaderModel {
         latest = locallyRead(detail.messages)
         show(latest)
         reportShown()
+    }
+
+    // Why: a scheduled or sending draft is shown by its own line, and a rejected suggestion is not the user's draft
+    static func threadDrafts(_ drafts: [DraftSummary]) -> [DraftSummary] {
+        drafts.filter { ($0.status == .editing || $0.status == .failed) && $0.review != .rejected }
+            .sorted { ($0.updatedAt, $0.id.rawValue) < ($1.updatedAt, $1.id.rawValue) }
     }
 
     private func reportShown() {
