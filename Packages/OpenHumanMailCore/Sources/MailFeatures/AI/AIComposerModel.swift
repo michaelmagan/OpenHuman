@@ -1,5 +1,6 @@
 import Foundation
 import MailModel
+import MailRender
 import Observation
 import OpenHumanAI
 
@@ -83,6 +84,10 @@ public final class AIComposerModel: Identifiable {
 
     @ObservationIgnored let range: Range<Int>?
     @ObservationIgnored let caret: Int?
+    // Pictures, quotes, a typed signature and links in the range; the model never sees them and they go back in
+    @ObservationIgnored let parts: RewriteDraft?
+    // The editor's text of the range when the panel opened, to notice a draft that changed meanwhile
+    @ObservationIgnored let snapshot: String?
     @ObservationIgnored private weak var session: ComposeSession?
     @ObservationIgnored private weak var center: AICenter?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -94,21 +99,24 @@ public final class AIComposerModel: Identifiable {
         self.center = center
         if let editor = session.editor {
             let selection = editor.editorSelection
-            let selected = editor.text(in: selection) ?? ""
-            let all = editor.editorText
-            if !selection.isEmpty, !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let all = editor.fullRange
+            if !selection.isEmpty, let words = Self.words(in: selection, editor: editor) {
                 scope = .selection
                 range = selection
-                original = selected
-            } else if !all.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                original = words.text
+                parts = words.parts
+            } else if let words = Self.words(in: all, editor: editor) {
                 scope = .wholeDraft
-                range = editor.fullRange
-                original = all
+                range = all
+                original = words.text
+                parts = words.parts
             } else {
                 scope = .notes
-                range = editor.fullRange
+                range = all
                 original = ""
+                parts = editor.document(in: all).map(RewriteDraft.init).flatMap { $0.keepsParts ? $0 : nil }
             }
+            snapshot = editor.text(in: range ?? all)
             caret = selection.lowerBound
         } else {
             let text = session.plainText
@@ -116,6 +124,8 @@ public final class AIComposerModel: Identifiable {
             range = nil
             caret = nil
             original = scope == .notes ? "" : text
+            parts = nil
+            snapshot = nil
         }
         if let thread = session.thread, session.mode == .reply || session.mode == .replyAll,
            scope == .notes,
@@ -136,6 +146,19 @@ public final class AIComposerModel: Identifiable {
     isolated deinit {
         task?.cancel()
         voiceTask?.cancel()
+    }
+
+    // The words of the range for the model. With pictures, quotes, a signature or links in it, only the words go and
+    // the rest is kept to put back; nil when there are no words to rewrite
+    static func words(in range: Range<Int>, editor: any ComposeTextEditing) -> (text: String, parts: RewriteDraft?)? {
+        if let document = editor.document(in: range) {
+            let draft = RewriteDraft(document)
+            if draft.keepsParts {
+                return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (draft.text, draft)
+            }
+        }
+        let raw = editor.text(in: range) ?? ""
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (raw, nil)
     }
 
     public var shownPresets: [Preset] { voiceExamples.isEmpty ? Self.presets : Self.presets + [Self.voicePreset] }
@@ -491,23 +514,29 @@ public final class AIComposerModel: Identifiable {
             let at = min(caret ?? editor.editorSelection.lowerBound, editor.fullRange.upperBound)
             target = at..<at
         }
-        QuickReplyInsertion.insert(reply, over: target, expected: target == range ? original : nil, editor: editor,
+        QuickReplyInsertion.insert(reply, over: target, expected: target == range ? snapshot : nil, editor: editor,
                                    session: session, center: center)
         close()
     }
 
-    private func apply(_ text: String, below: Bool) {
+    private func apply(_ generated: String, below: Bool) {
         guard let session, let center else { return }
+        let text = generated.replacingOccurrences(of: "\u{FFFC}", with: "")
         guard let editor = session.editor else {
             center.copyInstead(text, session: session, reason: String(localized: "The composer isn't on screen."))
             close()
+            return
+        }
+        if !below, let parts, let range {
+            put(parts.merged(text), text: text, over: range, expected: snapshot, editor: editor, session: session,
+                center: center)
             return
         }
         let resolved: Range<Int>
         let expected: String?
         if let range {
             resolved = range
-            expected = scope == .notes ? nil : original
+            expected = scope == .notes && parts == nil ? nil : snapshot
         } else if editor.editorText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             resolved = editor.fullRange
             expected = nil
@@ -535,6 +564,17 @@ public final class AIComposerModel: Identifiable {
             stale = target.upperBound > editor.fullRange.upperBound
         }
         if stale || !editor.replaceText(in: target, with: text) {
+            center.copyInstead(text, session: session,
+                               reason: String(localized: "The draft changed while the AI was writing, so the text wasn't put in."))
+        }
+        close()
+    }
+
+    // The new words with the range's pictures, quotes, signature and links put back, as one undoable edit
+    private func put(_ document: RichTextDocument, text: String, over target: Range<Int>, expected: String?,
+                     editor: any ComposeTextEditing, session: ComposeSession, center: AICenter) {
+        let stale = (expected.map { editor.text(in: target) != $0 } ?? false) || target.upperBound > editor.fullRange.upperBound
+        if stale || editor.replaceText(in: target, with: document) == nil {
             center.copyInstead(text, session: session,
                                reason: String(localized: "The draft changed while the AI was writing, so the text wasn't put in."))
         }

@@ -1,0 +1,15 @@
+{
+  "id": "ai.rewrite-keeps-pictures",
+  "area": "AI",
+  "title": "AI rewrites keep pictures, quoted text, a typed signature and links in the draft",
+  "steps": [
+    "Start a new message: type two lines, paste a picture between them, type a third line, and link a word in the last line",
+    "Press ⌘J and choose Improve writing, then Replace",
+    "Press ⌘Z, then select the first line and the picture, press ⌘J, choose Shorten and Replace",
+    "Rewrite the whole draft with a custom instruction that removes most of the text, then send the message to yourself"
+  ],
+  "deepLink": null,
+  "expected": "After each rewrite the picture is still there, after the line it followed (or below the new text when that line is gone), and the linked words keep their link (or the link appears below the text). ⌘Z brings back the draft exactly as it was. The sent message shows the picture inline.",
+  "requires": "fake",
+  "addedIn": "2026-12-08"
+}

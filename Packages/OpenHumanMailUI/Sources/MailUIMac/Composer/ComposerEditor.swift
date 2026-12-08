@@ -441,6 +441,13 @@ extension ComposerEditor.Coordinator: ComposeTextEditing {
         return placed.location..<NSMaxRange(placed)
     }
 
+    public func document(in range: Range<Int>) -> RichTextDocument? {
+        guard !session.isPlainText, let textView, let storage = textView.textStorage, range.lowerBound >= 0,
+              range.upperBound <= storage.length else { return nil }
+        let part = storage.attributedSubstring(from: NSRange(location: range.lowerBound, length: range.count))
+        return textView.bridge.document(part)
+    }
+
     public func focusEditor() {
         guard let textView else { return }
         textView.window?.makeFirstResponder(textView)
