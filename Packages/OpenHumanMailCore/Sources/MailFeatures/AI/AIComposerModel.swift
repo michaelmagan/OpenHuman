@@ -528,7 +528,9 @@ public final class AIComposerModel: Identifiable {
             return
         }
         if !below, let parts, let range {
-            put(parts.merged(text), text: text, over: range, expected: snapshot, editor: editor, session: session,
+            // The merge gets the model's text as it came: a line holding only an object character is a copied
+            // picture and is dropped there, where stripping it first would leave a blank line behind
+            put(parts.merged(generated), text: text, over: range, expected: snapshot, editor: editor, session: session,
                 center: center)
             return
         }
