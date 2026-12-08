@@ -8,6 +8,9 @@ public enum CharsetDecoder {
                 if let text = String(data: data, encoding: .utf8) { return (text, nil) }
                 return fallback(data, "charset:us-ascii with 8-bit bytes")
             }
+            if westernSingleByte.contains(name), let text = mislabeledUTF8(data) {
+                return (text, "charset:\(name) with utf-8 bytes; used utf-8")
+            }
             if let encoding = encoding(for: name) {
                 if let text = String(data: data, encoding: encoding) { return (text, nil) }
                 return fallback(data, "charset:\(name) did not decode")
@@ -21,6 +24,28 @@ public enum CharsetDecoder {
         return fallback(data, "charset:none declared")
     }
 
+    // Why: bytes under these labels always decode to something, so UTF-8 sent under them became "â€™", not an error
+    static let westernSingleByte: Set<String> = ["iso-8859-1", "windows-1252", "iso-8859-15"]
+
+    // The whole part must be strict UTF-8 with no C1 control. In genuine Western text an accented letter is followed by
+    // a letter, space or digit, which breaks UTF-8; only runs of pairs such as "Ã©" (usually old mojibake) still pass.
+    static func mislabeledUTF8(_ data: Data) -> String? {
+        guard data.contains(where: { $0 >= 0x80 }) else { return nil }
+        var input = data.makeIterator()
+        var codec = UTF8()
+        while true {
+            switch codec.decode(&input) {
+            case .scalarValue(let scalar):
+                if (0x80...0x9F).contains(scalar.value) { return nil }
+            case .emptyInput:
+                let body = data.starts(with: [0xEF, 0xBB, 0xBF]) ? data.dropFirst(3) : data[...]
+                return String(decoding: body, as: UTF8.self)
+            case .error:
+                return nil
+            }
+        }
+    }
+
     private static func fallback(_ data: Data, _ reason: String) -> (String, String?) {
         if let text = String(data: data, encoding: .windowsCP1252) { return (text, "\(reason); used windows-1252") }
         var scalars = String.UnicodeScalarView()
@@ -32,7 +57,9 @@ public enum CharsetDecoder {
         guard var name = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !name.isEmpty else { return nil }
         name = name.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
         if let star = name.firstIndex(of: "*") { name = String(name[..<star]) }
-        let aliases = ["latin1": "iso-8859-1", "latin-1": "iso-8859-1", "iso8859-1": "iso-8859-1",
+        let aliases = ["latin1": "iso-8859-1", "latin-1": "iso-8859-1", "iso8859-1": "iso-8859-1", "iso_8859-1": "iso-8859-1",
+                       "latin9": "iso-8859-15", "latin-9": "iso-8859-15", "iso8859-15": "iso-8859-15",
+                       "iso_8859-15": "iso-8859-15",
                        "cp1252": "windows-1252", "x-cp1252": "windows-1252", "utf8": "utf-8",
                        "ks_c_5601-1987": "euc-kr", "gb2312": "gb18030", "x-sjis": "shift_jis", "sjis": "shift_jis",
                        "ascii": "us-ascii", "ansi_x3.4-1968": "us-ascii", "mac-roman": "macintosh"]

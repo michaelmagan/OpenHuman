@@ -141,6 +141,25 @@ import Testing
         #expect(parsed.calendarParts.count == 1 && parsed.attachments.first?.filename == "invite.ics")
     }
 
+    @Test func partsLabelledWindows1252ThatHoldUTF8() throws {
+        let words = "It\u{2019}s on the \u{201C}agenda\u{201D} \u{2013} see you"
+        let html = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\"></head>"
+            + "<body><p>\(words)</p></body></html>"
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                    parts: [leaf("0", "text/plain", words, charset: "Windows-1252"),
+                                            leaf("1", "text/html", html, charset: "Windows-1252")])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.textBody == words)
+        #expect(parsed.htmlBody == html)
+        #expect(parsed.warnings.filter { $0.hasSuffix("used utf-8") }.count == 2, "\(parsed.warnings)")
+
+        var genuine = leaf("0", "text/plain", "", charset: "Windows-1252")
+        genuine.data = Base64URL.encode(try #require(words.data(using: .windowsCP1252)))
+        let single = try MIMEParser.parse(gmailPayload: GmailPayloadPart(partID: "", mimeType: "multipart/mixed",
+                                                                         headers: top, parts: [genuine]))
+        #expect(single.textBody == words && !single.warnings.contains { $0.hasPrefix("charset:") })
+    }
+
     @Test func encryptedMessageHasNoBody() throws {
         let root = GmailPayloadPart(partID: "", mimeType: "multipart/encrypted", headers: top,
                                     parts: [leaf("0", "application/pgp-encrypted", "Version: 1")])

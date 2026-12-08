@@ -290,6 +290,20 @@ func sanitize(_ html: String, allowRemote: Bool = false) -> SanitizedHTML {
     #expect(r.tier == .plain && r.colorTreatment == .themeText && r.colorScheme == .light)
 }
 
+@Test func aMessageCharsetDeclarationCannotReinterpretDecodedText() throws {
+    let html = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1252\">"
+        + "<meta charset=\"iso-8859-1\"></head><body><p>It\u{2019}s ready</p><meta charset=\"windows-1252\"></body></html>"
+    guard case .html(let r) = MessageRenderer().render(.init(html: html, text: nil)) else {
+        Issue.record("expected html"); return
+    }
+    #expect(r.html.hasPrefix("<!doctype html><html><head><meta charset=\"utf-8\">"))
+    #expect(r.html.contains("It\u{2019}s ready"))
+    let lower = r.html.lowercased()
+    #expect(!lower.contains("windows-1252") && !lower.contains("iso-8859-1"))
+    #expect(lower.components(separatedBy: "<meta charset").count == 2, "only the document's own declaration")
+    #expect(try SafetyInvariants.violations(in: r.html).isEmpty)
+}
+
 @Test func cspAllowsRemoteImagesOnlyWhenAsked() {
     #expect(!ReaderDocument.contentSecurityPolicy(allowRemoteImages: false).contains("https:"))
     #expect(ReaderDocument.contentSecurityPolicy(allowRemoteImages: true).contains("img-src ohcid: data: https: http:"))

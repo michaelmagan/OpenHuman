@@ -6,32 +6,47 @@ public enum HeaderDecoder {
         guard value.contains("=?") else { return value }
         var out = ""
         var pendingWhitespace = ""
-        var lastWasEncoded = false
+        // Why: adjacent encoded words in one charset are decoded as one byte run, so a character some senders split
+        // across two words (and UTF-8 under a Western label) still decodes whole
+        var run: (charset: String, bytes: Data)?
+        func flush() {
+            if let pending = run { out += CharsetDecoder.decode(pending.bytes, declaredCharset: pending.charset).text }
+            run = nil
+        }
         var i = value.startIndex
         while i < value.endIndex {
-            if value[i...].hasPrefix("=?"), let (decoded, end) = encodedWord(in: value, at: i) {
-                if !lastWasEncoded { out += pendingWhitespace }
+            if value[i...].hasPrefix("=?"), let word = encodedWord(in: value, at: i) {
+                if let current = run {
+                    if CharsetDecoder.normalize(current.charset) == CharsetDecoder.normalize(word.charset) {
+                        run = (current.charset, current.bytes + word.bytes)
+                    } else {
+                        flush()
+                        run = (word.charset, word.bytes)
+                    }
+                } else {
+                    out += pendingWhitespace
+                    run = (word.charset, word.bytes)
+                }
                 pendingWhitespace = ""
-                out += decoded
-                lastWasEncoded = true
-                i = end
+                i = word.end
                 continue
             }
             let c = value[i]
             if c == " " || c == "\t" || c == "\r" || c == "\n" {
                 pendingWhitespace.append(c == "\r" || c == "\n" ? " " : c)
             } else {
+                flush()
                 out += pendingWhitespace
                 pendingWhitespace = ""
                 out.append(c)
-                lastWasEncoded = false
             }
             i = value.index(after: i)
         }
+        flush()
         return out + pendingWhitespace
     }
 
-    private static func encodedWord(in s: String, at start: String.Index) -> (String, String.Index)? {
+    private static func encodedWord(in s: String, at start: String.Index) -> (charset: String, bytes: Data, end: String.Index)? {
         let afterOpen = s.index(start, offsetBy: 2)
         guard let q1 = s[afterOpen...].firstIndex(of: "?") else { return nil }
         let charset = String(s[afterOpen..<q1])
@@ -50,7 +65,7 @@ public enum HeaderDecoder {
         default: return nil
         }
         guard let bytes else { return nil }
-        return (CharsetDecoder.decode(bytes, declaredCharset: charset).text, close.upperBound)
+        return (charset, bytes, close.upperBound)
     }
 
     private static func padBase64(_ s: String) -> String {
