@@ -75,7 +75,8 @@ enum MislabeledFixture {
     private func storeAsBefore(_ h: SyncHarness, _ id: String, body: Bool) async throws {
         let message = try await h.gmail.getMessage(id: id, format: .full, metadataHeaders: [], priority: .sync)
         var upsert = try GmailMapper.messageUpsert(message, includeBody: body)
-        upsert.headers?.subject = MislabeledFixture.asStoredBefore(upsert.headers?.subject ?? "")
+        let subject = upsert.headers?.subject ?? ""
+        upsert.headers?.subject = MislabeledFixture.asStoredBefore(subject)
         if var stored = upsert.body {
             stored.text = stored.text.map(MislabeledFixture.asStoredBefore)
             stored.html = stored.html.map(MislabeledFixture.asStoredBefore)
