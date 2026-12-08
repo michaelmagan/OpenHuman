@@ -689,6 +689,7 @@ public enum HTMLSanitizer {
                     }
                 }
             }
+            if tag == "img" { result.style = ImageFit.fitted(result.style, widthAttribute: attrs["width"]) }
             if tag == "a", hasHref {
                 result.attributes.append(.plain("rel", "noopener noreferrer"))
                 result.isLink = true

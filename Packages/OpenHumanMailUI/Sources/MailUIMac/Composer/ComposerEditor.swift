@@ -396,8 +396,23 @@ final class ComposerScrollView: NSScrollView {
         return document.frame.height <= growsUpTo + 0.5
     }
 
+    override func tile() {
+        super.tile()
+        matchBodyWidth()
+    }
+
+    // Autoresizing moves the body by the clip's change in width, so one missed change leaves it wider than what shows,
+    // and the text and pictures run past the right edge. The body is always exactly as wide as the clip.
+    func matchBodyWidth() {
+        guard let text = documentView as? NSTextView else { return }
+        let width = contentView.bounds.width
+        guard width > 0, abs(text.frame.width - width) > 0.5 else { return }
+        text.setFrameSize(NSSize(width: width, height: text.frame.height))
+    }
+
     override func layout() {
         super.layout()
+        matchBodyWidth()
         guard let text = documentView as? NSTextView else { return }
         let height = contentSize.height
         if text.minSize.height != height {

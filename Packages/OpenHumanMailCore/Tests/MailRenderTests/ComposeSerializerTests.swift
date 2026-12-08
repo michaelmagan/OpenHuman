@@ -31,7 +31,7 @@ private let sample = Doc(blocks: [
     #expect(html.contains("<ul><li>one</li><li><s>two</s><ol><li>nested</li><li></li></ol></li><li></li></ul>")
             || html.contains("<ul><li>one</li><li><p style=\"margin:0\"><s>two</s></p><ol><li>nested</li><li></li></ol></li><li></li></ul>"))
     #expect(html.contains("quoted &amp; &lt;escaped&gt;"))
-    #expect(html.contains("<img src=\"cid:img-1@example.com\" alt=\"Chart\" width=\"320\" height=\"200\">"))
+    #expect(html.contains("<img src=\"cid:img-1@example.com\" alt=\"Chart\" width=\"320\" height=\"200\" style=\"max-width:100%;height:auto\">"))
     #expect(html.contains("<p style=\"margin:0\">&nbsp;leading and trailing&nbsp;</p>"))
     #expect(!html.contains("gmail_quote"), "the serializer never builds a quote")
 }
