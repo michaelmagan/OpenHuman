@@ -42,6 +42,7 @@ import Testing
     @Test func messageIDs() {
         #expect(HeaderDecoder.messageIDs("<a@x> <b@y>\r\n <c@z>") == ["<a@x>", "<b@y>", "<c@z>"])
         #expect(HeaderDecoder.messageIDs("bare@id") == ["bare@id"])
+        #expect(HeaderDecoder.messageIDs("a@x\r\nb@y") == ["a@x", "b@y"])
     }
 
     @Test func charsets() {

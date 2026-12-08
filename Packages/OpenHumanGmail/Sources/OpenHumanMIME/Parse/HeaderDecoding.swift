@@ -6,6 +6,14 @@ public enum HeaderDecoder {
         guard value.contains("=?") else { return value }
         var out = ""
         var pendingWhitespace = ""
+        var pendingLineBreak = false
+        func takePendingWhitespace() -> String {
+            // Why: unfolding drops the line break and keeps the space or tab after it; a bare break still separates words
+            let taken = pendingWhitespace.isEmpty && pendingLineBreak ? " " : pendingWhitespace
+            pendingWhitespace = ""
+            pendingLineBreak = false
+            return taken
+        }
         // Why: adjacent encoded words in one charset are decoded as one byte run, so a character some senders split
         // across two words (and UTF-8 under a Western label) still decodes whole
         var run: (charset: String, bytes: Data)?
@@ -24,26 +32,37 @@ public enum HeaderDecoder {
                         run = (word.charset, word.bytes)
                     }
                 } else {
-                    out += pendingWhitespace
+                    out += takePendingWhitespace()
                     run = (word.charset, word.bytes)
                 }
                 pendingWhitespace = ""
+                pendingLineBreak = false
                 i = word.end
                 continue
             }
             let c = value[i]
-            if c == " " || c == "\t" || c == "\r" || c == "\n" {
-                pendingWhitespace.append(c == "\r" || c == "\n" ? " " : c)
+            if isLineBreak(c) {
+                pendingLineBreak = true
+            } else if c == " " || c == "\t" {
+                pendingWhitespace.append(c)
             } else {
                 flush()
-                out += pendingWhitespace
-                pendingWhitespace = ""
+                out += takePendingWhitespace()
                 out.append(c)
             }
             i = value.index(after: i)
         }
         flush()
-        return out + pendingWhitespace
+        return out + takePendingWhitespace()
+    }
+
+    // Why: Swift reads "\r\n" as one Character, so comparing against "\r" or "\n" alone misses a CRLF fold
+    static func isLineBreak(_ c: Character) -> Bool {
+        c.unicodeScalars.allSatisfy { $0 == "\r" || $0 == "\n" }
+    }
+
+    static func isFoldingWhitespace(_ c: Character) -> Bool {
+        c.unicodeScalars.allSatisfy { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" }
     }
 
     private static func encodedWord(in s: String, at start: String.Index) -> (charset: String, bytes: Data, end: String.Index)? {
@@ -105,7 +124,7 @@ public enum HeaderDecoder {
                 ids.append(current)
                 current = ""
                 inside = false
-            case " ", "\t", "\r", "\n", ",":
+            case _ where c == "," || isFoldingWhitespace(c):
                 if inside { continue }
                 if !current.isEmpty { ids.append(current); current = "" }
             default:
@@ -174,7 +193,8 @@ public enum AddressParser {
         } else {
             name = name.replacingOccurrences(of: "\"", with: "")
         }
-        name = HeaderDecoder.decode(name).split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+        name = HeaderDecoder.decode(name).split(whereSeparator: HeaderDecoder.isFoldingWhitespace)
+            .joined(separator: " ")
         return name.isEmpty ? nil : name
     }
 
@@ -265,7 +285,7 @@ public enum MIMEDate {
         while let open = s.firstIndex(of: "("), let close = s[open...].firstIndex(of: ")") {
             s.removeSubrange(open...close)
         }
-        s = s.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" }).joined(separator: " ")
+        s = s.split(whereSeparator: HeaderDecoder.isFoldingWhitespace).joined(separator: " ")
         if let comma = s.firstIndex(of: ","), s.distance(from: s.startIndex, to: comma) <= 9 {
             s = String(s[s.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
         }
