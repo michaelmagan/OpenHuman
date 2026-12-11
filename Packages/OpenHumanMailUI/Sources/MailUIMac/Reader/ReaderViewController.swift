@@ -30,6 +30,8 @@ public final class ReaderViewController: NSViewController {
     private var renderedItems: [ReaderModel.Item] = []
     private(set) var outgoingViews: [UUID: OutgoingMessageView] = [:]
     private var renderedOutgoing: [UUID] = []
+    private(set) var draftViews: [DraftKey: DraftCardView] = [:]
+    private var renderedDrafts: [DraftKey] = []
     private(set) var inlineComposer: InlineComposerView?
     private(set) var schedulingSlot: (key: MessageKey, view: NSView)?
     private var followedDraft: RichTextDocument?
@@ -278,6 +280,8 @@ public final class ReaderViewController: NSViewController {
         pillViews = [:]
         outgoingViews = [:]
         renderedOutgoing = []
+        draftViews = [:]
+        renderedDrafts = []
         aiAccessory = nil
         aiAccessoryResolved = false
         summarySlack = 0
@@ -321,12 +325,15 @@ public final class ReaderViewController: NSViewController {
         if let anchor, !hasPlaced(docked) { model.reveal(anchor) }
         let items = model.items
         let outgoing = outgoingMessages(model)
+        let drafts = draftCards(model)
         let sentHere = outgoing.first { !renderedOutgoing.contains($0.id) && $0.id == inlineComposer?.session.id }?.id
-        if items != renderedItems || outgoing.map(\.id) != renderedOutgoing {
+        let date = now()
+        if items != renderedItems || outgoing.map(\.id) != renderedOutgoing || drafts.map(\.id) != renderedDrafts {
             var rows: [NSView] = []
             var kept: [MessageKey: MessageContainerView] = [:]
             var keptPills: [[MessageKey]: OlderMessagesPillView] = [:]
             var keptOutgoing: [UUID: OutgoingMessageView] = [:]
+            var keptDrafts: [DraftKey: DraftCardView] = [:]
             for item in items {
                 switch item {
                 case .message(let key):
@@ -345,21 +352,28 @@ public final class ReaderViewController: NSViewController {
                 rows.append(view)
                 keptOutgoing[entry.id] = view
             }
+            for draft in drafts {
+                let view = draftViews[draft.id] ?? makeDraftCard(draft, now: date)
+                rows.append(view)
+                keptDrafts[draft.id] = view
+            }
             arrange(rows)
             for (key, view) in messageViews where kept[key] == nil { view.recycle() }
             messageViews = kept
             pillViews = keptPills
             outgoingViews = keptOutgoing
+            draftViews = keptDrafts
             renderedItems = items
             renderedOutgoing = outgoing.map(\.id)
+            renderedDrafts = drafts.map(\.id)
         }
-        let date = now()
         let marksFocus = messages.count > 1
         for message in messages {
             messageViews[message.id]?.update(message, focused: message.id == model.focusedMessage, marksFocus: marksFocus,
                                              now: date)
         }
         for entry in outgoing { outgoingViews[entry.id]?.update(entry) }
+        for draft in drafts { draftViews[draft.id]?.update(draft, now: date) }
         let canAct = router?.active != nil
         if canAct != renderedCanAct {
             renderedCanAct = canAct
@@ -412,6 +426,31 @@ public final class ReaderViewController: NSViewController {
 
     private func outgoingMessages(_ model: ReaderModel) -> [OutgoingMessage] {
         router?.environment.composeIfStarted?.outgoingMessages(in: model.thread, shown: model.messages.map(\.id)) ?? []
+    }
+
+    // Why: a draft open in a composer, sending or being discarded is shown there, not as a card as well
+    private func draftCards(_ model: ReaderModel) -> [DraftSummary] {
+        guard model.state == .loaded, let manager = router?.environment.composeIfStarted else { return [] }
+        return manager.draftCards(model.drafts, in: model.thread, shown: Set(renderedDrafts))
+    }
+
+    private func makeDraftCard(_ draft: DraftSummary, now: Date) -> DraftCardView {
+        let view = DraftCardView(draft, theme: theme, format: format, now: now)
+        let key = draft.id
+        view.onEdit = { [weak self] in self?.draftAction(key, discard: false) }
+        view.onDiscard = { [weak self] in self?.draftAction(key, discard: true) }
+        return view
+    }
+
+    func draftAction(_ key: DraftKey, discard: Bool) {
+        hideTooltip()
+        guard let manager = router?.environment.composeIfStarted,
+              let draft = model?.drafts.first(where: { $0.id == key }) else { return }
+        if discard {
+            manager.discardDraft(draft)
+        } else {
+            manager.continueDraft(draft)
+        }
     }
 
     private func dockedSession(_ model: ReaderModel) -> ComposeSession? {

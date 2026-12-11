@@ -1,0 +1,14 @@
+{
+  "id": "drafts.inline-in-conversation",
+  "area": "Composer",
+  "title": "A conversation shows its unsent draft after its messages",
+  "steps": [
+    "Launch Mail with -UseFakeGmail, open an Inbox conversation, press R, type a line, then close the composer with its close button",
+    "Click the Draft card at the end of the conversation, change a word, then close the composer again",
+    "Click the card's trash button, press ⌘Z while the toast is shown, then click it again and wait for the toast to go"
+  ],
+  "deepLink": null,
+  "expected": "After the first close a Draft card with that line in the Drafts colour sits after the last message with its recipients and the start of its text. Clicking it opens the draft under the conversation and the card goes; closing brings the card back with the change. Discard hides it with a Discarded draft toast, ⌘Z brings it back, and after the toast it stays gone while the messages stay.",
+  "requires": "fake",
+  "addedIn": "2026-12-04"
+}

@@ -16,7 +16,7 @@ extension AppRouter {
         let data = environment.data
         Task { [weak self] in
             guard await resuming.value == nil else { return }
-            // Why: the reader leaves drafts out, so a conversation of drafts only would open empty
+            // Why: no draft is left, so a conversation that only held drafts would open empty
             let detail = await ComposeManager.first(data.threadDetail(key)) ?? nil
             guard let self else { return }
             guard let detail, !detail.messages.isEmpty else {
