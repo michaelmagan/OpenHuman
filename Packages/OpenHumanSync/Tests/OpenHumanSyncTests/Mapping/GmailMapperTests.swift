@@ -45,6 +45,27 @@ import Testing
         #expect(noBody.body == nil && noBody.attachments == nil && noBody.headers != nil)
     }
 
+    @Test(arguments: ["abcdef", "a😀b", "a👨‍👩‍👧‍👦b", "ae\u{0301}b", "a\r\nb", ""])
+    func utf8PrefixKeepsWholeGraphemeClusters(_ text: String) {
+        for maxBytes in -1...(text.utf8.count + 1) {
+            let expected = previousUTF8Prefix(text, maxBytes: maxBytes)
+            let actual = GmailMapper.utf8Prefix(text, maxBytes: maxBytes)
+            #expect(actual.utf8.elementsEqual(expected.utf8), "limit \(maxBytes) bytes")
+        }
+    }
+
+    private func previousUTF8Prefix(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var out = "", used = 0
+        for ch in text {
+            let n = String(ch).utf8.count
+            if used + n > maxBytes { break }
+            out.append(ch)
+            used += n
+        }
+        return out
+    }
+
     @Test func minimalIsLabelsOnlyAndRequiredFieldsAreChecked() throws {
         #expect(try GmailMapper.messageUpsert(message(payload: nil), includeBody: true).headers == nil)
         var broken = message(payload: nil)
