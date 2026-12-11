@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanCore
+import os
 
 public final class GmailClient: GmailAPI {
     public let accountEmail: String
@@ -12,6 +13,7 @@ public final class GmailClient: GmailAPI {
     static let maxRawBytes = 35 * 1024 * 1024
     static let maxBatchSize = 50
     static let maxBatchModifyIDs = 1000
+    private static let signposter = OSSignposter(subsystem: OHIdentifiers.logSubsystem, category: "gmail")
 
     public convenience init(accountEmail: String, tokens: AccessTokenProvider, transport: HTTPTransport,
                             config: GmailClientConfig, clock: any OHClock, metrics: GmailMetricsSink?) {
@@ -113,7 +115,10 @@ public final class GmailClient: GmailAPI {
             if body.size == 0 { return Data() }
             throw GmailError.decoding("attachment has no data")
         }
-        guard let data = Base64URL.decode(encoded) else { throw GmailError.decoding("attachment data is not base64url") }
+        let interval = Self.signposter.beginInterval("decode-attachment", id: Self.signposter.makeSignpostID())
+        let decoded = Base64URL.decode(encoded)
+        Self.signposter.endInterval("decode-attachment", interval)
+        guard let data = decoded else { throw GmailError.decoding("attachment data is not base64url") }
         if let size = body.size, size != data.count { throw GmailError.decoding("attachment size mismatch") }
         return data
     }

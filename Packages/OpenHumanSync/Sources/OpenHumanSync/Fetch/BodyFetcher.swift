@@ -61,14 +61,18 @@ public struct BodyFetcher: Sendable {
     static func store(_ results: [BatchItemResult<GmailMessage>], account: AccountID, store: any SyncStore,
                       log: Log) throws -> Int {
         var bodies: [(GmailMessageID, MessageBodyUpsert, [AttachmentUpsert])] = []
-        for item in results {
-            guard case .success(let message) = item.result else { continue }
-            do {
-                let upsert = try GmailMapper.messageUpsert(message, includeBody: true)
-                if let body = upsert.body { bodies.append((upsert.gmailMessageID, body, upsert.attachments ?? [])) }
-            } catch {
-                log.notice("account \(account.rawValue): body of \(message.id) failed to parse")
-                try store.markBodyFailed(GmailMessageID(message.id), account: account, reason: "parse")
+        do {
+            let signpost = SyncSignposts.begin("parse-bodies")
+            defer { SyncSignposts.end(signpost) }
+            for item in results {
+                guard case .success(let message) = item.result else { continue }
+                do {
+                    let upsert = try GmailMapper.messageUpsert(message, includeBody: true)
+                    if let body = upsert.body { bodies.append((upsert.gmailMessageID, body, upsert.attachments ?? [])) }
+                } catch {
+                    log.notice("account \(account.rawValue): body of \(message.id) failed to parse")
+                    try store.markBodyFailed(GmailMessageID(message.id), account: account, reason: "parse")
+                }
             }
         }
         if !bodies.isEmpty { try store.storeBodies(bodies, account: account) }

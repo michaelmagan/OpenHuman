@@ -3,7 +3,11 @@ import OpenHumanCore
 
 public enum MIMEParser {
     public static func parse(gmailPayload root: GmailPayloadPart) throws -> ParsedMessage {
-        try parse(gmailPayload: root, initialWarnings: [])
+        try parse(gmailPayload: root, options: .full)
+    }
+
+    public static func parse(gmailPayload root: GmailPayloadPart, options: MIMEParseOptions) throws -> ParsedMessage {
+        try parse(gmailPayload: root, options: options, initialWarnings: [])
     }
 
     public static func parse(rfc822 data: Data) throws -> ParsedMessage {
@@ -13,10 +17,11 @@ public enum MIMEParser {
         var state = RFC822.State()
         let root = RFC822.buildPart(bytes, 0, bytes.count, depth: 0, partID: "", state: &state)
         guard !root.headers.isEmpty else { throw MIMEError.malformed("no header fields") }
-        return try parse(gmailPayload: root, initialWarnings: state.warnings)
+        return try parse(gmailPayload: root, options: .full, initialWarnings: state.warnings)
     }
 
-    static func parse(gmailPayload root: GmailPayloadPart, initialWarnings: [String]) throws -> ParsedMessage {
+    private static func parse(gmailPayload root: GmailPayloadPart, options: MIMEParseOptions,
+                              initialWarnings: [String]) throws -> ParsedMessage {
         var warnings: [String] = initialWarnings
         let rawHeaders = root.headers
         let headers = MIMEHeaders(fields: rawHeaders.map { MIMEHeaderField(name: $0.name, value: HeaderDecoder.decode($0.value)) })
@@ -37,8 +42,8 @@ public enum MIMEParser {
             if parsed == nil { warnings.append("date: unparseable") }
             return parsed
         }
-        var body = BodyCollector()
-        if root.data != nil || !root.parts.isEmpty || root.attachmentID != nil {
+        var body = BodyCollector(decodeAttachmentData: options.attachmentData)
+        if options.body, root.data != nil || !root.parts.isEmpty || root.attachmentID != nil {
             body.walk(root, inRelated: false)
         }
         warnings += body.warnings
@@ -74,6 +79,11 @@ struct BodyCollector {
 
     static let maxDepth = 64
     private var depth = 0
+    private let decodeAttachmentData: Bool
+
+    init(decodeAttachmentData: Bool) {
+        self.decodeAttachmentData = decodeAttachmentData
+    }
 
     mutating func walk(_ part: GmailPayloadPart, inRelated: Bool) {
         let display = collect(part, inRelated: inRelated)
@@ -195,9 +205,10 @@ struct BodyCollector {
         }
         if name.isEmpty { name = defaultName ?? "" }
         let mime = (part.mimeType ?? "application/octet-stream").lowercased()
-        let data = part.data.flatMap { Base64URL.decode($0) }
+        let data = decodeAttachmentData ? part.data.flatMap(Base64URL.decode) : nil
+        let size = part.size ?? (decodeAttachmentData ? data?.count : part.data.flatMap(Base64URL.decodedCount)) ?? 0
         attachments.append(ParsedAttachment(partID: part.partID ?? "", filename: name, mimeType: mime,
-                                            size: part.size ?? data?.count ?? 0, contentID: cid, isInline: inline,
+                                            size: size, contentID: cid, isInline: inline,
                                             gmailAttachmentID: part.attachmentID, inlineData: data))
     }
 

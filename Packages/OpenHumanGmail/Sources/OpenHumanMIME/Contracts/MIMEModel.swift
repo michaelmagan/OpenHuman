@@ -1,6 +1,20 @@
 import Foundation
 import OpenHumanCore
 
+public struct MIMEParseOptions: Sendable, Equatable {
+    /// Walks MIME parts to collect body content and attachments.
+    public var body: Bool
+    /// Populates decoded inline attachment data.
+    public var attachmentData: Bool
+
+    public init(body: Bool = true, attachmentData: Bool = true) {
+        self.body = body
+        self.attachmentData = attachmentData
+    }
+
+    public static let full = MIMEParseOptions()
+}
+
 public struct ParsedMessage: Sendable, Hashable {
     public var headers: MIMEHeaders
     public var subject: String
