@@ -100,7 +100,7 @@ import Testing
         let style = try #require(attributed.attribute(.paragraphStyle, at: photoAt, effectiveRange: nil) as? NSParagraphStyle)
         #expect(style.maximumLineHeight == 0 && style.minimumLineHeight == 18, "the picture's line is not cut to 18 pt")
         let html = ComposeSerializer.html(back, signature: nil)
-        #expect(html.contains("<img src=\"cid:b@openhuman\" alt=\"Photo\" width=\"480\" height=\"360\">"))
+        #expect(html.contains("<img src=\"cid:b@openhuman\" alt=\"Photo\" width=\"480\" height=\"360\" style=\"max-width:100%;height:auto\">"))
     }
 
     @Test func textAroundAPictureInOneParagraphBecomesTheParagraphsBeforeAndAfterIt() {

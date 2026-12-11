@@ -506,8 +506,35 @@ final class InlineImageAttachment: NSTextAttachment {
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
                                    textContainer: NSTextContainer?, proposedLineFragment: CGRect,
                                    position: CGPoint) -> CGRect {
-        let room = proposedLineFragment.width > 1 ? proposedLineFragment.width * maxFraction : size.width
-        return CGRect(origin: .zero, size: InlineImageSizing.fit(size, maxWidth: room))
+        CGRect(origin: .zero, size: shownSize(line: proposedLineFragment.width, container: textContainer,
+                                              style: attributes[.paragraphStyle] as? NSParagraphStyle))
+    }
+
+    override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment lineFrag: CGRect,
+                                   glyphPosition position: CGPoint, characterIndex charIndex: Int) -> CGRect {
+        let style = textContainer?.textView?.textStorage.flatMap { storage in
+            charIndex >= 0 && charIndex < storage.length
+                ? storage.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle : nil
+        }
+        return CGRect(origin: .zero, size: shownSize(line: lineFrag.width, container: textContainer, style: style))
+    }
+
+    // The room is the line's, and never more than the column inside the paragraph's indents, so a quoted picture
+    // keeps clear of the right edge too
+    func shownSize(line: CGFloat, container: NSTextContainer?, style: NSParagraphStyle?) -> CGSize {
+        var room = line > 1 && line.isFinite ? line : .greatestFiniteMagnitude
+        if let container, container.size.width > 1, container.size.width < InlineImageSizing.maximumSide * 10 {
+            room = min(room, Self.column(container.size.width - container.lineFragmentPadding * 2, style: style))
+        }
+        guard room < .greatestFiniteMagnitude else { return size }
+        return InlineImageSizing.fit(size, maxWidth: room * maxFraction)
+    }
+
+    static func column(_ width: CGFloat, style: NSParagraphStyle?) -> CGFloat {
+        guard let style else { return width }
+        let lead = max(style.headIndent, style.firstLineHeadIndent, 0)
+        let end = style.tailIndent > 0 ? min(width, style.tailIndent) : width + min(style.tailIndent, 0)
+        return max(end - lead, 1)
     }
 
     func resized(to size: CGSize) -> InlineImageAttachment {

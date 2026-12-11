@@ -17,6 +17,7 @@ public enum ComposeSerializer {
     }
 
     static let paragraphOpen = "<p style=\"margin:0\">"
+    static let imageStyle = "max-width:100%;height:auto"
 
     static func styleAttribute(_ style: ComposeStyle) -> String {
         var declarations: [String] = []
@@ -58,7 +59,8 @@ public enum ComposeSerializer {
             var out = "<img src=\"" + escapeAttribute(cidURL(ref.contentID)) + "\" alt=\"" + escapeAttribute(ref.alt ?? "") + "\""
             if let w = ref.width, w > 0 { out += " width=\"\(min(w, 10_000))\"" }
             if let h = ref.height, h > 0 { out += " height=\"\(min(h, 10_000))\"" }
-            return out + ">"
+            // The width and height are the chosen size; on a narrower screen the picture shrinks to fit, keeping its shape
+            return out + " style=\"" + imageStyle + "\">"
         }
     }
 

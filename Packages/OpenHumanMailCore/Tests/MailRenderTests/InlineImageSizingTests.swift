@@ -64,7 +64,7 @@ struct InlineImageSizingTests {
         let ref = InlineImageRef(contentID: "shot@openhuman", alt: "Pasted image")
             .sized(InlineImageSize.medium.size(natural: Self.screenshot, column: 720))
         let html = ComposeSerializer.html(RichTextDocument(blocks: [.image(ref)]), signature: nil)
-        #expect(html.contains("<img src=\"cid:shot@openhuman\" alt=\"Pasted image\" width=\"432\" height=\"235\">"), "\(html)")
+        #expect(html.contains("<img src=\"cid:shot@openhuman\" alt=\"Pasted image\" width=\"432\" height=\"235\" style=\"max-width:100%;height:auto\">"), "\(html)")
         #expect(ref.size == CGSize(width: 432, height: 235))
         #expect(InlineImageRef(contentID: "x", width: 10).size == nil, "a width alone is not a size")
     }

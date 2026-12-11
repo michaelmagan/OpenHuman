@@ -186,4 +186,116 @@ import Testing
         #expect(item.submenu?.items.map(\.title) == ["Small", "Medium", "Large", "Original"])
         #expect(item.submenu?.items.map(\.state) == [.off, .on, .off, .off], "420 is Medium of a 700 pt column")
     }
+
+    // A solid red screenshot, 920 by 500 points, so a render shows where the picture's ink lands
+    static func redScreenshot() -> Data {
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1840, pixelsHigh: 1000, bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return Data() }
+        rep.size = NSSize(width: 920, height: 500)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor(deviceRed: 1, green: 0, blue: 0, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 920, height: 500).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:]) ?? Data()
+    }
+
+    static func isRed(_ rep: NSBitmapImageRep, at point: NSPoint, in view: NSView) -> Bool {
+        let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+        let x = Int(point.x * scale), y = Int(point.y * scale)
+        guard x >= 0, y >= 0, x < rep.pixelsWide, y < rep.pixelsHigh,
+              let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+        return color.alphaComponent > 0.5 && color.redComponent > 0.7 && color.greenComponent < 0.35 && color.blueComponent < 0.35
+    }
+
+    func render(_ view: NSView) throws -> NSBitmapImageRep {
+        view.layoutSubtreeIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep
+    }
+
+    // Ink inside the laid-out frame and none below it or past the right edge: scaled, not cropped
+    func expectDrawnScaled(_ text: ComposerTextView, at index: Int, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let frame = try #require(text.imageFrame(at: index), sourceLocation: sourceLocation)
+        #expect(frame.maxX <= text.bounds.width + 0.5, "the frame fits the column: \(frame)", sourceLocation: sourceLocation)
+        let rep = try render(text)
+        #expect(Self.isRed(rep, at: NSPoint(x: frame.midX, y: frame.midY), in: text), "drawn", sourceLocation: sourceLocation)
+        #expect(Self.isRed(rep, at: NSPoint(x: frame.maxX - 3, y: frame.maxY - 3), in: text),
+                "its far corner is inside the frame", sourceLocation: sourceLocation)
+        let below = NSPoint(x: frame.midX, y: frame.maxY + 12)
+        if below.y < text.bounds.height {
+            #expect(!Self.isRed(rep, at: below, in: text), "no picture below its frame, as a crop at full size would leave",
+                    sourceLocation: sourceLocation)
+        }
+    }
+
+    @Test func aPastedScreenshotIsDrawnScaledToTheColumnNotCropped() throws {
+        let data = Self.redScreenshot()
+        let text = editor(width: 400)
+        text.pastedImageSize = .original
+        pasting(data, into: text)
+        let index = try #require(imageAt(text))
+        #expect(text.imageFrame(at: index)?.size == CGSize(width: 400, height: 217), "920 by 500 shown at 400 wide")
+        text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+        try expectDrawnScaled(text, at: index)
+    }
+
+    @Test func aPictureShrinksWithTheWindowAndGrowsBackNoLargerThanChosen() throws {
+        let data = Self.redScreenshot()
+        let text = editor(width: 700)
+        text.inlineImageProvider = { _ in Self.content(data) }
+        let sent = InlineImageRef(contentID: "shot@openhuman", width: 600, height: 326)
+        text.load(RichTextDocument(blocks: [.paragraph([.text("Before", [])]), .image(sent)]))
+        let index = try #require(imageAt(text))
+        #expect(text.imageFrame(at: index)?.size == CGSize(width: 600, height: 326))
+        for width: CGFloat in [320, 500, 240] {
+            text.frame.size.width = width
+            let frame = try #require(text.imageFrame(at: index))
+            #expect(frame.width == width, "\(width) pt wide window")
+            #expect(abs(frame.height - (326 * width / 600).rounded()) <= 1, "its shape is kept at \(width)")
+            try expectDrawnScaled(text, at: index)
+        }
+        text.frame.size.width = 900
+        #expect(text.imageFrame(at: index)?.size == CGSize(width: 600, height: 326), "back to the chosen size, never larger")
+        try expectDrawnScaled(text, at: index)
+        #expect(image(text) == sent, "the sent size never changes")
+    }
+
+    @Test func aQuotedPictureKeepsClearOfTheRightEdge() throws {
+        let data = Self.redScreenshot()
+        let text = editor(width: 400)
+        text.inlineImageProvider = { _ in Self.content(data) }
+        let quoted = InlineImageRef(contentID: "shot@openhuman", width: 920, height: 500)
+        text.load(RichTextDocument(blocks: [.paragraph([.text("Reply", [])]), .quote([.image(quoted)])]))
+        let index = try #require(imageAt(text))
+        let frame = try #require(text.imageFrame(at: index))
+        #expect(frame.minX >= AttributedBridge.quoteIndent - 0.5, "indented under the quote bar: \(frame)")
+        #expect(frame.maxX <= 400.5, "and no wider than what is left of the column: \(frame)")
+        try expectDrawnScaled(text, at: index)
+    }
+
+    @Test func theBodyStaysAsWideAsItsScrollViewWhenThePaneResizes() throws {
+        let scroll = ComposerScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 300))
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let text = ComposerTextView.make()
+        text.bridge = AttributedBridge(font: .systemFont(ofSize: 14))
+        text.isHorizontallyResizable = false
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        scroll.documentView = text
+        window.contentView?.addSubview(scroll)
+        text.setFrameSize(NSSize(width: 820, height: 300))
+        scroll.tile()
+        #expect(text.frame.width == scroll.contentView.bounds.width, "a body left wider than its clip is brought back")
+        for width: CGFloat in [260, 640, 380] {
+            scroll.setFrameSize(NSSize(width: width, height: 300))
+            scroll.layoutSubtreeIfNeeded()
+            #expect(text.frame.width == scroll.contentView.bounds.width, "\(width) pt pane")
+            #expect(text.frame.width <= width)
+        }
+    }
 }
