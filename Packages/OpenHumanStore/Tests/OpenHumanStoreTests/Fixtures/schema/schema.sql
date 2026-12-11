@@ -479,6 +479,9 @@ CREATE UNIQUE INDEX importance_rules_key ON importance_rules (
   COALESCE(account_id, 0), kind, value, source,
   CASE effect WHEN 'exempt_from_split' THEN 'x:' || COALESCE(split_id, '*') ELSE 'i' END);
 
+-- index messages_body_stored
+CREATE INDEX messages_body_stored ON messages (account_id, body_state) WHERE body_state = 2;
+
 -- index messages_by_date
 CREATE INDEX messages_by_date     ON messages (account_id, internal_date DESC);
 
@@ -491,17 +494,26 @@ CREATE INDEX messages_by_rfc822   ON messages (account_id, rfc822_message_id);
 -- index messages_by_thread
 CREATE INDEX messages_by_thread   ON messages (tid, internal_date);
 
+-- index messages_draft_or_spam
+CREATE INDEX messages_draft_or_spam ON messages (account_id, is_draft, in_spam) WHERE is_draft = 1 OR in_spam = 1;
+
 -- index messages_generation
 CREATE INDEX messages_generation  ON messages (account_id, sync_generation);
 
 -- index messages_need_body
 CREATE INDEX messages_need_body   ON messages (account_id, internal_date DESC) WHERE body_state < 2;
 
+-- index messages_need_body_visible
+CREATE INDEX messages_need_body_visible ON messages (account_id, body_state, in_trash, in_spam, is_draft) WHERE body_state < 2 AND in_trash = 0 AND in_spam = 0 AND is_draft = 0;
+
 -- index messages_sent
 CREATE INDEX messages_sent        ON messages (account_id, internal_date DESC) WHERE is_sent = 1;
 
 -- index pending_op_messages_by_op
 CREATE INDEX pending_op_messages_by_op ON pending_op_messages (op_id);
+
+-- index pending_ops_depends_on
+CREATE INDEX pending_ops_depends_on ON pending_operations (depends_on);
 
 -- index pending_ops_ready
 CREATE INDEX pending_ops_ready  ON pending_operations (account_id, status, not_before, next_retry_at);
