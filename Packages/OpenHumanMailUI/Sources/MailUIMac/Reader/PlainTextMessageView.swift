@@ -24,6 +24,11 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
     var keyHandler: ((NSEvent) -> Bool)?
     var onSelectionChange: ((String) -> Void)?
     private var lastSelection = ""
+    private var linkCache: [Bool: [PlainTextLinks.Link]] = [:]
+    private(set) var linkScans = 0
+    private var dateZone: TimeZone?
+    private var dateScan: Task<Void, Never>?
+    private var dateGeneration = 0
 
     public func textViewDidChangeSelection(_ notification: Notification) {
         let range = textView.selectedRange()
@@ -54,7 +59,7 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
         textView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         textView.delegate = self
         (textView as? ReaderTextView)?.owner = self
-        textView.textStorage?.setAttributedString(Self.attributed(document, theme: theme, quotesExpanded: quotesExpanded, zoom: zoom))
+        textView.textStorage?.setAttributedString(currentAttributed())
         textView.setAccessibilityLabel("Message body")
         bars.color = theme.readerQuoteBorder.nsColor
         addSubview(bars)
@@ -66,11 +71,20 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    isolated deinit { dateScan?.cancel() }
+
     func update(quotesExpanded: Bool, zoom: CGFloat) {
         guard quotesExpanded != self.quotesExpanded || zoom != self.zoom else { return }
+        let previous = textView.string
         self.quotesExpanded = quotesExpanded
         self.zoom = zoom
-        textView.textStorage?.setAttributedString(Self.attributed(document, theme: theme, quotesExpanded: quotesExpanded, zoom: zoom))
+        textView.textStorage?.setAttributedString(currentAttributed())
+        if textView.string == previous {
+            applyDateMarks(dateSpans)
+        } else {
+            dateSpans = []
+            scheduleDateMarks()
+        }
         lastWidth = -1
         needsLayout = true
         superview?.needsLayout = true
@@ -80,12 +94,40 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
 
     var quoteBarRects: [CGRect] { bars.bars }
 
+    private func currentAttributed() -> NSAttributedString {
+        let out = Self.composed(document, layout: layoutLines, theme: theme, quotesExpanded: quotesExpanded, zoom: zoom)
+        let links: [PlainTextLinks.Link]
+        if let cached = linkCache[quotesExpanded] {
+            links = cached
+        } else {
+            links = PlainTextLinks.detect(in: out.string)
+            linkScans += 1
+            linkCache[quotesExpanded] = links
+        }
+        Self.addLinks(links, to: out, theme: theme)
+        return out
+    }
+
     static func attributed(_ document: PlainTextDocument, theme: ThemeTokens, quotesExpanded: Bool = true,
-                           zoom: CGFloat = 1) -> NSAttributedString {
+                           zoom: CGFloat = 1, layout: PlainTextLayout? = nil,
+                           links: [PlainTextLinks.Link]? = nil) -> NSAttributedString {
+        let out = composed(document, layout: layout ?? PlainTextLayout(document), theme: theme,
+                           quotesExpanded: quotesExpanded, zoom: zoom)
+        addLinks(links ?? PlainTextLinks.detect(in: out.string), to: out, theme: theme)
+        return out
+    }
+
+    private static func addLinks(_ links: [PlainTextLinks.Link], to out: NSMutableAttributedString, theme: ThemeTokens) {
+        for link in links where NSMaxRange(link.range) <= out.length {
+            out.addAttributes([.link: link.url, .foregroundColor: theme.component.link.text.nsColor], range: link.range)
+        }
+    }
+
+    private static func composed(_ document: PlainTextDocument, layout: PlainTextLayout, theme: ThemeTokens,
+                                 quotesExpanded: Bool, zoom: CGFloat) -> NSMutableAttributedString {
         let style = theme.typeReader
         let font = NSFont(descriptor: style.font.fontDescriptor, size: style.font.pointSize * zoom) ?? style.font
         let lineHeight = style.lineHeight * zoom
-        let layout = PlainTextLayout(document)
         var paragraphs: [(content: NSAttributedString, lineBreak: [NSAttributedString.Key: Any])] = []
         var direction: TextDirection?
         for (index, line) in layout.lines.enumerated() {
@@ -116,9 +158,6 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
             if index < paragraphs.count - 1 {
                 out.append(NSAttributedString(string: "\n", attributes: paragraph.lineBreak))
             }
-        }
-        for link in PlainTextLinks.detect(in: out.string) {
-            out.addAttributes([.link: link.url, .foregroundColor: theme.component.link.text.nsColor], range: link.range)
         }
         return out
     }
@@ -205,12 +244,44 @@ public final class PlainTextMessageView: NSView, NSTextViewDelegate {
     static let dateScheme = "x-openhuman-date"
     private(set) var dateSpans: [CalendarDateSpan] = []
 
+    var pendingDateScan: Task<Void, Never>? { dateScan }
+
     func markDates(timeZone: TimeZone) {
+        dateZone = timeZone
+        scheduleDateMarks()
+    }
+
+    private func scheduleDateMarks() {
+        dateScan?.cancel()
+        dateScan = nil
+        guard let zone = dateZone else { return }
+        dateGeneration += 1
+        let generation = dateGeneration
+        let text = textView.string
+        dateScan = Task { [weak self] in
+            let spans = await Task.detached(priority: .userInitiated) {
+                CalendarDateMentions.spans(in: text, timeZone: zone)
+            }.value
+            guard !Task.isCancelled, let self, self.dateGeneration == generation,
+                  self.textView.string == text else { return }
+            self.applyDateMarks(spans)
+        }
+    }
+
+    private func applyDateMarks(_ spans: [CalendarDateSpan]) {
         guard let storage = textView.textStorage else { return }
-        let spans = CalendarDateMentions.spans(in: textView.string, timeZone: timeZone)
         dateSpans = spans
-        guard !spans.isEmpty else { return }
+        var marked: [NSRange] = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length), options: []) { value, range, _ in
+            if let url = value as? URL, url.scheme == Self.dateScheme { marked.append(range) }
+        }
+        guard !spans.isEmpty || !marked.isEmpty else { return }
         storage.beginEditing()
+        for range in marked {
+            storage.removeAttribute(.link, range: range)
+            storage.removeAttribute(.underlineStyle, range: range)
+            storage.removeAttribute(.toolTip, range: range)
+        }
         for (index, span) in spans.enumerated() where NSMaxRange(span.range) <= storage.length {
             guard storage.attribute(.link, at: span.range.location, effectiveRange: nil) == nil,
                   let url = URL(string: "\(Self.dateScheme):\(index)") else { continue }
