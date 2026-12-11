@@ -8,6 +8,8 @@ public protocol ComposeTextEditing: AnyObject {
     func replaceText(in range: Range<Int>, with text: String) -> Bool
     // Puts formatted text, such as a bulleted list, in place of the range as one undoable edit; returns where it went
     func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>?
+    // The formatted content of the range, pictures included; nil for an editor without formatting
+    func document(in range: Range<Int>) -> RichTextDocument?
     func focusEditor()
     func placeCaret(at offset: Int)
     var isOnScreen: Bool { get }
@@ -18,6 +20,7 @@ extension ComposeTextEditing {
     public func placeCaret(at offset: Int) {}
     public var isOnScreen: Bool { true }
     public var editorUndoManager: UndoManager? { nil }
+    public func document(in range: Range<Int>) -> RichTextDocument? { nil }
 
     // An editor without formatting gets the text part: lists as "- " lines
     public func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>? {
