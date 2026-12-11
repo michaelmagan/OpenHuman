@@ -10,7 +10,7 @@ struct MapStep: Sendable, Hashable {
 }
 
 enum SummaryPlan: Sendable {
-    case singlePass(PreparedRequest)
+    case singlePass(PreparedRequest, untrustedTokens: Int)
     case mapReduce([MapStep])
 }
 
@@ -69,9 +69,11 @@ extension DefaultAIFeatures {
             attempts += 1
             var suspicious = false
             var final: PreparedRequest
+            let used: Int
             switch try await planSummary(thread, engine: engine, nonce: nonce, shrink: shrink) {
-            case .singlePass(let prepared):
+            case .singlePass(let prepared, let untrustedTokens):
                 final = prepared
+                used = untrustedTokens
             case .mapReduce(let steps):
                 var items: [UntrustedPart] = []
                 for step in steps {
@@ -87,9 +89,10 @@ extension DefaultAIFeatures {
                 final = try await finalReduce(
                     items, thread: thread, engine: engine, nonce: nonce, shrink: shrink, suspicious: &suspicious,
                     parent: root)
+                used = try await requireFits(final, engine: engine)
             }
             final.traceID = root
-            let used = try await requireFits(final, engine: engine)
+            try Task.checkCancellation()
             var capper = StreamCapper(maxTokens: final.request.output.maxTokens)
             let outcome = try await run(final, engine: engine, untrustedTokens: used) { delta in
                 let shown = capper.accept(delta)
@@ -126,11 +129,14 @@ extension DefaultAIFeatures {
     }
 
     func planSummary(_ thread: AIThreadInput, engine: Engine, nonce: String, shrink: Double) async throws -> SummaryPlan {
+        try Task.checkCancellation()
         let parts = threadParts(thread)
         let single = try await prepare(
             .summarizeThread, engine: engine, nonce: nonce, trusted: [], untrusted: parts,
             output: .text(maxTokens: AIPolicy.reservedSummaryTokens), shrink: shrink)
-        if await engine.tokens(of: parts, nonce: nonce) <= single.budget { return .singlePass(single) }
+        let used = await engine.tokens(of: parts, nonce: nonce)
+        try Task.checkCancellation()
+        if used <= single.budget { return .singlePass(single, untrustedTokens: used) }
         return .mapReduce(try await mapSteps(thread, engine: engine, nonce: nonce, shrink: shrink))
     }
 
@@ -144,6 +150,7 @@ extension DefaultAIFeatures {
         let budget = probe.budget
         var steps: [MapStep] = []
         for (index, message) in thread.messages.enumerated() {
+            try Task.checkCancellation()
             let body = cappedBody(message)
             if body.allSatisfy(\.isWhitespace) { continue }
             let sender = senderPart(message)
@@ -167,6 +174,7 @@ extension DefaultAIFeatures {
     func runMapStep(_ step: MapStep, engine: Engine, nonce: String, shrink: Double, parent: UUID? = nil)
         async throws -> (String, Bool)
     {
+        try Task.checkCancellation()
         var prepared = try await prepare(
             .summarizeChunk, engine: engine, nonce: nonce, trusted: step.trusted, untrusted: step.parts,
             output: .text(maxTokens: AIPolicy.reservedChunkSummaryTokens), shrink: shrink)
@@ -176,12 +184,14 @@ extension DefaultAIFeatures {
 
     func summarizeOnce(_ prepared: PreparedRequest, engine: Engine) async throws -> (String, Bool) {
         let used = try await requireFits(prepared, engine: engine)
+        try Task.checkCancellation()
         let key = cacheKey(prepared, engine: engine)
         if let key, let hit = await cache.get(key), case .text(let text) = hit.payload {
             await record(prepared, engine: engine, untrustedTokens: used, usage: nil, outcome: .cached)
             await traceCacheHit(prepared, engine: engine, task: prepared.request.task, hit: hit, text: text)
             return (text, false)
         }
+        try Task.checkCancellation()
         var capper = StreamCapper(maxTokens: prepared.request.output.maxTokens)
         let outcome = try await run(prepared, engine: engine, untrustedTokens: used) { delta in
             _ = capper.accept(delta)

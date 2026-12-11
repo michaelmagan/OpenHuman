@@ -6,25 +6,48 @@ public enum Chunker {
     }
 
     public static func split(_ text: String, fits: (String) async -> Bool) async throws -> [String] {
-        try await split(text, level: .paragraph, fits: fits).filter { !$0.allSatisfy(\.isWhitespace) }
+        let pieces: [String]
+        if try await probe(text, fits: fits) {
+            pieces = [text]
+        } else {
+            pieces = try await splitRejected(text, level: .paragraph, fits: fits)
+        }
+        let nonblank = pieces.filter { !$0.allSatisfy(\.isWhitespace) }
+        try Task.checkCancellation()
+        return nonblank
     }
 
-    private static func split(_ text: String, level: Level, fits: (String) async -> Bool) async throws -> [String] {
-        if await fits(text) { return [text] }
-        if level == .character { return try await hardSplit(text, fits: fits) }
-        let units = segment(text, level: level)
+    private static func probe(_ candidate: String, fits: (String) async -> Bool) async throws -> Bool {
+        try Task.checkCancellation()
+        let accepted = await fits(candidate)
+        try Task.checkCancellation()
+        return accepted
+    }
+
+    private static func splitRejected(_ text: String, level: Level, fits: (String) async -> Bool) async throws -> [String] {
+        try Task.checkCancellation()
         guard let next = Level(rawValue: level.rawValue + 1) else { return try await hardSplit(text, fits: fits) }
-        if units.count <= 1 { return try await split(text, level: next, fits: fits) }
+        let units = try segment(text, level: level)
+        if units.count <= 1 { return try await splitRejected(text, level: next, fits: fits) }
 
         var pieces: [String] = []
         var start = 0
         while start < units.count {
-            func run(_ end: Int) -> String { units[start..<end].joined() }
+            func run(_ end: Int) -> String {
+                if end == start + 1 { return units[start] }
+                return units[start..<end].joined()
+            }
+            func fitsRun(_ end: Int) async throws -> Bool {
+                try Task.checkCancellation()
+                let candidate = run(end)
+                if start == 0, end == units.count, candidate.utf8.elementsEqual(text.utf8) { return false }
+                return try await probe(candidate, fits: fits)
+            }
             var good = start
             var bad = units.count + 1
             var step = 1
             while start + step <= units.count {
-                if await fits(run(start + step)) {
+                if try await fitsRun(start + step) {
                     good = start + step
                     step *= 2
                 } else {
@@ -36,10 +59,11 @@ public enum Chunker {
             var high = min(bad - 1, units.count)
             while low < high {
                 let mid = (low + high + 1) / 2
-                if await fits(run(mid)) { low = mid } else { high = mid - 1 }
+                if try await fitsRun(mid) { low = mid } else { high = mid - 1 }
             }
             if low == start {
-                pieces += try await split(units[start], level: next, fits: fits)
+                // The first probe rejected this exact unit.
+                pieces += try await splitRejected(units[start], level: next, fits: fits)
                 start += 1
             } else {
                 pieces.append(run(low))
@@ -53,24 +77,33 @@ public enum Chunker {
         var pieces: [String] = []
         var rest = Substring(text)
         while !rest.isEmpty {
-            if await fits(String(rest)) {
-                pieces.append(String(rest))
-                break
-            }
+            try Task.checkCancellation()
+            let length = rest.count
             var low = 0
-            var high = rest.count
+            var high = length
             while low < high {
                 let mid = (low + high + 1) / 2
-                if await fits(String(rest.prefix(mid))) { low = mid } else { high = mid - 1 }
+                if mid < length, try await probe(String(rest.prefix(mid)), fits: fits) {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
             }
             guard low > 0 else { throw AIError.contextOverflow(counted: 1, limit: 0) }
             pieces.append(String(rest.prefix(low)))
             rest = rest.dropFirst(low)
+            if rest.isEmpty { break }
+            let remainder = String(rest)
+            if try await probe(remainder, fits: fits) {
+                pieces.append(remainder)
+                break
+            }
         }
         return pieces
     }
 
-    static func segment(_ text: String, level: Level) -> [String] {
+    private static func segment(_ text: String, level: Level) throws -> [String] {
+        try Task.checkCancellation()
         var units: [String] = []
         var current = ""
         let characters = Array(text)
@@ -79,21 +112,30 @@ public enum Chunker {
             if !current.isEmpty { units.append(current) }
             current = ""
         }
+        func appendCharacter() throws {
+            if index.isMultiple(of: 256) { try Task.checkCancellation() }
+            current.append(characters[index])
+            index += 1
+        }
+        func appendWhitespaceAndFlush() throws {
+            while index < characters.count, characters[index].isWhitespace {
+                try appendCharacter()
+            }
+            flush()
+        }
         while index < characters.count {
             let character = characters[index]
-            current.append(character)
-            index += 1
+            try appendCharacter()
             switch level {
             case .paragraph:
                 if character.isNewline {
                     var look = index
-                    while look < characters.count, characters[look].isWhitespace, !characters[look].isNewline { look += 1 }
+                    while look < characters.count, characters[look].isWhitespace, !characters[look].isNewline {
+                        if look.isMultiple(of: 256) { try Task.checkCancellation() }
+                        look += 1
+                    }
                     if look < characters.count, characters[look].isNewline {
-                        while index < characters.count, characters[index].isWhitespace {
-                            current.append(characters[index])
-                            index += 1
-                        }
-                        flush()
+                        try appendWhitespaceAndFlush()
                     }
                 }
             case .line:
@@ -101,20 +143,12 @@ public enum Chunker {
             case .sentence:
                 if character == "." || character == "!" || character == "?" || character == "\u{3002}" {
                     if index >= characters.count || characters[index].isWhitespace {
-                        while index < characters.count, characters[index].isWhitespace {
-                            current.append(characters[index])
-                            index += 1
-                        }
-                        flush()
+                        try appendWhitespaceAndFlush()
                     }
                 }
             case .word:
                 if character.isWhitespace {
-                    while index < characters.count, characters[index].isWhitespace {
-                        current.append(characters[index])
-                        index += 1
-                    }
-                    flush()
+                    try appendWhitespaceAndFlush()
                 }
             case .character:
                 flush()
@@ -135,7 +169,7 @@ public enum Chunker {
                 ends = characters.count > 1 ? Array(1..<characters.count) : []
             } else {
                 var offset = 0
-                for unit in segment(text, level: level).dropLast() {
+                for unit in try segment(text, level: level).dropLast() {
                     offset += unit.count
                     ends.append(offset)
                 }
