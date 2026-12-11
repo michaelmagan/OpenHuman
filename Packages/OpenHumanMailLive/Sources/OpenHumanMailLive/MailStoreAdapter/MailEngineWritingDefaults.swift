@@ -9,4 +9,8 @@ extension MailEngineWriting {
         guard !onlyIfNoReply else { throw MailPortError.unsupported("send later only if no reply") }
         try await scheduleSend(id, at: at)
     }
+
+    public func discardDrafts(in threads: [ThreadRef]) async throws {
+        throw MailPortError.unsupported("deleting drafts by conversation")
+    }
 }

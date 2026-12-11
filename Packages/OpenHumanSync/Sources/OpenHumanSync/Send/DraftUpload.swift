@@ -48,6 +48,12 @@ struct DraftUpload: Sendable {
                     report.gmailCalls += 1
                     saved = try await context.api.updateDraft(id: existing.rawValue, rawRFC822: raw, threadID: thread)
                 } catch GmailError.notFound {
+                    // Why: an unchanged draft whose Gmail copy is gone was deleted elsewhere; only unsaved edits are
+                    // worth creating it again for
+                    guard draft.isDirty else {
+                        context.log.notice("draft \(draft.id.rawValue): Gmail draft gone and nothing unsaved, not creating it again")
+                        return .init(.cancel(code: MailStore.deletedElsewhere, message: "the draft was deleted elsewhere"))
+                    }
                     context.log.notice("draft \(draft.id.rawValue): Gmail draft gone, creating it again")
                     saved = try await create(raw, draft: draft, attempts: op.attempts, messageID: message.messageID,
                                              report: &report)
@@ -59,7 +65,8 @@ struct DraftUpload: Sendable {
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
             await applyMarkers(message.markerLabels, to: returned, draft: draft, report: &report)
             return .init(.complete(.draftSaved(gmailDraftID: GmailDraftID(saved.id), gmailMessageID: GmailMessageID(returned.id),
-                                               version: draft.localVersion)))
+                                               version: draft.localVersion,
+                                               gmailThreadID: returned.threadId.map { GmailThreadID($0) })))
         } catch {
             return OperationDrainer.classify(error, now: now)
         }

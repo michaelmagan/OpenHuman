@@ -34,11 +34,22 @@ extension MailEngine {
         return version
     }
 
+    // Why: closing a composer flushes; an unchanged draft uploads nothing, so a draft deleted elsewhere stays deleted
     public func flushDraft(_ id: DraftID) async throws {
         let draft = try requireDraft(id)
         try checkMailWrite([draft.accountID], what: "flushDraft")
         await cancelRemoteSave(id)
+        guard draft.isDirty else { return }
         try await saveRemotelyNow(id, account: draft.accountID)
+    }
+
+    // Delete in Drafts: discards every draft of the conversations, never their other messages
+    public func discardDrafts(in threads: [ThreadRef]) async throws {
+        let accounts = Set(threads.map(\.accountID))
+        try checkMailWrite(accounts, what: "discardDrafts")
+        let discarded = try store.discardDrafts(in: threads)
+        for id in discarded { await cancelRemoteSave(id) }
+        await poke(accounts)
     }
 
     public func discardDraft(_ id: DraftID) async throws {

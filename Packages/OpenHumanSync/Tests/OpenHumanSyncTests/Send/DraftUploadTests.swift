@@ -51,6 +51,32 @@ import Testing
         #expect(try await h.gmailDraftIDs() == [try #require(after.gmailDraftID).rawValue])
     }
 
+    @Test func anUnchangedDraftDeletedOnGmailIsNotCreatedAgain() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft()
+        let before = try await h.upload(id, drainer: drainer)
+        try await h.gmail.deleteDraft(id: try #require(before.gmailDraftID).rawValue)
+        let op = try h.store.saveDraftRemotely(id)
+        await drainer.drainOnce()
+        #expect(try h.store.operation(op)?.status == .cancelled)
+        #expect(try h.draft(id).state == .discarded)
+        #expect(try await h.gmailDraftIDs().isEmpty)
+        #expect(await h.gmail.callCount(.createDraft) == 1)
+    }
+
+    @Test func aNewDraftIsLinkedToTheConversationGmailGivesIt() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft()
+        #expect(try h.draft(id).thread == nil)
+        let draft = try await h.upload(id, drainer: drainer)
+        let thread = try #require(draft.thread)
+        let message = try #require(draft.gmailMessageID).rawValue
+        let onGmail = try await h.gmail.getMessage(id: message, format: .minimal, metadataHeaders: [], priority: .queue)
+        #expect(thread.gmailThreadID.rawValue == onGmail.threadId)
+    }
+
     @Test func anAmbiguousCreateIsAdoptedNotDuplicated() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let drainer = h.drainer(api: h.gmail)

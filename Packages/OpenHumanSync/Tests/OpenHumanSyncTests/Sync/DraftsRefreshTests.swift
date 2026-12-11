@@ -107,6 +107,39 @@ import Testing
         #expect(try #require(try h.store.draft(before.id)).localVersion == 2, "nothing changed, so the version stays")
     }
 
+    @Test func aDraftSavedWithoutItsConversationIsLinkedByTheRefresh() async throws {
+        let h = try await WriteHarness()
+        let id = try h.newDraft()
+        let op = try h.store.saveDraftRemotely(id)
+        let seeded = await h.gmail.seedDraft()
+        try h.store.complete(op, outcome: .draftSaved(gmailDraftID: GmailDraftID(seeded.draftID),
+                                                      gmailMessageID: GmailMessageID(seeded.messageID), version: 1))
+        #expect(try h.draft(id).thread == nil)
+        try await h.syncer.refreshDrafts()
+        let message = try await h.gmail.getMessage(id: seeded.messageID, format: .minimal, metadataHeaders: [],
+                                                   priority: .queue)
+        let thread = try #require(try h.draft(id).thread)
+        #expect(thread.gmailThreadID.rawValue == message.threadId)
+        #expect(try h.draft(id).gmailMessageID?.rawValue == seeded.messageID && !h.draft(id).isDirty)
+    }
+
+    @Test func aDiscardedDraftsMessageIsNotWrittenBackWhileItsGmailDeleteWaits() async throws {
+        let h = try await WriteHarness()
+        let id = try h.newDraft()
+        let uploaded = try await h.upload(id, drainer: h.drainer(api: h.gmail))
+        let message = try #require(uploaded.gmailMessageID)
+        try await h.syncer.refreshDrafts()
+        #expect(try h.store.message(account: h.account, gmailMessageID: message) != nil)
+
+        _ = try h.store.discardDraft(id)
+        #expect(try h.store.message(account: h.account, gmailMessageID: message) == nil)
+        #expect(try await h.gmailDraftIDs().count == 1, "the Gmail delete is still queued")
+        let fresh = AccountSyncer(account: h.account, store: h.store, api: try h.client, clock: h.clock)
+        try await fresh.refreshDrafts()
+        #expect(try h.store.message(account: h.account, gmailMessageID: message) == nil)
+        #expect(try h.store.drafts(account: h.account, states: [.editing, .scheduled, .failed], limit: 10).isEmpty)
+    }
+
     @Test func aDraftSavedAgainWhileTheListingIsReadKeepsItsNewerLocalCopy() async throws {
         let h = try await WriteHarness()
         let id = try h.newDraft()

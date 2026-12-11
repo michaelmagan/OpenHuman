@@ -61,6 +61,11 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         try await Self.mapping("the draft") { try await engine().discardDraft(key) }
     }
 
+    public func discardDrafts(in threads: [ThreadKey]) async throws {
+        let refs = threads.map(MailStoreAdapter.threadRef)
+        try await Self.mapping("the draft") { try await engine().discardDrafts(in: refs) }
+    }
+
     public func setReviewState(_ key: DraftKey, _ state: DraftReview) async throws {
         let review: DraftReviewState = switch state {
         case .none: .none
@@ -248,6 +253,7 @@ public protocol MailEngineWriting: Sendable {
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int
     func flushDraft(_ id: DraftID) async throws
     func discardDraft(_ id: DraftID) async throws
+    func discardDrafts(in threads: [ThreadRef]) async throws
     func setReviewState(_ id: DraftID, _ state: DraftReviewState) async throws
     func resolveDraftConflict(_ id: DraftID, keep: DraftConflictChoice) async throws
     func send(_ id: DraftID, authorization: SendAuthorization, undoWindow: Duration?) async throws -> SendReceipt

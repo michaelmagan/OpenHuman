@@ -586,6 +586,7 @@ extension ComposeManager {
         }
         await releaseHeldBatches()
         for id in Array(pendingDiscards.keys) { await finishDiscard(id) }
+        for id in Array(pendingThreadDiscards.keys) { await finishDeletingDrafts(id) }
         for session in sessions where session.canPersist && (session.draftKey != nil || session.hasUserEdits) {
             if await session.save(), let key = session.draftKey { try? await commands?.flushDraft(key) }
         }
@@ -596,7 +597,7 @@ extension ComposeManager {
     public var heldSendCount: Int { held.count + heldBatchSendCount }
 
     public var hasQuitWork: Bool {
-        !held.isEmpty || heldBatchSendCount > 0 || !pendingDiscards.isEmpty
+        !held.isEmpty || heldBatchSendCount > 0 || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
             || sessions.contains { $0.canPersist && $0.hasUserEdits }
     }
 
@@ -622,6 +623,7 @@ enum ComposeUndoAction: Codable, Sendable {
     case reschedule(draft: String, to: Date, condition: SendLaterCondition)
     case discard(session: UUID)
     case sendBatch(batch: UUID)
+    case deleteDrafts(batch: UUID)
 }
 
 @MainActor
@@ -647,6 +649,7 @@ final class ComposeUndoer: MailUndoing {
             try await manager.restoreSchedule(draft: DraftKey(draft), at: date, condition: condition)
         case .discard(let session): try await manager.undoDiscard(session: session)
         case .sendBatch(let batch): try await manager.undoBatch(batch)
+        case .deleteDrafts(let batch): manager.undoDeletingDrafts(batch)
         }
     }
 }

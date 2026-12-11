@@ -13,8 +13,18 @@ extension AppRouter {
         }
         active.list?.setCursor(key)
         let resuming = compose.resumeDraft(in: key, scheduledFirst: active.location == .system(.scheduled))
+        let data = environment.data
         Task { [weak self] in
-            if await resuming.value == nil { self?.open(key) }
+            guard await resuming.value == nil else { return }
+            // Why: the reader leaves drafts out, so a conversation of drafts only would open empty
+            let detail = await ComposeManager.first(data.threadDetail(key)) ?? nil
+            guard let self else { return }
+            guard let detail, !detail.messages.isEmpty else {
+                self.environment.notices.post(String(localized: "This conversation has no draft any more"), style: .info,
+                                              duration: NoticeCenter.infoDuration)
+                return
+            }
+            self.open(key)
         }
         setNeedsPersist()
     }

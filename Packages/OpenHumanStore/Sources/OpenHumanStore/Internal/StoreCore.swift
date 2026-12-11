@@ -71,6 +71,7 @@ public final class MailStore: Sendable {
                 location.hardenFilePermissions()
                 try store.reaggregateIfDerivedVersionStale()
                 try store.replaceInboxesIfPlacementVersionStale()
+                try store.relinkDraftThreadsIfRepairPending()
             }
             if options.observeExternalChanges && !options.readOnly {
                 store.startExternalChangeMonitor(pool: pool, pollOnly: options.pollOnly)

@@ -46,6 +46,25 @@ import Testing
         #expect(await h.gmail.labelIDs(ofMessage: ids[1])?.contains("TRASH") == true)
     }
 
+    @Test func aDraftKnownOnlyAsAMessageIsDeletedOnGmailByItsMessage() async throws {
+        let h = try await WriteHarness(threads: 1)
+        let seeded = await h.gmail.seedDraft(subject: "Synced only as a message")
+        let message = try await h.gmail.getMessage(id: seeded.messageID, format: .full, metadataHeaders: [], priority: .queue)
+        let generation = try h.store.syncStatus(account: h.account).generation
+        _ = try h.store.upsertMessages([try GmailMapper.messageUpsert(message, includeBody: false)], account: h.account,
+                                       generation: generation)
+        let thread = try #require(message.threadId)
+        let ref = try h.ref(thread)
+        #expect(try h.store.drafts(account: h.account, states: [], limit: 10).isEmpty)
+
+        try h.store.discardDrafts(in: [ref])
+        #expect(try h.store.thread(account: h.account, gmailThreadID: GmailThreadID(thread)) == nil)
+        let report = await h.drainer(api: h.gmail).drainOnce()
+        #expect(report.succeeded == 1 && report.failed == 0)
+        #expect(try await h.gmailDraftIDs().isEmpty)
+        #expect(await h.gmail.callCount(.deleteDraft) == 1)
+    }
+
     @Test func aLabelCreatedOfflineIsAppliedByNameOnceItExists() async throws {
         let h = try await WriteHarness()
         let ref = try h.ref(h.threads[0])

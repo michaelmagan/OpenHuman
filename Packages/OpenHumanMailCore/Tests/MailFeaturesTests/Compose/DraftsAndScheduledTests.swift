@@ -52,6 +52,48 @@ import Testing
         #expect(!f.recorder.calls.contains("discardDraft") && !f.recorder.calls.contains("send"))
     }
 
+    @Test func deleteInDraftsDiscardsTheDraftsAfterTheWindowAndTrashesNothing() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let own = try #require(await drafts(f).first { $0.source == .user && $0.status == .editing && $0.mode == .reply })
+        let thread = try #require(own.thread)
+        await show(f, .system(.drafts))
+        f.router.list?.setCursor(thread)
+        #expect(await f.run(.trash))
+        await soon { f.router.list?.rows.contains { $0.id == thread } == false }
+        await f.toast("Deleted draft")
+        #expect(!f.recorder.calls.contains("discardDrafts"), "nothing reaches Gmail inside the window")
+        #expect(await f.run(.undo))
+        await soon { f.router.list?.rows.contains { $0.id == thread } == true }
+        #expect(await f.draftRow(own.id) != nil)
+
+        f.router.list?.setCursor(thread)
+        #expect(await f.run(.trash))
+        f.discardGate.release()
+        await soon { f.recorder.calls.contains("discardDrafts") }
+        await f.compose.settle()
+        #expect(await f.draftRow(own.id) == nil)
+        let trashed = f.recorder.commands.contains { if case .trash = $0 { true } else { false } }
+        #expect(!trashed, "the conversation's own messages are not trashed")
+    }
+
+    @Test func aDraftIsFoundByItsGmailConversationWhenItsRowChanged() {
+        let account = ComposeFixture.work
+        let listed = ThreadKey(account: account, rowID: 7, gmailThreadID: GmailThreadID("thread-a"))
+        let earlier = ThreadKey(account: account, rowID: 3, gmailThreadID: GmailThreadID("thread-a"))
+        let other = ThreadKey(account: account, rowID: 8, gmailThreadID: GmailThreadID("thread-b"))
+        func draft(_ id: String, _ thread: ThreadKey?) -> DraftSummary {
+            DraftSummary(id: DraftKey(id), account: account, thread: thread, mode: .new, fields: DraftFields(subject: id),
+                         updatedAt: fixedNow)
+        }
+        let rows = [draft("unlinked", nil), draft("earlier", earlier), draft("other", other)]
+        #expect(ComposeManager.drafts(rows, in: listed).map(\.id.rawValue) == ["earlier"])
+        let exact = rows + [draft("exact", listed)]
+        #expect(ComposeManager.drafts(exact, in: listed).map(\.id.rawValue) == ["exact"])
+        #expect(ComposeManager.drafts(rows, in: ThreadKey(account: AccountID(2), rowID: 7,
+                                                          gmailThreadID: GmailThreadID("thread-a"))).isEmpty)
+    }
+
     @Test func aStoredReplyDraftReopenedAndClosedWithoutTypingIsKept() async throws {
         let f = ComposeFixture()
         await f.loaded()

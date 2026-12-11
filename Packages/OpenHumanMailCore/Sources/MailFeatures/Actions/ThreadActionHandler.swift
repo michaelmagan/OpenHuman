@@ -16,7 +16,7 @@ public final class ThreadActionHandler: ActionHandler {
     ]
 
     private(set) weak var environment: AppEnvironment?
-    private let feedback: ActionFeedback
+    let feedback: ActionFeedback
     public var timeZone: TimeZone = .current
     public var locale: Locale = .current
     // Why: one-click unsubscribe can't be undone once sent, so it waits out the undo toast; Undo drops it
@@ -64,6 +64,8 @@ public final class ThreadActionHandler: ActionHandler {
             }
             return apply(command, request, title: Titles.movedToInbox(n), advances: true)
         case .trash:
+            // Why: in Drafts and Scheduled, Delete means the drafts; trashing would skip them and hit the real messages
+            if AppRouter.resumesDrafts(c.location) { return deleteDrafts(targets, request) }
             return apply(.trash(targets), request, title: Titles.trashed(n), advances: true)
         case .spam:
             return apply(.markSpam(targets), request, title: Titles.spam(n), advances: true)
