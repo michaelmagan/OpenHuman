@@ -64,12 +64,14 @@ public final class ReaderModel {
     @ObservationIgnored private let settings: (any SettingsPort)?
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     @ObservationIgnored private var bodyTasks: [MessageKey: Task<Void, Never>] = [:]
-    @ObservationIgnored private var renderTasks: [MessageKey: Task<Void, Never>] = [:]
+    @ObservationIgnored private var renderTasks: [MessageKey: PendingRender] = [:]
     @ObservationIgnored private var accessoryTasks: [MessageKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var settingsTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var contents: [MessageKey: MessageContent] = [:]
-    @ObservationIgnored private var renderedWith: [MessageKey: RenderCacheKey] = [:]
+    @ObservationIgnored private var bodyRevisions: [MessageKey: Int] = [:]
+    @ObservationIgnored private var renderedWith: [MessageKey: RenderIdentity] = [:]
+    @ObservationIgnored private var nextRenderToken = 0
     @ObservationIgnored private var expansionOverrides: [MessageKey: Bool] = [:]
     @ObservationIgnored private var quoteState: Set<MessageKey> = []
     @ObservationIgnored private var originalSpacing: Set<MessageKey> = []
@@ -80,6 +82,17 @@ public final class ReaderModel {
     @ObservationIgnored private var latest: [MessageSummary] = []
 
     @ObservationIgnored private let accessorySlot: ReaderHeaderAccessoryStore
+
+    private struct RenderIdentity: Equatable, Sendable {
+        let bodyRevision: Int
+        let cacheKey: RenderCacheKey
+    }
+
+    private struct PendingRender {
+        let identity: RenderIdentity
+        let token: Int
+        let task: Task<Void, Never>
+    }
 
     public init(thread: ThreadKey, data: any MailDataSource, renderQueue: RenderQueue, myAddresses: Set<String> = [],
                 accessorySlot: ReaderHeaderAccessoryStore = ReaderHeaderAccessorySlot.shared) {
@@ -121,7 +134,7 @@ public final class ReaderModel {
     private func cancelAll() {
         detailTask?.cancel()
         detailTask = nil
-        for task in Array(bodyTasks.values) + Array(renderTasks.values) + Array(accessoryTasks.values) + settingsTasks {
+        for task in Array(bodyTasks.values) + renderTasks.values.map(\.task) + Array(accessoryTasks.values) + settingsTasks {
             task.cancel()
         }
         bodyTasks = [:]
@@ -676,17 +689,31 @@ public final class ReaderModel {
                     case .fetching:
                         if self.contents[key] == nil { self.setBody(key, .fetching) }
                     case .failed(let reason):
-                        self.setBody(key, .failed(reason))
+                        self.failBody(key, reason)
                     case .available(let content):
-                        self.contents[key] = content
-                        self.render(key)
+                        self.receive(content, for: key)
                     }
                 }
             } catch is CancellationError {
             } catch {
-                self?.setBody(key, .failed(String(describing: error)))
+                guard !Task.isCancelled else { return }
+                self?.failBody(key, String(describing: error))
             }
         }
+    }
+
+    private func receive(_ content: MessageContent, for key: MessageKey) {
+        if contents[key] != content {
+            contents[key] = content
+            bodyRevisions[key, default: 0] += 1
+        }
+        render(key)
+    }
+
+    // Why: a render started before the failure must not replace it; an equal body that arrives later renders again
+    private func failBody(_ key: MessageKey, _ reason: String) {
+        cancelPendingRender(key)
+        setBody(key, .failed(reason))
     }
 
     public func renderContext(_ key: MessageKey) -> RenderContext {
@@ -705,23 +732,43 @@ public final class ReaderModel {
     }
 
     private func render(_ key: MessageKey) {
-        guard settingsReady, let content = contents[key], let message = message(key), message.isExpanded else { return }
+        guard settingsReady, let content = contents[key], let revision = bodyRevisions[key], let message = message(key),
+              message.isExpanded else { return }
         let context = renderContext(key)
         let renderer = renderQueue.renderer
-        let cacheKey = renderer.cacheKey(for: key, context: context)
-        if renderedWith[key] == cacheKey, case .rendered = message.body { return }
-        renderTasks[key]?.cancel()
+        let identity = RenderIdentity(bodyRevision: revision, cacheKey: renderer.cacheKey(for: key, context: context))
+        if renderedWith[key] == identity, case .rendered = message.body {
+            cancelPendingRender(key)
+            return
+        }
+        if renderTasks[key]?.identity == identity { return }
+        cancelPendingRender(key)
         prefetchTask?.cancel()
         prefetchTask = nil
+        nextRenderToken += 1
+        let token = nextRenderToken
         let queue = renderQueue
-        renderTasks[key] = Task { [weak self] in
+        let task = Task { [weak self] in
             let rendered = await queue.renderUnlessCancelled(content, for: key, context: context, renderer: renderer)
             guard !Task.isCancelled, let self, let rendered else { return }
-            self.renderTasks[key] = nil
-            self.renderedWith[key] = cacheKey
-            self.setBody(key, .rendered(rendered))
+            self.finishRender(key, token: token, identity: identity, rendered: rendered)
         }
+        renderTasks[key] = PendingRender(identity: identity, token: token, task: task)
     }
+
+    private func finishRender(_ key: MessageKey, token: Int, identity: RenderIdentity, rendered: RenderedBody) {
+        guard let pending = renderTasks[key], pending.token == token, pending.identity == identity,
+              bodyRevisions[key] == identity.bodyRevision else { return }
+        renderTasks[key] = nil
+        renderedWith[key] = identity
+        setBody(key, .rendered(rendered))
+    }
+
+    private func cancelPendingRender(_ key: MessageKey) {
+        renderTasks.removeValue(forKey: key)?.task.cancel()
+    }
+
+    var pendingRenderKeys: Set<MessageKey> { Set(renderTasks.keys) }
 
     private func setBody(_ key: MessageKey, _ body: BodyState) {
         guard let i = messages.firstIndex(where: { $0.id == key }), messages[i].body != body else { return }

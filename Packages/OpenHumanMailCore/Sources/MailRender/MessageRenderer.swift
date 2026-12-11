@@ -51,6 +51,8 @@ public struct RenderCacheKey: Sendable, Hashable {
     public let appearance: ThemeAppearance
     public let emailColors: EmailColors
     public let context: RenderContext
+    public let limits: RenderLimits
+    public let trackerHosts: Set<String>
 
     public var stableName: String {
         let override = context.colorOverride?.rawValue ?? "none"
@@ -66,11 +68,18 @@ public struct RenderCacheKey: Sendable, Hashable {
 }
 
 public struct MessageRenderer: Sendable {
-    public var theme: ThemeTokens
+    public var theme: ThemeTokens {
+        didSet { if theme != oldValue { refreshThemeFingerprint() } }
+    }
     public var options: SanitizerOptions
-    public var appearance: ThemeAppearance
+    public var appearance: ThemeAppearance {
+        didSet { if appearance != oldValue { refreshThemeFingerprint() } }
+    }
     public var emailColors: EmailColors
-    public var underlineLinks: Bool
+    public var underlineLinks: Bool {
+        didSet { if underlineLinks != oldValue { refreshThemeFingerprint() } }
+    }
+    public private(set) var themeFingerprint: UInt64
 
     public init(theme: ThemeTokens = .light, options: SanitizerOptions = SanitizerOptions(),
                 appearance: ThemeAppearance = .light, emailColors: EmailColors? = nil, underlineLinks: Bool = false) {
@@ -79,6 +88,7 @@ public struct MessageRenderer: Sendable {
         self.appearance = appearance
         self.emailColors = emailColors ?? theme.readerEmailColors
         self.underlineLinks = underlineLinks
+        self.themeFingerprint = Self.fingerprint(theme: theme, appearance: appearance, underlineLinks: underlineLinks)
     }
 
     public init(theme: ResolvedTheme, options: SanitizerOptions = SanitizerOptions()) {
@@ -121,12 +131,16 @@ public struct MessageRenderer: Sendable {
     public func cacheKey(for message: MessageKey, context: RenderContext) -> RenderCacheKey {
         RenderCacheKey(message: message, sanitizerVersion: HTMLSanitizer.version * 1000 + TrackerList.version,
                        themeFingerprint: themeFingerprint, appearance: appearance, emailColors: emailColors,
-                       context: context)
+                       context: context, limits: options.limits, trackerHosts: options.trackerHosts)
     }
 
-    public var themeFingerprint: UInt64 {
-        Self.fnv1a(ReaderCSS.stylesheet(tokens: theme, colorScheme: appearance == .dark ? .dark : .light,
-                                        underlineLinks: underlineLinks) + ReaderDocument.structureCSS(theme: theme))
+    private mutating func refreshThemeFingerprint() {
+        themeFingerprint = Self.fingerprint(theme: theme, appearance: appearance, underlineLinks: underlineLinks)
+    }
+
+    static func fingerprint(theme: ThemeTokens, appearance: ThemeAppearance, underlineLinks: Bool) -> UInt64 {
+        fnv1a(ReaderCSS.stylesheet(tokens: theme, colorScheme: appearance == .dark ? .dark : .light,
+                                   underlineLinks: underlineLinks) + ReaderDocument.structureCSS(theme: theme))
     }
 
     static func fnv1a(_ s: String) -> UInt64 {
