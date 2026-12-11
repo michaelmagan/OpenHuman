@@ -40,7 +40,7 @@ public struct ShellToolbar: ToolbarContent {
             ToolbarItem(id: ItemID.selectAll, placement: .navigation) {
                 SelectAllCheckbox(list: list, descriptors: router.environment.actions.descriptors)
             }
-            .sharedBackgroundVisibility(list.headerCheck == .hidden ? .hidden : .automatic)
+            .sharedBackgroundVisibility(list.checkedCount == 0 || list.headerCheck == .hidden ? .hidden : .automatic)
         }
         if let state = surface.splitState {
             ToolbarItem(id: ItemID.splits, placement: .principal) { SplitInboxPicker(router: router, state: state) }
