@@ -155,6 +155,63 @@ import Testing
         await engine.stop()
     }
 
+    @Test func activationDoesNotRefreshFreshLabels() async throws {
+        let h = try await EngineHarness()
+        let system = TestSystemEvents()
+        let engine = h.engine(schedulers: [], systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let base = await h.gmail.callCount(.listLabels)
+        try #require(base > 0)
+
+        system.send(.didResignActive)
+        for run in 2...6 {
+            system.send(.didBecomeActive)
+            system.send(.didResignActive)
+            try await h.waitForSyncs(engine, run)
+            try await eventually("activation label refresh settled") {
+                guard await !runtime.active else { return false }
+                return await engine.activationLabelRefreshes.isEmpty
+            }
+        }
+
+        #expect(await h.gmail.callCount(.listLabels) == base)
+        await engine.stop()
+    }
+
+    @Test func activationRefreshesStaleLabelsOnce() async throws {
+        let h = try await EngineHarness()
+        let recorder = RecordingGmail(h.gmail)
+        let system = TestSystemEvents()
+        let engine = h.engine(schedulers: [], factory: FixedGmailFactory(api: recorder), systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let base = await h.gmail.callCount(.listLabels)
+        let gate = AsyncGate()
+        recorder.setHook { call, count in
+            if call.method == .listLabels && count == base + 1 { await gate.wait() }
+        }
+
+        h.clock.advance(by: .seconds(601))
+        system.send(.didBecomeActive)
+        system.send(.didBecomeActive)
+        system.send(.didResignActive)
+        do {
+            defer { gate.open() }
+            try await eventually("both activations handled while the stale refresh is held") {
+                let active = await runtime.active
+                return !active && gate.waiting == 1
+            }
+        }
+
+        try await h.waitForSyncs(engine, 2)
+        try await eventually("activation label refresh settled") { await engine.activationLabelRefreshes.isEmpty }
+        #expect(await h.gmail.callCount(.listLabels) == base + 1)
+        await engine.stop()
+    }
+
     @Test func aSyncRunsThreeSecondsAfterEveryAppliedOp() async throws {
         let h = try await EngineHarness(threads: 4)
         let engine = h.engine()
