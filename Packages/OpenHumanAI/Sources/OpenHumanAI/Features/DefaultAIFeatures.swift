@@ -252,8 +252,10 @@ extension DefaultAIFeatures {
         var released = ""
         var steps: [AITraceStep] = []
         let startedAt = clock.elapsed()
+        let hint = AISchedulingHint.hint(for: engine.feature, trigger: engine.trigger)
         do {
-            events: for try await event in engine.provider.run(request) {
+            try Task.checkCancellation()
+            events: for try await event in Self.openStream(engine.provider, request, hint: hint) {
                 try Task.checkCancellation()
                 switch event {
                 case .started(_, let model):
@@ -279,6 +281,7 @@ extension DefaultAIFeatures {
                     outcome.usage = usage
                 }
             }
+            if !stopped { try Task.checkCancellation() }
             if !stopped, var finalGate = gate {
                 let rest = try finalGate.finish()
                 gate = finalGate
@@ -303,6 +306,15 @@ extension DefaultAIFeatures {
         let shown = outcome.structured.map { String(decoding: $0, as: UTF8.self) } ?? released
         await trace(prepared, engine: engine, outcome: outcome, shown: shown, steps: steps, error: nil)
         return outcome
+    }
+
+    /// Constructs the provider stream with `hint` as the scheduling hint. Providers start their producer task
+    /// synchronously, so the task inherits the hint. Callers iterate the result directly so an early exit ends
+    /// the stream before any later awaits.
+    static func openStream(_ provider: any AIProvider, _ request: AIRequest, hint: AISchedulingHint)
+        -> AsyncThrowingStream<AIEvent, Error>
+    {
+        AISchedulingHint.constructing(hint) { provider.run(request) }
     }
 
     func trace(
@@ -428,6 +440,7 @@ extension DefaultAIFeatures {
             return try await body(1)
         } catch AIError.contextOverflow(let counted, let limit) {
             if emitted() { throw AIError.contextOverflow(counted: counted, limit: limit) }
+            if Task.isCancelled { throw AIError.cancelled }
             return try await body(AIPolicy.overflowShrinkFactor)
         }
     }
