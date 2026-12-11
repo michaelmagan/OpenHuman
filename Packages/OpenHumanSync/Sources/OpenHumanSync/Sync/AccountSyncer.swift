@@ -25,6 +25,7 @@ public struct SyncSettings: Sendable {
     public var rateLimitPause: Duration = .seconds(60)
     public var bodyDownload = BodyDownloadPolicy()
     public var inviteChecksPerRun: Int = 20
+    public var charsetRechecksPerRun: Int = 20
 
     public init(inboxThreads: Int = 50, prefetchFullBodies: Int = 10, bodyHorizon: Duration = .seconds(90 * 86_400),
                 historyPageSize: Int = 500, labelsRefreshEveryCycles: Int = 10, resyncReconcileLimit: Int = 500,
@@ -32,7 +33,8 @@ public struct SyncSettings: Sendable {
                 recentViewLabels: [String] = ["STARRED", "SENT", "IMPORTANT"], mailPageSize: Int = 500,
                 fetchChunk: Int = 50, bodyChunk: Int = 25, metadataHorizon: Duration? = nil,
                 backfillUnitsPerMinute: Int = 3_000, rateLimitPause: Duration = .seconds(60),
-                bodyDownload: BodyDownloadPolicy = BodyDownloadPolicy(), inviteChecksPerRun: Int = 20) {
+                bodyDownload: BodyDownloadPolicy = BodyDownloadPolicy(), inviteChecksPerRun: Int = 20,
+                charsetRechecksPerRun: Int = 20) {
         self.inboxThreads = inboxThreads
         self.prefetchFullBodies = prefetchFullBodies
         self.bodyHorizon = bodyHorizon
@@ -51,6 +53,7 @@ public struct SyncSettings: Sendable {
         self.rateLimitPause = rateLimitPause
         self.bodyDownload = bodyDownload
         self.inviteChecksPerRun = inviteChecksPerRun
+        self.charsetRechecksPerRun = charsetRechecksPerRun
     }
 }
 
@@ -367,6 +370,7 @@ public actor AccountSyncer {
         recheckMuteRule()
         recheckBlockRule()
         try await checkInvites()
+        try await recheckCharsets()
         return counts
     }
 

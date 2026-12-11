@@ -55,6 +55,64 @@ import Testing
         #expect(CharsetDecoder.decode(Data([0x61, 0xE2, 0x82]), declaredCharset: "utf-8").warning != nil)
     }
 
+    @Test func utf8UnderAWesternLabelDecodesAsUTF8() {
+        let text = "It\u{2019}s \u{201C}done\u{201D} \u{2013} caf\u{E9}, \u{C1}lvaro \u{2026} 5\u{A0}\u{20AC}"
+        for label in ["windows-1252", "Windows-1252", "cp1252", "\"windows-1252\"", "iso-8859-1", "ISO-8859-1", "latin1",
+                      "iso_8859-1", "iso-8859-15", "latin9"] {
+            let r = CharsetDecoder.decode(Data(text.utf8), declaredCharset: label)
+            #expect(r.text == text, "\(label)")
+            #expect(r.warning?.hasSuffix("with utf-8 bytes; used utf-8") == true, "\(label): \(r)")
+        }
+        #expect(CharsetDecoder.decode(Data(text.utf8), declaredCharset: "us-ascii").text == text)
+        let withMark = Data([0xEF, 0xBB, 0xBF]) + Data("it\u{2019}s".utf8)
+        #expect(CharsetDecoder.decode(withMark, declaredCharset: "windows-1252").text == "it\u{2019}s")
+    }
+
+    @Test func genuineWesternBytesKeepTheirLabel() throws {
+        let samples = ["It\u{2019}s \u{201C}done\u{201D} \u{2013} caf\u{E9}", "Gr\u{FC}\u{DF}e aus Z\u{FC}rich",
+                       "se\u{F1}or \u{BF}qu\u{E9}?", "\u{A3}20 or \u{20AC}5", "\u{A9}2026 \u{BD} price",
+                       "d\u{E9}j\u{E0} vu \u{B7} na\u{EF}ve", "\u{C5}ngstr\u{F6}m", "fa\u{E7}ade \u{2022} \u{2122}",
+                       "\u{C9}t\u{E9} \u{E0} Qu\u{E9}bec", "plain ascii"]
+        for sample in samples {
+            let cp1252 = try #require(sample.data(using: .windowsCP1252))
+            let r = CharsetDecoder.decode(cp1252, declaredCharset: "windows-1252")
+            #expect(r.text == sample && r.warning == nil, "\(sample): \(r)")
+            if let latin1 = sample.data(using: .isoLatin1) {
+                let l = CharsetDecoder.decode(latin1, declaredCharset: "iso-8859-1")
+                #expect(l.text == sample && l.warning == nil, "\(sample): \(l)")
+            }
+        }
+    }
+
+    @Test func aWesternLabelGivesWayOnlyToStrictUTF8() {
+        let cases: [([UInt8], String)] = [
+            ([0x69, 0x74, 0xE2, 0x80], "it\u{E2}\u{20AC}"),
+            ([0xC0, 0xAF], "\u{C0}\u{AF}"),
+            ([0xED, 0xA0, 0x80], "\u{ED}\u{A0}\u{20AC}"),
+            ([0xC2, 0x92], "\u{C2}\u{2019}"),
+            ([0xE2, 0x80, 0x99, 0x20, 0x92], "\u{E2}\u{20AC}\u{2122} \u{2019}"),
+        ]
+        for (bytes, expected) in cases {
+            let r = CharsetDecoder.decode(Data(bytes), declaredCharset: "windows-1252")
+            #expect(r.text == expected && r.warning == nil, "cut-off, overlong, surrogate, C1 or mixed \(bytes): \(r)")
+        }
+    }
+
+    @Test func encodedWordsUnderAWesternLabelOrSplitAcrossWords() {
+        #expect(HeaderDecoder.decode("=?windows-1252?Q?It=E2=80=99s_ready?=") == "It\u{2019}s ready")
+        #expect(HeaderDecoder.decode("=?Windows-1252?Q?It=92s_ready?=") == "It\u{2019}s ready")
+        #expect(HeaderDecoder.decode("=?iso-8859-1?Q?Jos=C3=A9?= <jose@example.com>") == "Jos\u{E9} <jose@example.com>")
+        #expect(HeaderDecoder.decode("=?UTF-8?Q?It=E2=80?= =?utf-8?Q?=99s?=") == "It\u{2019}s")
+        #expect(HeaderDecoder.decode("=?windows-1252?Q?It=E2?=\r\n =?windows-1252?Q?=80=99s?=") == "It\u{2019}s")
+        #expect(HeaderDecoder.decode("=?windows-1252?Q?It=E2?=\n\t=?windows-1252?Q?=80=99s?=") == "It\u{2019}s")
+        #expect(HeaderDecoder.decode("=?windows-1252?Q?It=E2?=\r\n\t =?windows-1252?Q?=80=99s?=") == "It\u{2019}s")
+        #expect(HeaderDecoder.decode("Re: =?windows-1252?Q?caf=E9?=\r\n and\r\n\tmore") == "Re: caf\u{E9} and\tmore")
+        #expect(HeaderDecoder.decode("=?windows-1252?Q?caf=E9?=\r\nnext") == "caf\u{E9} next")
+        #expect(HeaderDecoder.decode("=?iso-8859-1?Q?caf=E9?= =?UTF-8?Q?_=E2=80=94_ok?=") == "caf\u{E9} \u{2014} ok")
+        #expect(HeaderDecoder.decode("Re: =?windows-1252?Q?caf=E9?= and =?windows-1252?Q?cr=E8me?=")
+                == "Re: caf\u{E9} and cr\u{E8}me")
+    }
+
     @Test func hostileLabelsAndBytes() {
         var rng = SeededGenerator(seed: 7)
         let labels: [String?] = [nil, "", " ", "*", "utf-8*en", String(repeating: "x", count: 100_000), "\u{0}", "utf\u{0}8",

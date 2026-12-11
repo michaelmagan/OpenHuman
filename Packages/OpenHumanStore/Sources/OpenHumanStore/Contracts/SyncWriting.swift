@@ -353,6 +353,23 @@ public struct BodyCounts: Hashable, Sendable {
     }
 }
 
+// One step of the one-time pass over messages stored before UTF-8 under a Western single-byte charset label was
+// decoded as UTF-8. It only names messages to download again; their text comes from decoding the server's bytes.
+public struct CharsetRecheckBatch: Hashable, Sendable {
+    public var candidates: [GmailMessageID]
+    public var withStoredBody: Set<GmailMessageID>
+    public var cursor: String
+    public var reachedEnd: Bool
+
+    public init(candidates: [GmailMessageID] = [], withStoredBody: Set<GmailMessageID> = [], cursor: String,
+                reachedEnd: Bool) {
+        self.candidates = candidates
+        self.withStoredBody = withStoredBody
+        self.cursor = cursor
+        self.reachedEnd = reachedEnd
+    }
+}
+
 public protocol SyncWriting: Sendable {
     func upsertLabels(_ labels: [LabelUpsert], account: AccountID, removeMissing: Bool) throws
     func upsertMessages(_ messages: [MessageUpsert], account: AccountID, generation: Int) throws -> UpsertResult
@@ -362,6 +379,9 @@ public protocol SyncWriting: Sendable {
     func markBodyFailed(_ id: GmailMessageID, account: AccountID, reason: String) throws
     func messagesNeedingBodies(account: AccountID, newerThan: Date, limit: Int) throws -> [GmailMessageID]
     func messagesNeedingInviteCheck(account: AccountID, limit: Int) throws -> [GmailMessageID]
+    // nil once the account's pass is done
+    func charsetRecheckBatch(account: AccountID, scanLimit: Int, candidateLimit: Int) throws -> CharsetRecheckBatch?
+    func completeCharsetRecheckBatch(_ batch: CharsetRecheckBatch, account: AccountID) throws
     func bodyCounts(account: AccountID) throws -> BodyCounts
     func knownMessageIDs(account: AccountID, among: [GmailMessageID]) throws -> Set<GmailMessageID>
     func threadsNeedingFetch(account: AccountID, stubs: [(GmailThreadID, HistoryID)]) throws -> [GmailThreadID]
