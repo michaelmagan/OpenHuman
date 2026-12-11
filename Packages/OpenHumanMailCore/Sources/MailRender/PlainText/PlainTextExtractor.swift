@@ -5,6 +5,7 @@ import SwiftSoup
 public enum PlainTextExtractor {
     public static func extract(_ content: MessageContent, format: PlainTextFormat = .fixed,
                                maxCharacters: Int = 20_000) -> String {
+        guard maxCharacters > 0 else { return "" }
         let text: String
         if let html = content.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             text = Self.text(fromHTML: html, keepQuotes: false)
@@ -17,7 +18,7 @@ public enum PlainTextExtractor {
     }
 
     public static func text(fromHTML html: String, keepQuotes: Bool = false) -> String {
-        let sanitized = HTMLSanitizer.Walker.collect(html)
+        let sanitized = HTMLSanitizer.Walker.collect(html, purpose: .text)
         let boundary: Character = "\u{1}"
         var out = ""
         var hidden = 0
@@ -76,11 +77,12 @@ public enum PlainTextExtractor {
         var parts: [String] = []
         for (i, block) in document.blocks.enumerated() {
             guard case .body(var text) = block else { continue }
-            if let cut = outlookHistoryStart(in: text) { text = String(text[..<cut]) }
+            let historyStart = outlookHistoryStart(in: text)
+            if let cut = historyStart { text = String(text[..<cut]) }
             let nextIsQuote: Bool = { if i + 1 < document.blocks.count, case .quote = document.blocks[i + 1] { return true }; return false }()
             if nextIsQuote { text = removingAttribution(text) }
             parts.append(text)
-            if outlookHistoryStart(in: block.text) != nil { break }
+            if historyStart != nil { break }
         }
         return tidy(parts.joined(separator: "\n\n"))
     }
@@ -142,12 +144,12 @@ public enum PlainTextExtractor {
 }
 
 extension HTMLSanitizer.Walker {
-    static func collect(_ html: String) -> HTMLSanitizer.Walker {
+    static func collect(_ html: String, purpose: Purpose = .html) -> HTMLSanitizer.Walker {
         let options = SanitizerOptions()
         let (input, _) = NestingLimiter.truncated(html, maxBytes: options.limits.maxInputBytes)
         let (limited, _) = NestingLimiter.limit(input, maxDepth: options.limits.maxNestingDepth,
                                                 maxTableDepth: options.limits.maxTableDepth)
-        var walker = HTMLSanitizer.Walker(options: options)
+        var walker = HTMLSanitizer.Walker(options: options, purpose: purpose)
         if let document = try? SwiftSoup.parse(limited), let body = document.body() {
             walker.walk(body)
         }

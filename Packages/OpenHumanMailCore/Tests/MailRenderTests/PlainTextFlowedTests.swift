@@ -69,10 +69,89 @@ import Testing
     #expect(PlainTextExtractor.extract(MessageContent(html: html, text: "fallback")) == "Hello team,\n\nTwo items:\n- first\n- second")
 }
 
+@Test func extractorKeepsNewsletterTextAndImageAlt() {
+    let html = """
+        <html><head><style>.headline { color: #123456 }</style></head>
+        <body style="background-color:#ffffff" class="newsletter">
+        <style>.copy { font-weight: bold }</style><meta name="color-scheme" content="light dark">
+        <div HIDDEN style="background:url(https://img.example.com/paper)"><p>Hidden preheader</p>
+        <img src="https://img.example.com/track/open" alt="Hidden tracker"></div>
+        <div style="font-size:0;opacity:0"><span>Hidden by style</span></div>
+        <p class="headline"><a href="https://news.example.com/story" style="color:#123456"> Weekly&nbsp; news </a></p>
+        <p class="copy" style="display:none">The weekly digest</p>
+        <div style="height:20px">&nbsp;</div>
+        <p>Chart: <img src="https://img.example.com/chart" width="320" height="120" alt=" Chart   preview "><img
+        src="https://img.example.com/pixel" width="1" height="1" alt="Pixel"><img
+        src="https://img.example.com/track/open" alt="Tracker"></p>
+        </body></html>
+        """
+    let expected = "Weekly news\nThe weekly digest\nChart: Chart preview"
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: false) == expected)
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: true) == expected)
+    let extracted = PlainTextExtractor.extract(MessageContent(html: html, text: nil))
+    #expect(extracted == expected)
+    #expect(extracted.split(separator: "\n").first == "Weekly news")
+    let walker = HTMLSanitizer.Walker.collect(html, purpose: .text)
+    #expect(walker.stylesheets.isEmpty)
+    #expect(walker.elements.allSatisfy { $0.attributes.isEmpty && $0.style.isEmpty && !$0.isLink && !$0.hasDirectText })
+}
+
+@Test func extractorPreservesQuoteSignatureAndForwardedBoundaries() {
+    let html = "<p>Current reply</p>"
+        + "<div class='mail GMAIL_QUOTE'><div>On Tuesday, Pat wrote:</div><blockquote type='cite'><p>Gmail history</p></blockquote></div>"
+        + "<pre class='moz-signature'>-- \r\nSam</pre>"
+        + "<p>Begin forwarded message:</p><blockquote type='cite'><p>Forwarded text</p></blockquote>"
+        + "<div ID='divRplyFwdMsg'>From: Pat</div><p>Outlook history</p>"
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: false) == "Current reply\nBegin forwarded message:\nForwarded text")
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: true) == """
+        Current reply
+        On Tuesday, Pat wrote:
+        Gmail history
+        --
+        Sam
+        Begin forwarded message:
+        Forwarded text
+        From: Pat
+        Outlook history
+        """)
+}
+
+@Test func extractorPreservesTextFromMalformedListsAndPreformattedUnicode() {
+    let html = "<p>Cafe\u{301}\r\n\t👩🏽‍💻</p><pre>one  two\r\n\t三</pre><ul><li>alpha<li>βeta</ul><div>Last &amp; final</div>"
+    let expected = "Cafe\u{301} 👩🏽‍💻\none two\n\t三\n- alpha\n- βeta\nLast & final"
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: false).utf8.elementsEqual(expected.utf8))
+    #expect(PlainTextExtractor.text(fromHTML: html, keepQuotes: true).utf8.elementsEqual(expected.utf8))
+}
+
+@Test(arguments: [
+    "-----Original Message-----",
+    "From: Pat\r\nDate: Tuesday\r\nSubject: Status",
+])
+func extractorStopsAtOutlookHistoryAcrossPlainBodyBlocks(_ marker: String) {
+    let plain = "Opening\r\n> First quote\r\nOwned reply\r\nOn Tuesday, Pat wrote:\r\n\(marker)\r\n> Old quote\r\nOld reply"
+    #expect(PlainTextExtractor.text(fromPlain: plain) == "Opening\n\nOwned reply")
+}
+
 @Test func extractorLimitsLength() {
     let long = String(repeating: "word ", count: 10_000)
     let out = PlainTextExtractor.extract(MessageContent(html: nil, text: long), maxCharacters: 100)
     #expect(out.count <= 100 && out.hasSuffix("word"))
+}
+
+@Test(arguments: [Int.min, -1, 0])
+func extractorReturnsEmptyForNonpositiveLimits(_ limit: Int) {
+    #expect(PlainTextExtractor.extract(MessageContent(html: "<p>HTML reply</p>", text: "Fallback"),
+                                       maxCharacters: limit).isEmpty)
+    #expect(PlainTextExtractor.extract(MessageContent(html: nil, text: "Plain reply"),
+                                       maxCharacters: limit).isEmpty)
+}
+
+@Test func extractorLimitsAtGraphemeAndWordBoundaries() {
+    let text = "👩🏽‍💻e\u{301} ok onward"
+    let content = MessageContent(html: "<p>\(text)</p>", text: nil)
+    #expect(PlainTextExtractor.extract(content, maxCharacters: text.count).utf8.elementsEqual(text.utf8))
+    #expect(PlainTextExtractor.extract(content, maxCharacters: 7) == "👩🏽‍💻e\u{301} ok")
+    #expect(PlainTextExtractor.extract(content, maxCharacters: 1) == "👩🏽‍💻")
 }
 
 @Test func extractorOnEveryFixtureHasNoMarkup() {
