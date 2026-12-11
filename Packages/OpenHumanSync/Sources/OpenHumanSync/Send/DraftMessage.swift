@@ -54,6 +54,11 @@ struct DraftMessage: Sendable {
         return EmailAddress(name: name.flatMap { $0.isEmpty ? nil : $0 }, email: email)
     }
 
+    // Same ID as `make` gives, without reading any attachment
+    static func messageID(for draft: DraftListItem, account: AccountItem?) -> String {
+        messageID(for: draft.id, from: sender(draft, account: account))
+    }
+
     static func messageID(for id: DraftID, from: EmailAddress) -> String {
         ReplyComposer.makeMessageID(from: from, uuid: UUID(uuidString: id.rawValue) ?? stableUUID(id.rawValue))
     }

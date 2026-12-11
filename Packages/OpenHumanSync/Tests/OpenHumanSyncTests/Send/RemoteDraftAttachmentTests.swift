@@ -35,6 +35,21 @@ import Testing
         #expect(try h.draft(draft.id).state == .sent)
     }
 
+    @Test func sendingSuchADraftDoesNotDownloadItsAttachment() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let draft = try await imported(h)
+        await h.gmail.resetAccounting()
+        let receipt = try h.store.send(draft.id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        let report = await drainer.drainOnce()
+        #expect(report.succeeded == 1 && report.failed == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(await h.gmail.callCount(.getDraft) == 0)
+        #expect(await h.gmail.callCount(.getAttachment) == 0)
+        #expect(try h.draft(draft.id).state == .sent)
+    }
+
     @Test func editingSuchADraftInMailUploadsTheAttachmentBytesFromGmail() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let drainer = h.drainer(api: try h.client)

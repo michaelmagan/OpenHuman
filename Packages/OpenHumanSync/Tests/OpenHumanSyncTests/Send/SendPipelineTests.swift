@@ -207,6 +207,91 @@ import Testing
         #expect(applied.current == appliedSoFar + 1)
     }
 
+    @Test func unconfirmedChecksSlowDownButNeverResend() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        await h.gmail.resetAccounting()
+        await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
+        await h.gmail.failNext(.getDraft, with: .badRequest(reason: "failedPrecondition", message: "synthetic refusal"),
+                               count: 10_000)
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+        let end = h.clock.now.addingTimeInterval(86_400)
+        var passes = 0
+        while h.clock.now < end, passes < 1_000, let wake = try h.store.nextWakeTime(account: h.account) {
+            guard wake < end else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+            await drainer.drainOnce()
+            passes += 1
+        }
+        let checks = await h.gmail.callCount(.getDraft)
+        #expect(checks <= 80, "a failing check is spaced out, not repeated every 30 s")
+        #expect(checks > 24, "the op keeps checking through the day")
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(op.status == .pending && op.attempts == 1)
+        #expect(try h.draft(id).state == .sending)
+        #expect(try await h.sentOnGmail().count == 1)
+    }
+
+    @Test func recheckDelayStartsAtThirtySecondsGrowsWithAgeAndIsCapped() {
+        let created = Date(timeIntervalSince1970: 1_790_000_000)
+        func delay(after seconds: TimeInterval) -> TimeInterval {
+            SendPipeline.recheckDelay(createdAt: created, now: created.addingTimeInterval(seconds))
+        }
+        #expect(delay(after: -60) == 30)
+        #expect(delay(after: 1) == 30)
+        #expect(delay(after: 120) == 30)
+        #expect(delay(after: 600) == 150)
+        #expect(delay(after: 7_200) == 1_800)
+        #expect(delay(after: 86_400) == 1_800)
+    }
+
+    @Test func theMessageIDKnownBeforeBuildingMatchesTheBuiltMessage() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let draft = try h.draft(try h.newDraft())
+        let context = DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let built = try await context.message(for: draft)
+        let account = try h.store.accounts().first { $0.id == h.account }
+        #expect(DraftMessage.messageID(for: draft, account: account) == built.messageID)
+    }
+
+    @Test func aSavedDraftSendsFromGmailEvenWhenItsLocalAttachmentFileIsGone() async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        defer { try? FileManager.default.removeItem(at: h.store.location.directory) }
+        let drainer = h.drainer(api: try h.client)
+        let pdf = Data("%PDF-1.4 synthetic attachment".utf8)
+        let id = try h.newDraft()
+        let folder = h.store.location.draftsDirectory.appendingPathComponent(id.rawValue, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try pdf.write(to: folder.appendingPathComponent("a.pdf"))
+        let attachment = DraftAttachment(localPath: "Drafts/\(id.rawValue)/a.pdf", filename: "synthetic.pdf",
+                                         mimeType: "application/pdf", size: pdf.count, isInline: false)
+        _ = try h.store.updateDraft(id, content: DraftContent(to: [EmailAddress(email: "bob@example.com")], cc: [], bcc: [],
+                                                              subject: "With attachment", bodyHTML: "<p>See attached</p>",
+                                                              attachments: [attachment]), expectedVersion: nil)
+        let saved = try await h.upload(id, drainer: drainer)
+        #expect(!saved.isDirty)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("a.pdf"))
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        let report = await drainer.drainOnce()
+
+        #expect(report.succeeded == 1 && report.failed == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.status == .succeeded)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(try h.draft(id).state == .sent)
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(h.uploads().count == 1 && h.uploads()[0].raw.contains(pdf.base64EncodedString()),
+                "Gmail's copy carried the bytes from the one upload, and sending did not upload again")
+    }
+
     @Test func invalidRecipientFailsTheDraftAndReopensIt() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()
