@@ -35,8 +35,7 @@ public struct MailShellView<Content: View, Inspector: View>: View {
             // column instead of moving over an open calendar or contact panel
             ShellDetailColumn(router: router, hints: hints) { content }
                 .toolbar { ShellToolbar(router: router) }
-                .navigationTitle(ShellTitles.title(router))
-                .navigationSubtitle(ShellTitles.subtitle(router))
+                .modifier(ShellWindowTitles(router: router))
                 .inspector(isPresented: inspectorShown) {
                     inspector
                         .inspectorColumnWidth(min: inspectorWidth, ideal: inspectorWidth ?? NativeMetrics.Sidebar.idealWidth,
@@ -70,6 +69,18 @@ public struct MailShellView<Content: View, Inspector: View>: View {
 extension MailShellView where Inspector == EmptyView {
     public init(router: AppRouter, @ViewBuilder content: () -> Content) {
         self.init(router: router, inspectorShown: .constant(false), content: content, inspector: { EmptyView() })
+    }
+}
+
+// Why: its own modifier, so a reader open, an arriving message body or a count change re-evaluates the titles and
+// not the window's body
+private struct ShellWindowTitles: ViewModifier {
+    let router: AppRouter
+
+    func body(content: Content) -> some View {
+        content
+            .navigationTitle(ShellTitles.title(router))
+            .navigationSubtitle(ShellTitles.subtitle(router))
     }
 }
 

@@ -10,7 +10,8 @@ struct SelectAllCheckbox: View {
     @Environment(\.selectAllTipPinned) private var tipPinned
 
     var body: some View {
-        let check = list.headerCheck
+        // With nothing checked the box is hidden; skipping `headerCheck` then keeps this body off the list's rows
+        let check: SelectionHeaderCheck = list.checkedCount == 0 ? .hidden : list.headerCheck
         if check == .hidden {
             Color.clear
                 .frame(width: ShellMetrics.toolbarControlHeight, height: ShellMetrics.toolbarControlHeight)
@@ -123,12 +124,14 @@ struct CheckBeforeHint: View {
 
     /// Only over the account's mail list on screen: not over a conversation, All Inboxes, or the Calendar, which is
     /// drawn over the mail column while the list and its checks stay behind it.
-    static func applies(mode: AppRouter.Mode, isMail: Bool, offersCheckBefore: Bool) -> Bool {
-        mode == .list && isMail && offersCheckBefore
+    /// `offersCheckBefore` reads every row, so it is evaluated only after the cheap checks pass.
+    static func applies(mode: AppRouter.Mode, isMail: Bool, offersCheckBefore: @autoclosure () -> Bool) -> Bool {
+        mode == .list && isMail && offersCheckBefore()
     }
 
     static func shows(router: AppRouter) -> CheckBeforeHint? {
-        guard let list = router.active?.list,
+        // With nothing checked there is nothing to offer, and the hint stays off the list's rows
+        guard let list = router.active?.list, list.checkedCount > 0,
               applies(mode: router.mode, isMail: ShellSurface(router: router).isMail,
                       offersCheckBefore: list.offersCheckBefore) else { return nil }
         let keycaps = SelectAllShortcuts.keycaps(for: SelectAllShortcuts.commandA, in: router.environment.actions.descriptors)
