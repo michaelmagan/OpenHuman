@@ -17,6 +17,7 @@ enum SQLValue: Sendable, Hashable {
 
 final class SidecarDatabase {
     private var handle: OpaquePointer?
+    private var cache: [String: OpaquePointer] = [:]
 
     init(path: String) throws {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
@@ -29,9 +30,13 @@ final class SidecarDatabase {
         sqlite3_busy_timeout(handle, 2_000)
     }
 
-    deinit { sqlite3_close_v2(handle) }
+    deinit {
+        finalizeCache()
+        sqlite3_close_v2(handle)
+    }
 
     func close() {
+        finalizeCache()
         sqlite3_close_v2(handle)
         handle = nil
     }
@@ -43,6 +48,30 @@ final class SidecarDatabase {
     func run(_ sql: String, _ arguments: [SQLValue] = []) throws {
         let statement = try prepare(sql, arguments)
         defer { sqlite3_finalize(statement) }
+        let status = sqlite3_step(statement)
+        guard status == SQLITE_DONE || status == SQLITE_ROW else { throw SidecarError.statement(status) }
+    }
+
+    /// Runs `sql` with a prepared statement kept for the life of the connection. Use it for statements that run
+    /// once per row inside a loop.
+    func runCached(_ sql: String, _ arguments: [SQLValue] = []) throws {
+        let statement: OpaquePointer
+        if let cached = cache[sql] {
+            statement = cached
+        } else {
+            var fresh: OpaquePointer?
+            let status = sqlite3_prepare_v2(handle, sql, -1, &fresh, nil)
+            guard status == SQLITE_OK, let fresh else {
+                sqlite3_finalize(fresh)
+                throw SidecarError.statement(status)
+            }
+            cache[sql] = fresh
+            statement = fresh
+        }
+        sqlite3_reset(statement)
+        sqlite3_clear_bindings(statement)
+        defer { sqlite3_reset(statement) }
+        Self.bind(statement, arguments)
         let status = sqlite3_step(statement)
         guard status == SQLITE_DONE || status == SQLITE_ROW else { throw SidecarError.statement(status) }
     }
@@ -72,6 +101,39 @@ final class SidecarDatabase {
         return result
     }
 
+    /// Steps through the rows of `sql` without building per-row arrays. `body` reads the current row with the column
+    /// helpers below; the statement must not escape `body`.
+    func forEachRow(_ sql: String, _ arguments: [SQLValue] = [], _ body: (OpaquePointer) throws -> Void) throws {
+        let statement = try prepare(sql, arguments)
+        defer { sqlite3_finalize(statement) }
+        while true {
+            let status = sqlite3_step(statement)
+            if status == SQLITE_DONE { return }
+            guard status == SQLITE_ROW, let statement else { throw SidecarError.statement(status) }
+            try body(statement)
+        }
+    }
+
+    static func int(_ statement: OpaquePointer, _ column: Int32) -> Int64 { sqlite3_column_int64(statement, column) }
+
+    static func text(_ statement: OpaquePointer, _ column: Int32) -> String {
+        guard let bytes = sqlite3_column_text(statement, column) else { return "" }
+        let count = Int(sqlite3_column_bytes(statement, column))
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
+    }
+
+    /// Reads a 16-byte blob as two words. Returns nil when the column is not exactly 16 bytes.
+    static func blob16(_ statement: OpaquePointer, _ column: Int32) -> (UInt64, UInt64)? {
+        let bytes = sqlite3_column_blob(statement, column)
+        guard sqlite3_column_bytes(statement, column) == 16, let bytes else { return nil }
+        return words16(UnsafeRawBufferPointer(start: bytes, count: 16))
+    }
+
+    static func words16(_ bytes: UnsafeRawBufferPointer) -> (UInt64, UInt64)? {
+        guard bytes.count == 16 else { return nil }
+        return (bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self), bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+    }
+
     func transaction(_ body: () throws -> Void) throws {
         try execute("BEGIN IMMEDIATE")
         do {
@@ -90,6 +152,11 @@ final class SidecarDatabase {
             sqlite3_finalize(statement)
             throw SidecarError.statement(status)
         }
+        Self.bind(statement, arguments)
+        return statement
+    }
+
+    private static func bind(_ statement: OpaquePointer?, _ arguments: [SQLValue]) {
         for (offset, value) in arguments.enumerated() {
             let index = Int32(offset + 1)
             switch value {
@@ -101,7 +168,11 @@ final class SidecarDatabase {
             case .null: sqlite3_bind_null(statement, index)
             }
         }
-        return statement
+    }
+
+    private func finalizeCache() {
+        for statement in cache.values { sqlite3_finalize(statement) }
+        cache = [:]
     }
 }
 
@@ -111,6 +182,8 @@ protocol SlotStorage: AnyObject {
     var stride: Int { get }
     var capacity: Int { get }
     var bytesOnDisk: Int64 { get }
+    /// False once the storage is closed or lost its mapping. `pointer(slot:)` may only be called while this is true.
+    var isUsable: Bool { get }
     func ensureCapacity(_ slots: Int) throws
     func write(_ bytes: [UInt8], slot: Int) throws
     func zero(slot: Int) throws
@@ -129,6 +202,8 @@ final class MappedSlotFile: SlotStorage {
     private var isClosed = false
     private var map: UnsafeMutableRawPointer?
     private var mappedLength = 0
+    /// Maps `length` bytes of `fd` read-only and returns nil on failure. Tests replace it to simulate a failed `mmap`.
+    var mapFile: (_ fd: Int32, _ length: Int) -> UnsafeMutableRawPointer? = MappedSlotFile.systemMap
 
     init(url: URL, dimension: Int, stride: Int, spaceID: String) throws {
         self.stride = stride
@@ -172,16 +247,26 @@ final class MappedSlotFile: SlotStorage {
 
     var bytesOnDisk: Int64 { Int64(Self.headerSize + capacity * stride) }
 
+    var isUsable: Bool { map != nil && !isClosed }
+
     func ensureCapacity(_ slots: Int) throws {
         guard slots > capacity else { return }
+        guard !isClosed else { throw SidecarError.io(EBADF) }
         let needed = Self.headerSize + slots * stride
         let size = ((needed + Self.growth - 1) / Self.growth) * Self.growth
         guard ftruncate(fd, off_t(size)) == 0 else { throw SidecarError.io(errno) }
+        let previous = capacity
         capacity = (size - Self.headerSize) / stride
-        try remap()
+        do {
+            try remap()
+        } catch {
+            capacity = previous
+            throw error
+        }
     }
 
     func write(_ bytes: [UInt8], slot: Int) throws {
+        guard !isClosed else { throw SidecarError.io(EBADF) }
         try ensureCapacity(slot + 1)
         let offset = off_t(Self.headerSize + slot * stride)
         let written = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, min(bytes.count, stride), offset) }
@@ -194,10 +279,12 @@ final class MappedSlotFile: SlotStorage {
     }
 
     func sync() throws {
+        guard !isClosed else { throw SidecarError.io(EBADF) }
         guard fsync(fd) == 0 else { throw SidecarError.io(errno) }
     }
 
     func relabel(dimension: Int, spaceID: String) throws {
+        guard !isClosed else { throw SidecarError.io(EBADF) }
         let header = Self.header(dimension: dimension, stride: stride, spaceID: spaceID)
         let written = header.withUnsafeBytes { pwrite(fd, $0.baseAddress, Self.headerSize, 0) }
         guard written == Self.headerSize, fsync(fd) == 0 else { throw SidecarError.io(errno) }
@@ -215,14 +302,20 @@ final class MappedSlotFile: SlotStorage {
         if fd >= 0 { Darwin.close(fd) }
     }
 
+    /// Maps the file at the current capacity. The new mapping is made before the old one is released, so a failed
+    /// `mmap` leaves the previous mapping (and every pointer into it) valid.
     private func remap() throws {
-        if let map { munmap(map, mappedLength) }
-        map = nil
         let length = Self.headerSize + capacity * stride
-        let pointer = mmap(nil, length, PROT_READ, MAP_SHARED, fd, 0)
-        guard let pointer, pointer != UnsafeMutableRawPointer(bitPattern: -1) else { throw SidecarError.io(errno) }
+        guard let pointer = mapFile(fd, length) else { throw SidecarError.io(errno) }
+        if let map { munmap(map, mappedLength) }
         map = pointer
         mappedLength = length
+    }
+
+    static func systemMap(_ fd: Int32, _ length: Int) -> UnsafeMutableRawPointer? {
+        let pointer = mmap(nil, length, PROT_READ, MAP_SHARED, fd, 0)
+        guard let pointer, pointer != UnsafeMutableRawPointer(bitPattern: -1) else { return nil }
+        return pointer
     }
 }
 
@@ -241,6 +334,8 @@ final class MemorySlots: SlotStorage {
     deinit { bytes.deallocate() }
 
     var bytesOnDisk: Int64 { 0 }
+
+    var isUsable: Bool { true }
 
     func ensureCapacity(_ slots: Int) throws {
         guard slots > capacity else { return }

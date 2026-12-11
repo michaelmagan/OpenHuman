@@ -26,7 +26,7 @@ private func space(dimension: Int = 64) -> EmbeddingSpace {
 private func entry(_ mid: Int64, account: Int64 = 1, thread: Int64? = nil, date: Date = Date(timeIntervalSince1970: 1_790_000_000))
     -> SemanticIndex.Entry {
     SemanticIndex.Entry(mid: mid, account: account, thread: thread ?? mid, gmailID: "g\(mid)", internalDate: date, source: 2,
-                        digest: Data([UInt8(mid & 0xFF)]))
+                        digest: withUnsafeBytes(of: mid.littleEndian) { Data($0) } + Data(repeating: 0xA5, count: 8))
 }
 
 private func temporaryFolder() -> URL {
