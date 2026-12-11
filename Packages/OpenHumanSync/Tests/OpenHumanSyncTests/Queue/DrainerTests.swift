@@ -313,6 +313,83 @@ import Testing
         #expect(await h.gmail.callCount(.batchModify) == 1)
     }
 
+    @Test func aSpuriousCancelDoesNotSpin() async throws {
+        let clock = TestClock(now: testNow)
+        let h = try await WriteHarness(clock: clock)
+        await h.gmail.failNext(.batchModify, with: .cancelled, count: 2)
+        let id = try h.store.apply(.archive([try h.ref(h.threads[0])]), origin: .app).operationIDs[0]
+        let drainer = h.drainer(api: h.gmail)
+        await drainer.start()
+        try await eventually("first call failed and the loop sleeps") {
+            let calls = await h.gmail.callCount(.batchModify)
+            return calls == 1 && clock.sleeperCount == 1
+        }
+        #expect(await h.gmail.callCount(.batchModify) == 1)
+        #expect(await drainer.passes <= 2)
+        #expect(clock.nextDeadline == clock.now.addingTimeInterval(15), "the release time; the no-progress floor does not stack")
+        let op = try #require(try h.store.operation(id))
+        #expect(op.status == .pending && op.attempts == 0)
+
+        clock.advance(by: .seconds(15))
+        try await eventually("second call failed and the loop sleeps again") {
+            let calls = await h.gmail.callCount(.batchModify)
+            return calls == 2 && clock.sleeperCount == 1
+        }
+        #expect(clock.nextDeadline == clock.now.addingTimeInterval(15))
+
+        clock.advance(by: .seconds(15))
+        try await eventually("applied") { try h.store.operation(id)?.status == .succeeded }
+        #expect(await h.gmail.callCount(.batchModify) == 3)
+        #expect(try h.store.operation(id)?.attempts == 0)
+        await drainer.stop()
+    }
+
+    @Test func onlyACancelOfTheDrainerItselfReleasesImmediately() {
+        let now = testNow
+        func releaseTime(_ error: Error, taskCancelled: Bool) -> Date? {
+            let decision = OperationDrainer.classify(error, now: now, taskCancelled: taskCancelled)
+            if case let .release(at) = decision.disposition { return at }
+            return nil
+        }
+        let cancels: [Error] = [GmailError.cancelled, GmailError.transport(.cancelled), CancellationError()]
+        for error in cancels {
+            #expect(releaseTime(error, taskCancelled: true) == now, "\(error)")
+            #expect(releaseTime(error, taskCancelled: false) == now.addingTimeInterval(15), "\(error)")
+        }
+        #expect(releaseTime(GmailError.unauthorized, taskCancelled: false) == now, "a resumed drainer re-sends at once")
+    }
+
+    @Test func theNoProgressDelayDoublesFromOneSecondAndCapsAtAMinute() {
+        let delays = (1...9).map { OperationDrainer.noProgressDelay(streak: $0) }
+        #expect(delays == [1, 2, 4, 8, 16, 32, 60, 60, 60].map { Duration.seconds($0) })
+        #expect(OperationDrainer.noProgressDelay(streak: 0) == .seconds(1))
+        #expect(OperationDrainer.noProgressDelay(streak: 10_000) == .seconds(60))
+    }
+
+    @Test func anOfflineDrainerClaimsNothingUntilTheNetworkReturns() async throws {
+        let clock = TestClock(now: testNow)
+        let h = try await WriteHarness(clock: clock)
+        let online = Box<Bool>()
+        let id = try h.store.apply(.archive([try h.ref(h.threads[0])]), origin: .app).operationIDs[0]
+        let drainer = OperationDrainer(account: h.account, store: h.store, api: h.gmail, clock: clock, storeClock: clock,
+                                       ownerID: "test-owner",
+                                       gate: BackfillGate(isReachable: { online.value == true }, isConstrained: { false }))
+        await drainer.start()
+        try await eventually("skipped while offline") { await drainer.offlineSkips >= 1 }
+        await drainer.poke()
+        try await eventually("a poke while offline only checks again") { await drainer.offlineSkips >= 2 }
+        #expect(await drainer.passes == 0)
+        #expect(await h.gmail.callCount(.batchModify) == 0)
+        #expect(try h.store.operation(id)?.status == .pending)
+
+        online.value = true
+        await drainer.poke()
+        try await eventually("applied once online") { try h.store.operation(id)?.status == .succeeded }
+        #expect(await drainer.passes >= 1)
+        #expect(await h.gmail.callCount(.batchModify) == 1)
+        await drainer.stop()
+    }
+
     @Test func groupsJoinOnlyConsecutiveEqualKeys() {
         func op(_ id: Int64, _ key: String) -> OperationItem {
             OperationItem(id: OperationID(rawValue: id), accountID: AccountID(1), kind: .modifyLabels,

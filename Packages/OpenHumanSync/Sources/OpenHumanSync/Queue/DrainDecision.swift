@@ -27,10 +27,14 @@ extension OperationDrainer {
         }
     }
 
-    static func classify(_ error: Error, now: Date, limit: Int = maxAttempts) -> Decision {
+    // Why: a cancel the drainer did not ask for (a system URLError) would otherwise be claimed again at once, forever
+    static let spuriousCancelRetry: Duration = .seconds(15)
+
+    static func classify(_ error: Error, now: Date, limit: Int = maxAttempts,
+                         taskCancelled: Bool = Task.isCancelled) -> Decision {
         switch error {
         case let gmail as GmailError:
-            return classify(gmail, now: now, limit: limit)
+            return classify(gmail, now: now, limit: limit, taskCancelled: taskCancelled)
         case is LabelBook.Unresolved:
             return Decision(.retry(code: "label_conflict", message: "the label name is taken but not listed",
                                    at: nil, limit: limit))
@@ -49,13 +53,13 @@ extension OperationDrainer {
             case .notFound, .noContent: return Decision(.fail(code: "attachment_missing", message: "forwarded attachment"))
             }
         case is CancellationError:
-            return Decision(.release(at: now), stopPass: true)
+            return Decision(.release(at: cancelRelease(now: now, taskCancelled: taskCancelled)), stopPass: true)
         default:
             return Decision(.retry(code: "error", message: String(describing: type(of: error)), at: nil, limit: limit))
         }
     }
 
-    static func classify(_ gmail: GmailError, now: Date, limit: Int) -> Decision {
+    static func classify(_ gmail: GmailError, now: Date, limit: Int, taskCancelled: Bool = Task.isCancelled) -> Decision {
         switch gmail {
         case .transport(.notConnected), .transport(.cannotConnect):
             return Decision(.release(at: now.addingTimeInterval(offlineRetry.timeInterval)), stopPass: true)
@@ -66,7 +70,7 @@ extension OperationDrainer {
         case .quotaBudgetExhausted:
             return Decision(.release(at: now.addingTimeInterval(60)), stopPass: true)
         case .cancelled, .transport(.cancelled):
-            return Decision(.release(at: now), stopPass: true)
+            return Decision(.release(at: cancelRelease(now: now, taskCancelled: taskCancelled)), stopPass: true)
         case .unauthorized, .reauthRequired:
             return Decision(.release(at: now), stopPass: true, pauseForReauth: true)
         case .transport(.refusedByGuard(let what)):
@@ -82,6 +86,10 @@ extension OperationDrainer {
         case .notFound, .server, .transport, .decoding, .historyExpired:
             return Decision(.retry(code: code(gmail), message: String(describing: gmail), at: nil, limit: limit))
         }
+    }
+
+    private static func cancelRelease(now: Date, taskCancelled: Bool) -> Date {
+        taskCancelled ? now : now.addingTimeInterval(spuriousCancelRetry.timeInterval)
     }
 
     static func neverReachedGmail(_ error: Error) -> Bool {

@@ -45,6 +45,8 @@ public final class BackfillGate: Sendable {
     public func beginDraining() { state.withLock { $0.draining += 1 } }
     public func endDraining() { state.withLock { $0.draining = max(0, $0.draining - 1) } }
 
+    public var isOffline: Bool { !isReachable() }
+
     public func hold(now: Date) -> BackfillHold? {
         if !isReachable() { return .offline }
         let (interactive, lastEnd, draining) = state.withLock { ($0.interactive, $0.lastInteractiveEnd, $0.draining) }
