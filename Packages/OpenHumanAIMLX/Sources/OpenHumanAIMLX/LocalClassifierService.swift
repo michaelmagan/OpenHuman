@@ -70,8 +70,7 @@ public final class LocalClassifierService: Sendable {
     public func cancel() async { await store.cancel(manifest) }
 
     public func delete() async throws {
-        await provider.unload()
-        try await store.delete(manifest)
+        try await provider.withEvictionBarrier { try await self.store.delete(self.manifest) }
     }
 
     public func updates() async -> AsyncStream<DownloadState> { await store.updates(for: manifest) }
