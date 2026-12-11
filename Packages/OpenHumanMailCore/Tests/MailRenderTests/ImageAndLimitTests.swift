@@ -139,4 +139,16 @@ import Testing
     #expect(base != always.cacheKey(for: key, context: RenderContext()))
     #expect(base.themeFingerprint == MessageRenderer(theme: .light).themeFingerprint, "stable across instances")
     #expect(!base.stableName.contains("/") && base.stableName.contains("v\(HTMLSanitizer.version)"))
+    var limited = light
+    limited.options.limits = RenderLimits(maxElements: 10)
+    #expect(base != limited.cacheKey(for: key, context: RenderContext()))
+    var hosts = light
+    hosts.options.trackerHosts = ["tracker.example"]
+    #expect(base != hosts.cacheKey(for: key, context: RenderContext()))
+    #expect(base.stableName == limited.cacheKey(for: key, context: RenderContext()).stableName, "the name format is unchanged")
+    var reader = light
+    reader.options.mode = .compose
+    reader.options.trimBlankSpace = false
+    reader.options.allowRemoteImages = true
+    #expect(base == reader.cacheKey(for: key, context: RenderContext()), "options the reader overrides do not split the key")
 }

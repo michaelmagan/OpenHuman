@@ -201,6 +201,76 @@ struct ReaderPureTests {
         #expect(await queue.renderCount == 4, "and the content")
     }
 
+    @Test func renderQueueKeysByTheRendererLimitsAndTrackerHosts() async throws {
+        let queue = RenderQueue()
+        let key = ReaderFixtures.message(6)
+        let items = (1...40).map { "<p>Item \($0)</p>" }.joined()
+        let image = "<img src=\"https://pixel.fixture-tracker.example/a.png\" width=\"40\" height=\"40\" alt=\"\">"
+        let content = MessageContent(html: "<div>" + image + items + "</div>", text: nil)
+        let roomy = MessageRenderer()
+        var tight = MessageRenderer()
+        tight.options.limits = RenderLimits(maxElements: 10)
+        var tracking = MessageRenderer()
+        tracking.options.trackerHosts = TrackerList.hosts.union(["fixture-tracker.example"])
+
+        let full = await queue.render(content, for: key, renderer: roomy)
+        let cut = await queue.render(content, for: key, renderer: tight)
+        let tracked = await queue.render(content, for: key, renderer: tracking)
+        #expect(await queue.renderCount == 3, "limits and tracker hosts are part of the key")
+        guard case .html(let fullHTML) = full, case .html(let cutHTML) = cut, case .html(let trackedHTML) = tracked else {
+            Issue.record("expected HTML renders")
+            return
+        }
+        #expect(!fullHTML.isTruncated && cutHTML.isTruncated && fullHTML.html != cutHTML.html)
+        #expect(trackedHTML.trackerCount == fullHTML.trackerCount + 1)
+        #expect(trackedHTML.blockedCount == fullHTML.blockedCount - 1)
+
+        #expect(await queue.render(content, for: key, renderer: roomy) == full)
+        #expect(await queue.render(content, for: key, renderer: tight) == cut)
+        #expect(await queue.render(content, for: key, renderer: tracking) == tracked)
+        #expect(await queue.renderCount == 3, "each configuration hits its own entry")
+        #expect(await queue.isCached(content, for: key, context: RenderContext(), renderer: tight))
+        #expect(await queue.requestCount == 6)
+    }
+
+    @Test func changingAStylesheetInputRefreshesTheThemeFingerprint() {
+        var renderer = MessageRenderer()
+        let base = renderer.themeFingerprint
+        renderer.theme = .dark
+        #expect(renderer.themeFingerprint != base)
+        #expect(renderer.themeFingerprint == MessageRenderer(theme: renderer.theme).themeFingerprint)
+        renderer.appearance = .dark
+        #expect(renderer.themeFingerprint == MessageRenderer(theme: .dark, appearance: .dark).themeFingerprint)
+        renderer.underlineLinks = true
+        #expect(renderer.themeFingerprint
+            == MessageRenderer(theme: .dark, appearance: .dark, underlineLinks: true).themeFingerprint)
+        renderer.theme = .light
+        renderer.appearance = .light
+        renderer.underlineLinks = false
+        #expect(renderer.themeFingerprint == base)
+        let key = ReaderFixtures.message(8)
+        #expect(renderer.cacheKey(for: key, context: RenderContext()).themeFingerprint
+            == MessageRenderer().cacheKey(for: key, context: RenderContext()).themeFingerprint)
+    }
+
+    @Test func aCancelledRequestTouchesTheCacheOnce() async {
+        let queue = RenderQueue(capacity: 2)
+        let first = MessageContent(html: "<p>First</p>", text: nil)
+        let second = MessageContent(html: "<p>Second</p>", text: nil)
+        let third = MessageContent(html: "<p>Third</p>", text: nil)
+        _ = await queue.render(first, for: ReaderFixtures.message(1))
+        _ = await queue.render(second, for: ReaderFixtures.message(2))
+        let job = Task { await queue.renderUnlessCancelled(first, for: ReaderFixtures.message(1)) }
+        job.cancel()
+        #expect(await job.value != nil, "a cancelled hit still returns the cached body")
+        _ = await queue.render(third, for: ReaderFixtures.message(3))
+        let renderer = queue.renderer
+        #expect(await queue.isCached(first, for: ReaderFixtures.message(1), context: RenderContext(), renderer: renderer),
+                "the cancelled hit counted as a use")
+        #expect(await queue.renderCount == 3)
+        #expect(await queue.skippedCancelled == 0)
+    }
+
     @Test func renderQueueRetainsAtMostItsByteLimit() async {
         let limit = 1_048_576
         let queue = RenderQueue(byteLimit: limit)
