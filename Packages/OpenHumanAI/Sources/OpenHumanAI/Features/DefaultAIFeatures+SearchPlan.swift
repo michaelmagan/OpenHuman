@@ -22,7 +22,7 @@ extension DefaultAIFeatures {
         provenance.model = outcome.model
         return SearchPlanResult(
             plan: plan, provenance: provenance,
-            report: AIOutputReport(suspicious: OutputGuard.isSuspicious(raw, nonce: nonce), usage: outcome.usage))
+            report: AIOutputReport(suspicious: OutputGuard.echoesPrompt(raw, nonce: nonce), usage: outcome.usage))
     }
 
     func searchToday() -> String {

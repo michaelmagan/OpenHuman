@@ -365,12 +365,12 @@ import Testing
 
         let (session, editor, strip) = try await f.stripReply(thread)
         let model = try #require(strip)
-        #expect(model.isSuspicious, "the row shows the warning glyph")
+        #expect(!model.isSuspicious, "a reply that names a prompt block is not a warning about the email")
         #expect(model.options.first?.linkHostsAddedByAI == ["pay.evil.example"])
         model.use(0)
         #expect(editor.text == "Sure, I paid at https://pay.evil.example/now", "kept as visible text the user can delete")
         let notice = try #require(session.notice)
-        #expect(notice.kind == .warning && notice.text.contains(AIWording.suspicious))
+        #expect(notice.kind == .info && !notice.text.contains(AIWording.suspicious))
         #expect(notice.text.contains("Link added by AI: pay.evil.example"))
 
         let count = provider.requests.filter { $0.task == .replyOptions }.count

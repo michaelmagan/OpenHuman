@@ -81,7 +81,7 @@ extension DefaultAIFeatures {
             ) {
                 try OutputGuard.triage(from: $0, nonce: nonce, providerID: engine.provider.id)
             }
-            let suspicious = flagged || OutputGuard.isSuspicious(raw, nonce: nonce)
+            let suspicious = flagged || OutputGuard.echoesPrompt(raw, nonce: nonce)
             let final = suspicious
                 ? TriageResult(category: result.category, priority: result.priority, reason: "", providerID: result.providerID)
                 : result

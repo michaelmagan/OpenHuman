@@ -1,7 +1,9 @@
 import Foundation
 
 public enum OutputGuard {
-    public static func isSuspicious(_ text: String, nonce: String) -> Bool {
+    /// The answer repeats the prompt's block names or the request's nonce. That says the model copied its input,
+    /// not that the email is hostile: use it to clean, retry or skip caching, and `InjectionSignal` for the warning.
+    public static func echoesPrompt(_ text: String, nonce: String) -> Bool {
         let folded = FoldedText.fold(text)
         if folded.contains("email_data") || folded.contains("user_instruction") { return true }
         return Untrusted.containsNonce(text, nonce: nonce)
@@ -94,7 +96,7 @@ public enum OutputGuard {
 
     public static func checkedTriage(_ result: TriageResult, nonce: String?) -> (TriageResult, Bool) {
         let reason = result.reason.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suspicious = isSuspicious(reason, nonce: nonce ?? "")
+        let suspicious = echoesPrompt(reason, nonce: nonce ?? "")
         let priority = min(3, max(0, result.priority))
         return (
             TriageResult(

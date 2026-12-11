@@ -19,6 +19,8 @@ public struct AITraceStep: Sendable, Hashable, Codable {
         case summaryUsedForConversation
         case conversationShortened
         case promptTagsRemoved
+        case promptLabelsRemoved
+        case retriedAfterPromptEcho
     }
 
     public var kind: Kind

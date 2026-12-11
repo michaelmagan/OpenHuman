@@ -128,7 +128,7 @@ extension DefaultAIFeatures {
             let (times, _, raw) = try await structuredAnswer(prepared, engine: engine, untrustedTokens: used) {
                 try OutputGuard.schedulingTimes(from: $0)
             }
-            return OutputGuard.isSuspicious(raw, nonce: nonce) ? [] : times
+            return OutputGuard.echoesPrompt(raw, nonce: nonce) ? [] : times
         }
     }
 
@@ -169,15 +169,34 @@ extension DefaultAIFeatures {
                 if fits { prepared.request.untrusted.append(example) }
             }
             let used = try await requireFits(prepared, engine: engine)
-            var capper = StreamCapper(maxTokens: output.maxTokens)
-            let outcome = try await run(prepared, engine: engine, untrustedTokens: used) { delta in
-                _ = capper.accept(delta)
-                return !capper.truncated
+            let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
+            var body = ""
+            for attempt in 0..<Self.writingAttempts {
+                var capper = StreamCapper(maxTokens: output.maxTokens)
+                var current = prepared
+                if attempt > 0 {
+                    current.traceID = makeTraceID()
+                    current.parentTraceID = prepared.traceID
+                }
+                let outcome = try await run(current, engine: engine, untrustedTokens: used) { delta in
+                    _ = capper.accept(delta)
+                    return !capper.truncated
+                }
+                let cleaned = GeneratedTextCleaner.clean(outcome.text, nonce: nonce)
+                let retrying = cleaned.needsRetry && attempt + 1 < Self.writingAttempts
+                var steps: [AITraceStep] = []
+                if cleaned.echoedPrompt { steps.append(AITraceStep(.promptTagsRemoved)) }
+                if cleaned.removedFraming { steps.append(AITraceStep(.promptLabelsRemoved)) }
+                if retrying { steps.append(AITraceStep(.retriedAfterPromptEcho)) }
+                if !steps.isEmpty { await amendTrace(current, finalText: nil, steps: steps) }
+                if retrying { continue }
+                if !cleaned.needsRetry {
+                    body = String(cleaned.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        .prefix(AIPolicy.schedulingReplyCharacters))
+                }
+                break
             }
-            let body = String(PromptScaffoldingFilter.strip(outcome.text, nonce: nonce)
-                .trimmingCharacters(in: .whitespacesAndNewlines).prefix(AIPolicy.schedulingReplyCharacters))
-            return SchedulingDraftResult(body: body, providerID: engine.provider.id,
-                                         suspicious: OutputGuard.isSuspicious(outcome.text, nonce: nonce))
+            return SchedulingDraftResult(body: body, providerID: engine.provider.id, suspicious: suspicious)
         }
     }
 }

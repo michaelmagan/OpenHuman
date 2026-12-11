@@ -19,7 +19,7 @@ import Testing
                                     TrustedPart(kind: .userPreferences, text: preferences)])
         #expect(request.renderedInput().contains("<context kind=\"userPreferences\">\(preferences)</context>"))
         #expect(RequestInspector.problems(in: request).isEmpty)
-        #expect(request.promptID == PromptID("rewrite.instruct", version: 3))
+        #expect(request.promptID == PromptID("rewrite.instruct", version: 4))
         #expect(request.system.contains("userPreferences") && request.system.contains("styleExample"))
     }
 

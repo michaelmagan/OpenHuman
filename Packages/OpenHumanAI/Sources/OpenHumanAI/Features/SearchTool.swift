@@ -128,6 +128,6 @@ extension DefaultAIFeatures {
             .trimmingCharacters(in: .whitespacesAndNewlines).prefix(300))
         return SearchToolResult(
             hits: session.hits, summary: summary, provenance: provenance,
-            report: AIOutputReport(suspicious: OutputGuard.isSuspicious(outcome.text, nonce: nonce), usage: outcome.usage))
+            report: AIOutputReport(suspicious: OutputGuard.echoesPrompt(outcome.text, nonce: nonce), usage: outcome.usage))
     }
 }

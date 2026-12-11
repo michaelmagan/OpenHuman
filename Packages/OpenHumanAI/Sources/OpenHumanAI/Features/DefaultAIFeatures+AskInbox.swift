@@ -61,7 +61,8 @@ extension DefaultAIFeatures {
                 if !tail.isEmpty { continuation.yield(.textDelta(tail)) }
                 let citations = OutputGuard.filterCitations(sources.cited, allowed: included)
                 continuation.yield(.citations(citations))
-                let suspicious = OutputGuard.isSuspicious(outcome.text, nonce: nonce)
+                // Why: the warning is about the emails searched, never about prompt text the model wrote back
+                let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
                 var steps: [AITraceStep] = []
                 if scaffolding.removedAny { steps.append(AITraceStep(.promptTagsRemoved)) }
                 if outcome.text.range(of: SourcesLineFilter.marker, options: .caseInsensitive) != nil {

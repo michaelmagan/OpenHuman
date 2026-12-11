@@ -35,7 +35,7 @@ private func textFields(_ trace: AITraceRecord) -> [String] {
         #expect(traces.count == 1)
         let trace = try #require(traces.first)
         #expect(trace.feature == .rewrite && trace.task == .rewrite && trace.trigger == .user)
-        #expect(trace.promptID == PromptID("rewrite.instruct", version: 3))
+        #expect(trace.promptID == PromptID("rewrite.instruct", version: 4))
         #expect(trace.systemText?.contains("Task: rewrite the draft") == true)
         #expect(trace.systemText?.contains("<email_data nonce=\"\(AITraceRecord.nonceStandIn)\"") == true)
         #expect(trace.inputText?.contains("thx c u fri") == true)

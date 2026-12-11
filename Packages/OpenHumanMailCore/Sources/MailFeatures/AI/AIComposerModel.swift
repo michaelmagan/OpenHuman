@@ -352,6 +352,8 @@ public final class AIComposerModel: Identifiable {
                         }
                     case .textDelta(let delta):
                         self.updateVersion(versionID) { $0.text += delta }
+                    case .replaced(let text):
+                        self.updateVersion(versionID) { $0.text = text }
                     case .completed(let report):
                         self.updateVersion(versionID) {
                             if let traceID = report.traceID { $0.traceID = traceID }

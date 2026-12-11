@@ -62,7 +62,9 @@ extension DefaultAIFeatures {
         let nonce = makeNonce()
         var emittedText = false
         var attempts = 0
-        let (text, report) = try await withOverflowRetry(emitted: { emittedText }) { shrink in
+        // Why: the warning is about the email itself, never about prompt text the model wrote back
+        let hostile = InjectionSignal.inThread(thread)
+        let (text, report, echoed) = try await withOverflowRetry(emitted: { emittedText }) { shrink in
             let root = attempts == 0 ? firstRoot : makeTraceID()
             attempts += 1
             var suspicious = false
@@ -97,11 +99,11 @@ extension DefaultAIFeatures {
                 }
                 return !capper.truncated
             }
-            suspicious = suspicious || OutputGuard.isSuspicious(outcome.text, nonce: nonce)
-            if suspicious { await amendTrace(final, finalText: nil, steps: [AITraceStep(.flaggedSuspicious)]) }
-            return (capper.text, outcome.report(suspicious: suspicious, truncated: capper.truncated))
+            let copiedPrompt = suspicious || OutputGuard.echoesPrompt(outcome.text, nonce: nonce)
+            if hostile { await amendTrace(final, finalText: nil, steps: [AITraceStep(.flaggedSuspicious)]) }
+            return (capper.text, outcome.report(suspicious: hostile, truncated: capper.truncated), copiedPrompt)
         }
-        if !report.suspicious, let key {
+        if !report.suspicious, !echoed, let key {
             await cache.put(key, cachedResult(.text(text), engine: engine, model: nil), ttl: engine.ttl(nil))
         }
         emit?(.completed(report))
@@ -186,7 +188,7 @@ extension DefaultAIFeatures {
             return !capper.truncated
         }
         let text = capper.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let suspicious = OutputGuard.isSuspicious(outcome.text, nonce: prepared.request.nonce)
+        let suspicious = OutputGuard.echoesPrompt(outcome.text, nonce: prepared.request.nonce)
         if !suspicious, let key {
             await cache.put(key, cachedResult(.text(text), engine: engine, model: outcome.model), ttl: engine.ttl(nil))
         }
