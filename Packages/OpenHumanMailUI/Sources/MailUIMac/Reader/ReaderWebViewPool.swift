@@ -17,7 +17,17 @@ final class ReaderWebViewPool {
 
     func recycle(_ view: ReaderWebView) {
         guard !idle.contains(where: { $0 === view }) else { return }
+        guard idle.count < Self.capacity else {
+            view.discard()
+            return
+        }
         view.resetForPool()
-        if idle.count < Self.capacity { idle.append(view) }
+        idle.append(view)
+    }
+
+    func drain() {
+        let views = idle
+        idle = []
+        views.forEach { $0.discard() }
     }
 }
