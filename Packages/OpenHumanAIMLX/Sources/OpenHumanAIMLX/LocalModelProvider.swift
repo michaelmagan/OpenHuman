@@ -8,17 +8,26 @@ public final class LocalModelProvider: AIProvider {
     public let manifest: ModelManifest
     private let store: ModelStore
     private let allowsModelLoading: @Sendable () -> Bool
-    private let holder: SessionHolder
+    let holder: SessionHolder
     private let pressure = Mutex<DispatchSourceMemoryPressure?>(nil)
 
-    public init(
+    public convenience init(
         manifest: ModelManifest, store: ModelStore, runtime: any LocalModelRuntime = UnlinkedLocalModelRuntime(),
-        allowsModelLoading: @escaping @Sendable () -> Bool = { false }, idleTimeout: Duration = .seconds(600)
+        allowsModelLoading: @escaping @Sendable () -> Bool = { false }, idleTimeout: Duration = .seconds(60)
+    ) {
+        self.init(
+            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: allowsModelLoading,
+            idleTimeout: idleTimeout, sleep: SessionHolder.taskSleep)
+    }
+
+    init(
+        manifest: ModelManifest, store: ModelStore, runtime: any LocalModelRuntime,
+        allowsModelLoading: @escaping @Sendable () -> Bool, idleTimeout: Duration, sleep: @escaping SessionHolder.Sleeper
     ) {
         self.manifest = manifest
         self.store = store
         self.allowsModelLoading = allowsModelLoading
-        self.holder = SessionHolder(runtime: runtime, manifest: manifest, idleTimeout: idleTimeout)
+        self.holder = SessionHolder(runtime: runtime, manifest: manifest, idleTimeout: idleTimeout, sleep: sleep)
     }
 
     deinit { pressure.withLock { $0?.cancel() } }
@@ -56,37 +65,87 @@ public final class LocalModelProvider: AIProvider {
 
     public func run(_ request: AIRequest) -> AsyncThrowingStream<AIEvent, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let availability = await availability()
-                    guard availability.isAvailable else {
-                        throw AIError.unavailable(availability.unavailableReason ?? .other("Unavailable"))
-                    }
-                    guard let directory = await store.installedDirectory(for: manifest) else {
-                        throw AIError.unavailable(.modelNotDownloaded(sizeBytes: manifest.totalBytes))
-                    }
-                    let session = try await holder.begin(directory: directory)
-                    defer { Task { await holder.end() } }
-                    continuation.yield(.started(providerID: id, model: manifest.id))
-                    let stream = session.generate(
-                        system: request.system, input: request.renderedInput(), maxTokens: request.output.maxTokens,
-                        temperature: request.temperature)
-                    for try await piece in stream where !piece.isEmpty { continuation.yield(.textDelta(piece)) }
-                    continuation.yield(.finished(usage: nil))
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish(throwing: AIError.cancelled)
-                } catch {
-                    continuation.finish(throwing: error)
-                }
-            }
+            let task = Task { await self.produce(request, into: continuation) }
             continuation.onTermination = { _ in task.cancel() }
         }
     }
 
-    public func unload() async { await holder.unload() }
+    private func produce(_ request: AIRequest, into continuation: AsyncThrowingStream<AIEvent, Error>.Continuation) async {
+        let leaseID: UInt64
+        let outcome: Result<Void, Error>
+        do {
+            let availability = await availability()
+            guard availability.isAvailable else {
+                throw AIError.unavailable(availability.unavailableReason ?? .other("Unavailable"))
+            }
+            let admitted = try await holder.admissionEpoch()
+            guard let directory = await store.installedDirectory(for: manifest) else {
+                throw AIError.unavailable(.modelNotDownloaded(sizeBytes: manifest.totalBytes))
+            }
+            try Task.checkCancellation()
+            let lease = try await holder.acquire(
+                directory: directory, admitted: admitted,
+                onCancel: { continuation.finish(throwing: AIError.cancelled) })
+            leaseID = lease.id
+            outcome = await generate(with: lease.session, request: request, into: continuation)
+        } catch {
+            continuation.finish(throwing: Self.normalized(error))
+            return
+        }
+        await holder.release(leaseID)
+        switch outcome {
+        case .success:
+            continuation.yield(.finished(usage: nil))
+            continuation.finish()
+        case .failure(let error):
+            continuation.finish(throwing: Self.normalized(error))
+        }
+    }
 
-    public func handleMemoryPressure() async { await holder.unload() }
+    private func generate(
+        with session: any LocalModelSession, request: AIRequest,
+        into continuation: AsyncThrowingStream<AIEvent, Error>.Continuation
+    ) async -> Result<Void, Error> {
+        do {
+            try Task.checkCancellation()
+            guard allowsModelLoading() else { throw AIError.unavailable(.disabledBySettings) }
+            if case .terminated = continuation.yield(.started(providerID: id, model: manifest.id)) {
+                throw CancellationError()
+            }
+            let stream = session.generate(
+                system: request.system, input: request.renderedInput(), maxTokens: request.output.maxTokens,
+                temperature: request.temperature)
+            for try await piece in stream where !piece.isEmpty {
+                if case .terminated = continuation.yield(.textDelta(piece)) { throw CancellationError() }
+            }
+            try Task.checkCancellation()
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private static func normalized(_ error: any Error) -> any Error {
+        error is CancellationError ? AIError.cancelled : error
+    }
+
+    public func unload() async { await holder.evict(.critical) }
+
+    public func handleMemoryPressure() async { await handleMemoryPressure(critical: false) }
+
+    func handleMemoryPressure(critical: Bool) async { await holder.evict(critical ? .critical : .warning) }
+
+    func withEvictionBarrier<T: Sendable>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        await holder.closeAdmission()
+        do {
+            let value = try await operation()
+            await holder.reopenAdmission()
+            return value
+        } catch {
+            await holder.reopenAdmission()
+            throw error
+        }
+    }
 
     public var isLoaded: Bool { get async { await holder.isLoaded } }
 
@@ -96,7 +155,8 @@ public final class LocalModelProvider: AIProvider {
             let created = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
             created.setEventHandler { [weak self] in
                 guard let self else { return }
-                Task { await self.handleMemoryPressure() }
+                let critical = self.pressure.withLock { $0?.data.contains(.critical) ?? false }
+                Task { await self.handleMemoryPressure(critical: critical) }
             }
             created.resume()
             source = created
@@ -105,69 +165,265 @@ public final class LocalModelProvider: AIProvider {
 }
 
 actor SessionHolder {
+    typealias Sleeper = @Sendable (Duration) async throws -> Void
+
+    static let taskSleep: Sleeper = { try await Task.sleep(for: $0) }
+    static let unloadingError = AIError.unavailable(.other("The local model is being unloaded. Try again."))
+
+    enum Eviction: Int, Comparable, Sendable {
+        case idle, warning, critical
+        static func < (lhs: Eviction, rhs: Eviction) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    struct Lease: Sendable {
+        let id: UInt64
+        let session: any LocalModelSession
+    }
+
+    private struct LoadSlot {
+        let id: UInt64
+        let task: Task<Void, Error>
+        var revoked = false
+    }
+
+    private struct Drain {
+        var level: Eviction
+        let task: Task<Void, Never>
+    }
+
+    private enum Admission {
+        case open
+        case closed
+        case waiting(Task<Void, Never>)
+    }
+
     private let runtime: any LocalModelRuntime
     private let manifest: ModelManifest
-    private let idleTimeout: Duration
+    let idleTimeout: Duration
+    private let sleep: Sleeper
     private var session: (any LocalModelSession)?
-    private var loading: Task<any LocalModelSession, Error>?
-    private var inUse = 0
+    private var load: LoadSlot?
+    private var leases: [UInt64: @Sendable () -> Void] = [:]
+    private var leaseDrainWaiters: [CheckedContinuation<Void, Never>] = []
+    private var waitingForLoad = 0
+    private var drain: Drain?
+    private var barrierDepth = 0
+    private var epoch: UInt64 = 0
+    private var lastIdentifier: UInt64 = 0
+    private var idleTicket: UInt64 = 0
     private var idleTask: Task<Void, Never>?
-    private var generation = 0
+    private(set) var ignoredIdleWakes = 0
 
-    init(runtime: any LocalModelRuntime, manifest: ModelManifest, idleTimeout: Duration) {
+    init(runtime: any LocalModelRuntime, manifest: ModelManifest, idleTimeout: Duration, sleep: @escaping Sleeper = SessionHolder.taskSleep) {
         self.runtime = runtime
         self.manifest = manifest
         self.idleTimeout = idleTimeout
+        self.sleep = sleep
     }
 
     var isLoaded: Bool { session != nil }
     var loadedContextSize: Int? { session?.contextSize }
     var hasTokenizer: Bool { session != nil }
+    var activeLeases: Int { leases.count }
+    var acquirersWaitingForLoad: Int { waitingForLoad }
+    var isEvicting: Bool { drain != nil }
+    var admissionIsOpen: Bool {
+        guard case .open = admission else { return false }
+        return true
+    }
 
-    func countTokens(_ text: String) async -> Int? { await session?.countTokens(text) }
+    func countTokens(_ text: String) async -> Int? {
+        guard case .open = admission, let session else { return nil }
+        cancelIdleTimer()
+        let id = issueLease(onCancel: {})
+        let count = await session.countTokens(text)
+        release(id)
+        return count
+    }
 
-    func begin(directory: URL) async throws -> any LocalModelSession {
-        idleTask?.cancel()
-        idleTask = nil
-        inUse += 1
-        do {
-            if let session { return session }
-            let task = loading ?? Task { [runtime, manifest] in try await runtime.load(modelDirectory: directory, manifest: manifest) }
-            loading = task
-            let loaded = try await task.value
-            loading = nil
+    func admissionEpoch() async throws -> UInt64 {
+        try await awaitAdmission()
+        return epoch
+    }
+
+    func acquire(directory: URL, admitted: UInt64, onCancel: @escaping @Sendable () -> Void) async throws -> Lease {
+        try await awaitAdmission()
+        guard admitted == epoch else { throw Self.unloadingError }
+        cancelIdleTimer()
+        if session == nil {
+            let slot: LoadSlot
+            if let load { slot = load } else { slot = startLoad(directory: directory) }
+            waitingForLoad += 1
+            do {
+                try await slot.task.value
+            } catch {
+                waitingForLoad -= 1
+                armIdleTimerIfQuiet()
+                throw error
+            }
+            waitingForLoad -= 1
+        }
+        if Task.isCancelled {
+            armIdleTimerIfQuiet()
+            throw CancellationError()
+        }
+        guard case .open = admission, admitted == epoch, let session else {
+            armIdleTimerIfQuiet()
+            throw Self.unloadingError
+        }
+        return Lease(id: issueLease(onCancel: onCancel), session: session)
+    }
+
+    func release(_ id: UInt64) {
+        guard leases.removeValue(forKey: id) != nil else { return }
+        if leases.isEmpty {
+            let waiters = leaseDrainWaiters
+            leaseDrainWaiters.removeAll()
+            for waiter in waiters { waiter.resume() }
+        }
+        armIdleTimerIfQuiet()
+    }
+
+    func evict(_ level: Eviction) async {
+        if drain == nil {
+            cancelIdleTimer()
+            drain = Drain(level: .idle, task: Task { await self.runDrain() })
+        }
+        raise(to: level)
+        guard let task = drain?.task else { return }
+        await task.value
+    }
+
+    func closeAdmission() async {
+        barrierDepth += 1
+        epoch &+= 1
+        await evict(.critical)
+    }
+
+    func reopenAdmission() {
+        barrierDepth = max(0, barrierDepth - 1)
+        armIdleTimerIfQuiet()
+    }
+
+    private var admission: Admission {
+        if barrierDepth > 0 { return .closed }
+        guard let drain else { return .open }
+        return drain.level >= .warning ? .closed : .waiting(drain.task)
+    }
+
+    private func awaitAdmission() async throws {
+        while true {
+            switch admission {
+            case .open: return
+            case .closed: throw Self.unloadingError
+            case .waiting(let task): await task.value
+            }
+        }
+    }
+
+    private func nextIdentifier() -> UInt64 {
+        lastIdentifier &+= 1
+        return lastIdentifier
+    }
+
+    private func issueLease(onCancel: @escaping @Sendable () -> Void) -> UInt64 {
+        let id = nextIdentifier()
+        leases[id] = onCancel
+        return id
+    }
+
+    private func startLoad(directory: URL) -> LoadSlot {
+        let id = nextIdentifier()
+        let task = Task<Void, Error> { [runtime, manifest] in
+            let outcome: Result<any LocalModelSession, Error>
+            do {
+                outcome = .success(try await runtime.load(modelDirectory: directory, manifest: manifest))
+            } catch {
+                outcome = .failure(error)
+            }
+            try await self.settleLoad(id: id, outcome: outcome)
+        }
+        let slot = LoadSlot(id: id, task: task)
+        load = slot
+        return slot
+    }
+
+    private func settleLoad(id: UInt64, outcome: Result<any LocalModelSession, Error>) async throws {
+        guard let slot = load, slot.id == id else {
+            if case .success(let stale) = outcome { await stale.unload() }
+            throw CancellationError()
+        }
+        if slot.revoked {
+            if case .success(let stale) = outcome { await stale.unload() }
+            if load?.id == id { load = nil }
+            throw CancellationError()
+        }
+        load = nil
+        switch outcome {
+        case .success(let loaded):
             session = loaded
-            return loaded
-        } catch {
-            inUse -= 1
-            loading = nil
+            armIdleTimerIfQuiet()
+        case .failure(let error):
             throw error
         }
     }
 
-    func end() {
-        inUse = max(0, inUse - 1)
-        guard inUse == 0, session != nil else { return }
-        generation += 1
-        let expected = generation
-        idleTask?.cancel()
-        idleTask = Task { [idleTimeout] in
-            try? await Task.sleep(for: idleTimeout)
-            guard !Task.isCancelled else { return }
-            await self.unloadIfIdle(generation: expected)
+    private func raise(to level: Eviction) {
+        guard var current = drain, level > current.level else { return }
+        let previous = current.level
+        current.level = level
+        drain = current
+        if previous < .warning {
+            epoch &+= 1
+            load?.revoked = true
+        }
+        if level == .critical {
+            load?.task.cancel()
+            let callbacks = Array(leases.values)
+            for callback in callbacks { callback() }
         }
     }
 
-    private func unloadIfIdle(generation expected: Int) async {
-        guard expected == generation, inUse == 0 else { return }
-        await unload()
-    }
-
-    func unload() async {
-        idleTask?.cancel()
-        idleTask = nil
+    private func runDrain() async {
+        while !leases.isEmpty {
+            await withCheckedContinuation { leaseDrainWaiters.append($0) }
+        }
+        while let slot = load {
+            _ = try? await slot.task.value
+        }
         let current = session
         session = nil
         await current?.unload()
+        drain = nil
+        armIdleTimerIfQuiet()
+    }
+
+    private var isQuiet: Bool {
+        leases.isEmpty && waitingForLoad == 0 && load == nil && drain == nil && barrierDepth == 0 && session != nil
+    }
+
+    private func cancelIdleTimer() {
+        idleTicket &+= 1
+        idleTask?.cancel()
+        idleTask = nil
+    }
+
+    private func armIdleTimerIfQuiet() {
+        guard isQuiet else { return }
+        cancelIdleTimer()
+        let ticket = idleTicket
+        idleTask = Task { [weak self, sleep, idleTimeout] in
+            do { try await sleep(idleTimeout) } catch { return }
+            await self?.idleWake(ticket: ticket)
+        }
+    }
+
+    private func idleWake(ticket: UInt64) async {
+        guard ticket == idleTicket, isQuiet else {
+            ignoredIdleWakes += 1
+            return
+        }
+        idleTask = nil
+        await evict(.idle)
     }
 }
