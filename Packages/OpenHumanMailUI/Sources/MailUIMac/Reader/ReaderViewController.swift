@@ -46,6 +46,7 @@ public final class ReaderViewController: NSViewController {
     private var renderedCanAct = false
     private var keepFocusedVisibleUntil: Date?
     private var observation: ObservationLoop?
+    private var metaObservation: ObservationLoop?
     private var zoomObservation: ObservationLoop?
     private var widthConstraint: NSLayoutConstraint?
     private var columnTop: NSLayoutConstraint?
@@ -62,6 +63,7 @@ public final class ReaderViewController: NSViewController {
     private var popover: NSPopover?
     private var find = FindState()
     private var prefetched = false
+    private(set) var renderCount = 0
     public var meAddress = ""
     public var meAddresses: Set<String> = []
     public weak var host: ReaderHost?
@@ -256,6 +258,7 @@ public final class ReaderViewController: NSViewController {
 
     private func bind() {
         observation?.cancel()
+        metaObservation?.cancel()
         clear()
         guard isViewLoaded, let model else { return }
         prefetched = false
@@ -268,6 +271,11 @@ public final class ReaderViewController: NSViewController {
         Task { await webKit.prepare() }
         model.useRenderer(ReaderAppearance.renderer(for: theme))
         observation = ObservationLoop.observe { [weak self] in self?.render() }
+        // Why: the meta line reads the thread list, so list changes re-run only this line, not the whole reader
+        metaObservation = ObservationLoop.observe { [weak self] in
+            guard let self, let model = self.model else { return }
+            self.renderMeta(model)
+        }
     }
 
     private func clear() {
@@ -301,6 +309,7 @@ public final class ReaderViewController: NSViewController {
 
     private func render() {
         guard let model else { return }
+        renderCount += 1
         _ = model.revision
         if let notice = model.notice {
             post(notice)
@@ -316,7 +325,6 @@ public final class ReaderViewController: NSViewController {
         let subject = ReaderFormatting.conversationTitle(subject: model.subject, state: model.state,
                                                          hasMessages: !messages.isEmpty)
         if subjectLabel.stringValue != subject { subjectLabel.stringValue = subject }
-        renderMeta(model)
 
         let expansionAnchor = captureExpansionAnchor(model)
         let docked = dockedSession(model)
@@ -398,7 +406,11 @@ public final class ReaderViewController: NSViewController {
         }
         if model.state == .loaded, !prefetched {
             prefetched = true
-            prefetchNeighbors(model)
+            // Why: reading the list's rows here would make every list change re-run the whole render
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model, self.model === model else { return }
+                self.prefetchNeighbors(model)
+            }
         }
     }
 
@@ -792,7 +804,9 @@ public final class ReaderViewController: NSViewController {
     }
 
     private func prefetchNeighbors(_ model: ReaderModel) {
-        guard let rows = router?.active?.list?.rows, let index = rows.firstIndex(where: { $0.id == model.thread }) else { return }
+        guard let list = router?.active?.list, let index = list.index(of: model.thread) else { return }
+        let rows = list.rows
+        guard index < rows.count else { return }
         let next = rows[(index + 1)...].prefix(2).map(\.id)
         model.prefetch(Array(next))
     }
