@@ -7,8 +7,7 @@ extension ThreadListModel {
     public func isChecked(_ key: ThreadKey) -> Bool { selection.checked.contains(key) }
 
     public var actionTargets: [ThreadKey] {
-        guard !selection.checked.isEmpty else { return cursor.map { [$0] } ?? [] }
-        return selection.targets(cursor: cursor, order: rows.map(\.id))
+        selection.targets(cursor: cursor, in: self)
     }
 
     @discardableResult
@@ -23,22 +22,22 @@ extension ThreadListModel {
         guard let start = cursor else { return false }
         if selection.anchor == nil { selection.extend(to: start, from: start, in: [start]) }
         guard moveCursor(by: delta), let end = cursor else { return false }
-        selection.extend(to: end, from: start, in: rows.map(\.id))
+        selection.extend(to: end, from: start, in: self)
         return true
     }
 
     public func checkAll() {
-        selection.checkAll(in: rows.map(\.id))
+        selection.checkAll(in: self)
     }
 
     public func checkFromHere() {
-        selection.checkFromHere(cursor: cursor, in: rows.map(\.id))
+        selection.checkFromHere(cursor: cursor, in: self)
     }
 
-    public var headerCheck: SelectionHeaderCheck { selection.headerCheck(in: rows.map(\.id)) }
+    public var headerCheck: SelectionHeaderCheck { selection.headerCheck(in: self) }
 
     public var offersCheckBefore: Bool {
-        !selection.checkBeforeHintDismissed && selection.offersCheckBefore(in: rows.map(\.id))
+        !selection.checkBeforeHintDismissed && selection.offersCheckBefore(in: self)
     }
 
     public func headerCheckClicked() {
@@ -57,7 +56,7 @@ extension ThreadListModel {
         if toggling {
             selection.toggle(key)
         } else if extending {
-            selection.extend(to: key, from: cursor ?? key, in: rows.map(\.id))
+            selection.extend(to: key, from: cursor ?? key, in: self)
         } else if !selection.checked.isEmpty || selection.anchor != nil {
             selection.clearChecked()
         }
