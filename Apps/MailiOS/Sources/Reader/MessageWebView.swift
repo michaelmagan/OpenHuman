@@ -94,23 +94,26 @@ struct MessageWebBody: View {
     let follow: (URL) -> Void
     @State private var height: CGFloat = 1
     @State private var ready = PhoneReaderWebKit.shared.isPrepared
+    @State private var failed = false
     @Environment(\.touch) private var theme
 
     var body: some View {
         Group {
             if !ready {
                 ProgressView().tint(theme.textSecondary).frame(maxWidth: .infinity, minHeight: 44)
-            } else if PhoneReaderWebKit.shared.ruleList == nil {
+            } else if failed || PhoneReaderWebKit.shared.ruleList == nil {
                 Text(PlainTextExtractor.text(fromHTML: rendered.html))
                     .font(theme.body)
                     .foregroundStyle(theme.textPrimary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                MessageWebView(rendered: rendered, textScale: textScale, height: $height, follow: follow)
+                MessageWebView(rendered: rendered, textScale: textScale, height: $height, follow: follow,
+                               onFailed: { failed = true })
                     .frame(height: max(height, 1))
             }
         }
+        .onChange(of: rendered.contentHash) { failed = false }
         .task {
             await PhoneReaderWebKit.shared.prepare()
             ready = true
@@ -128,6 +131,7 @@ struct MessageWebView: UIViewRepresentable {
     let textScale: Int
     @Binding var height: CGFloat
     let follow: (URL) -> Void
+    var onFailed: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -149,13 +153,12 @@ struct MessageWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {
         let coordinator = context.coordinator
         coordinator.follow = follow
+        coordinator.onFailed = onFailed
         let height = $height
         coordinator.onHeight = { value in
             Task { @MainActor in if abs(height.wrappedValue - value) > 0.5 { height.wrappedValue = value } }
         }
-        let document = PhoneReaderWebKit.document(rendered.html, textScale: textScale)
-        guard coordinator.loaded != document else { return }
-        coordinator.loaded = document
+        guard let document = coordinator.document(for: rendered, textScale: textScale) else { return }
         view.loadHTMLString(document, baseURL: nil)
     }
 
@@ -166,9 +169,43 @@ struct MessageWebView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        struct LoadKey: Equatable {
+            let hash: UInt64
+            let scale: Int
+        }
+
+        // A message whose content process keeps ending is reloaded this many times, then the card shows text
+        static let maxCrashReloads = 2
+
         var follow: (URL) -> Void = { _ in }
         var onHeight: (CGFloat) -> Void = { _ in }
-        var loaded: String?
+        var onFailed: () -> Void = {}
+        private(set) var loadedKey: LoadKey?
+        private(set) var rendered: RenderedMessage?
+        private(set) var scale = 100
+        private(set) var crashReloads = 0
+
+        // Why: the content hash and scale decide a reload, so an update builds no document unless one is needed
+        func document(for rendered: RenderedMessage, textScale: Int) -> String? {
+            let key = LoadKey(hash: rendered.contentHash, scale: textScale)
+            guard key != loadedKey else { return nil }
+            loadedKey = key
+            self.rendered = rendered
+            scale = textScale
+            crashReloads = 0
+            return PhoneReaderWebKit.document(rendered.html, textScale: textScale)
+        }
+
+        // nil once the reload budget is spent; the first call past it reports the failure
+        func documentAfterCrash() -> String? {
+            guard let rendered else { return nil }
+            crashReloads += 1
+            if crashReloads <= Self.maxCrashReloads {
+                return PhoneReaderWebKit.document(rendered.html, textScale: scale)
+            }
+            if crashReloads == Self.maxCrashReloads + 1 { onFailed() }
+            return nil
+        }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let value = message.body as? NSNumber else { return }
@@ -194,8 +231,8 @@ struct MessageWebView: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            guard let loaded else { return }
-            webView.loadHTMLString(loaded, baseURL: nil)
+            guard let document = documentAfterCrash() else { return }
+            webView.loadHTMLString(document, baseURL: nil)
         }
     }
 }
