@@ -143,7 +143,8 @@ extension ComposerTextView {
         guard autoListsOn, !hasMarkedText(), let storage = textStorage, storage.length > 0 else { return }
         let selection = selectedRange()
         guard selection.length == 0, selection.location == storage.length,
-              Self.isParagraphBreak((storage.string as NSString).character(at: storage.length - 1)),
+              // Runs on every caret move: `mutableString` reads one character without copying the whole text
+              Self.isParagraphBreak(storage.mutableString.character(at: storage.length - 1)),
               let style = typingAttributes[.paragraphStyle] as? NSParagraphStyle, !style.textLists.isEmpty else { return }
         let quoted = typingAttributes[AttributedBridge.quoteKey] != nil
         typingAttributes = listTypingAttributes(bridge.paragraphStyle(quoted: quoted) ?? NSMutableParagraphStyle(),
