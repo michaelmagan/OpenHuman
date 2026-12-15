@@ -70,17 +70,17 @@ public enum FlowedText {
     static func wrap(_ text: String, width: Int) -> [String] {
         var pieces: [String] = []
         var rest = Substring(text)
-        while rest.count > width {
-            let window = rest.prefix(width)
+        while let windowEnd = rest.index(rest.startIndex, offsetBy: width, limitedBy: rest.endIndex),
+              windowEnd < rest.endIndex {
             var cut: Substring.Index?
-            var i = window.startIndex
-            while i < window.endIndex {
+            var i = rest.startIndex
+            while i < windowEnd {
                 let next = rest.index(after: i)
                 if rest[i] == " ", next < rest.endIndex, rest[next] != " " { cut = next }
-                i = window.index(after: i)
+                i = next
             }
             if cut == nil {
-                var j = window.endIndex
+                var j = windowEnd
                 while j < rest.endIndex {
                     let next = rest.index(after: j)
                     if rest[j] == " ", next < rest.endIndex, rest[next] != " " { cut = next; break }

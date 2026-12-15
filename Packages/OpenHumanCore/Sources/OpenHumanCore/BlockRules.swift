@@ -80,13 +80,16 @@ public enum BlockMatcher {
             text = String(text[text.index(after: open)..<close])
         }
         text = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !text.isEmpty, text.filter({ $0 == "@" }).count == 1,
-              !text.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "," || $0 == "<" || $0 == ">" }) else { return nil }
-        let parts = text.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return nil }
-        var local = String(parts[0])
-        if let plus = local.firstIndex(of: "+") { local = String(local[..<plus]) }
-        guard !local.isEmpty, let domain = normalizedDomain(String(parts[1])) else { return nil }
+        guard !text.isEmpty,
+              let at = text.firstIndex(of: "@") else { return nil }
+        let afterAt = text.index(after: at)
+        guard !text[afterAt...].contains("@"),
+              !text.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "," || $0 == "<" || $0 == ">" }) else {
+            return nil
+        }
+        var local = text[..<at]
+        if let plus = local.firstIndex(of: "+") { local = local[..<plus] }
+        guard !local.isEmpty, let domain = normalizedDomain(String(text[afterAt...])) else { return nil }
         return "\(local)@\(domain)"
     }
 
@@ -97,8 +100,16 @@ public enum BlockMatcher {
         guard !text.isEmpty, text.contains("."),
               !text.contains(where: { $0.isWhitespace || $0 == "\"" || $0 == "@" || $0 == "," || $0 == "<" || $0 == ">" })
         else { return nil }
-        let labels = text.split(separator: ".", omittingEmptySubsequences: false)
-        guard labels.allSatisfy({ !$0.isEmpty }) else { return nil }
+        var start = text.startIndex
+        while true {
+            if let dot = text[start...].firstIndex(of: ".") {
+                if dot == start { return nil }
+                start = text.index(after: dot)
+            } else {
+                if start == text.endIndex { return nil }
+                break
+            }
+        }
         return text
     }
 
@@ -106,31 +117,61 @@ public enum BlockMatcher {
         normalizedAddress(address).map { String($0[$0.index(after: $0.firstIndex(of: "@")!)...]) }
     }
 
-
-    public static func matches(_ rule: BlockRule, address: String) -> Bool {
-        guard let address = normalizedAddress(address) else { return false }
+    private static func matchesNormalized(_ rule: BlockRule, address: String, domain: Substring) -> Bool {
         switch rule.kind {
         case .sender:
             return address == rule.value
         case .domain:
-            guard let domain = domain(of: address) else { return false }
-            return domain == rule.value || domain.hasSuffix("." + rule.value)
+            if domain == rule.value { return true }
+            let suffix = rule.value.utf8
+            let d = domain.utf8
+            guard d.count > suffix.count else { return false }
+            let dotIndex = d.index(d.endIndex, offsetBy: -(suffix.count + 1))
+            guard d[dotIndex] == UInt8(ascii: ".") else { return false }
+            return d[d.index(after: dotIndex)...].elementsEqual(suffix)
         }
     }
 
-    public static func firstMatch(in rules: [BlockRule], address: String) -> BlockRule? {
-        let matching = rules.filter { matches($0, address: address) }
-        if let sender = matching.first(where: { $0.kind == .sender }) { return sender }
-        return matching.filter { $0.kind == .domain }.max { $0.value.count < $1.value.count }
+    public static func matches(_ rule: BlockRule, address: String) -> Bool {
+        guard let normalized = normalizedAddress(address),
+              let at = normalized.firstIndex(of: "@") else { return false }
+        let domain = normalized[normalized.index(after: at)...]
+        return matchesNormalized(rule, address: normalized, domain: domain)
     }
 
+    public static func firstMatch(in rules: [BlockRule], address: String) -> BlockRule? {
+        guard !rules.isEmpty,
+              let normalized = normalizedAddress(address),
+              let at = normalized.firstIndex(of: "@") else { return nil }
+        let domain = normalized[normalized.index(after: at)...]
+        var bestDomain: BlockRule?
+        for rule in rules {
+            switch rule.kind {
+            case .sender:
+                if normalized == rule.value { return rule }
+            case .domain:
+                if matchesNormalized(rule, address: normalized, domain: domain) {
+                    if bestDomain == nil || rule.value.count > bestDomain!.value.count {
+                        bestDomain = rule
+                    }
+                }
+            }
+        }
+        return bestDomain
+    }
 
     public static func decide(from: String?, labelIDs: [String], rules: [BlockRule],
                               defaultDisposition: BlockDisposition) -> BlockOutcome {
-        guard let from, labelIDs.contains("INBOX"),
-              !labelIDs.contains("SENT"), !labelIDs.contains("DRAFT"), !labelIDs.contains("TRASH"),
-              !labelIDs.contains("SPAM"),
-              let rule = firstMatch(in: rules, address: from) else { return .keep }
+        guard let from else { return .keep }
+        var hasInbox = false
+        for label in labelIDs {
+            switch label {
+            case "INBOX": hasInbox = true
+            case "SENT", "DRAFT", "TRASH", "SPAM": return .keep
+            default: break
+            }
+        }
+        guard hasInbox, let rule = firstMatch(in: rules, address: from) else { return .keep }
         return (rule.disposition ?? defaultDisposition) == .trash ? .trash : .archive
     }
 

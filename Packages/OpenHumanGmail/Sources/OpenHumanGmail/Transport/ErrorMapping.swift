@@ -15,7 +15,8 @@ struct GoogleErrorBody: Decodable, Sendable {
     var message: String { error?.message ?? error?.errors?.first?.message ?? "" }
 
     static func parse(_ body: Data) -> GoogleErrorBody? {
-        try? JSONDecoder().decode(GoogleErrorBody.self, from: body)
+        guard !body.isEmpty else { return nil }
+        return try? JSONCodecs.decode(GoogleErrorBody.self, from: body)
     }
 }
 

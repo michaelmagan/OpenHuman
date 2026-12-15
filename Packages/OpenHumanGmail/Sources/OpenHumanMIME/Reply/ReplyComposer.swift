@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanCore
+import Synchronization
 
 public enum ReplyComposer {
     public static func skeleton(for original: ReplyContext, mode: ReplyMode,
@@ -40,9 +41,18 @@ public enum ReplyComposer {
         return "<oh.\(uuid.uuidString.lowercased())@\(safe.isEmpty ? "localhost" : safe)>"
     }
 
+    private static let subjectPrefixes: Set<String> = ["re", "aw", "sv", "fwd", "fw", "wg", "antw", "vs"]
+
+    private struct DateFormatterKey: Hashable {
+        let localeID: String
+        let timeZoneID: String
+        let secondsFromGMT: Int
+    }
+
+    private static let dateFormatters = Mutex<[DateFormatterKey: DateFormatter]>([:])
+
     static func baseSubject(_ subject: String) -> String {
         var s = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefixes: Set<String> = ["re", "aw", "sv", "fwd", "fw", "wg", "antw", "vs"]
         while true {
             guard let colon = s.firstIndex(of: ":") else { break }
             var head = s[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
@@ -51,7 +61,7 @@ public enum ReplyComposer {
                 guard head.last == "]" || head.last == ")", !counter.isEmpty, counter.allSatisfy(\.isNumber) else { break }
                 head = String(head[..<open])
             }
-            guard prefixes.contains(head) else { break }
+            guard subjectPrefixes.contains(head) else { break }
             s = String(s[s.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
         }
         return s
@@ -71,12 +81,21 @@ public enum ReplyComposer {
     }
 
     static func formatDate(_ date: Date, locale: Locale, timeZone: TimeZone) -> String {
-        let f = DateFormatter()
-        f.locale = locale
-        f.timeZone = timeZone
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f.string(from: date)
+        let key = DateFormatterKey(localeID: locale.identifier, timeZoneID: timeZone.identifier,
+                                   secondsFromGMT: timeZone.secondsFromGMT())
+        return dateFormatters.withLock { cache in
+            if let existing = cache[key] {
+                return existing.string(from: date)
+            }
+            if cache.count >= 8 { cache.removeAll(keepingCapacity: true) }
+            let f = DateFormatter()
+            f.locale = locale
+            f.timeZone = timeZone
+            f.dateStyle = .medium
+            f.timeStyle = .short
+            cache[key] = f
+            return f.string(from: date)
+        }
     }
 
     private static func display(_ a: EmailAddress?) -> String {
@@ -88,8 +107,19 @@ public enum ReplyComposer {
     private static func displayList(_ list: [EmailAddress]) -> String { list.map { display($0) }.joined(separator: ", ") }
 
     static func escape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;").replacingOccurrences(of: "\"", with: "&quot;")
+        guard s.utf8.contains(where: { $0 == 0x26 || $0 == 0x3C || $0 == 0x3E || $0 == 0x22 }) else { return s }
+        var out = ""
+        out.reserveCapacity(s.utf8.count + 16)
+        for ch in s {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            default: out.append(ch)
+            }
+        }
+        return out
     }
 
     private static func originalHTML(_ o: ReplyContext) -> String {

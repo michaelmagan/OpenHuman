@@ -10,7 +10,7 @@ extension GmailAPI {
             try Task.checkCancellation()
             let page = try await listThreads(query, priority: priority)
             out += page.threads ?? []
-            guard let token = page.nextPageToken, seen.insert(token).inserted else { break }
+            guard let token = page.nextPageToken, !token.isEmpty, seen.insert(token).inserted else { break }
             query.pageToken = token
         }
         return out
@@ -24,7 +24,7 @@ extension GmailAPI {
             try Task.checkCancellation()
             let page = try await listMessages(query, priority: priority)
             out += page.messages ?? []
-            guard let token = page.nextPageToken, seen.insert(token).inserted else { break }
+            guard let token = page.nextPageToken, !token.isEmpty, seen.insert(token).inserted else { break }
             query.pageToken = token
         }
         return out
@@ -38,7 +38,7 @@ extension GmailAPI {
             try Task.checkCancellation()
             let page = try await listDrafts(pageToken: token, q: q, maxResults: 100)
             out += page.drafts ?? []
-            guard let next = page.nextPageToken, seen.insert(next).inserted else { break }
+            guard let next = page.nextPageToken, !next.isEmpty, seen.insert(next).inserted else { break }
             token = next
         }
         return out
@@ -56,7 +56,7 @@ extension GmailAPI {
                                              labelID: labelID, maxResults: 500, priority: priority)
             records += page.history ?? []
             latest = page.historyId
-            guard let next = page.nextPageToken, seen.insert(next).inserted else { break }
+            guard let next = page.nextPageToken, !next.isEmpty, seen.insert(next).inserted else { break }
             token = next
         }
         return (records, latest)

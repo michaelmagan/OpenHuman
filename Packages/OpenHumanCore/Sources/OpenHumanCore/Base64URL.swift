@@ -1,11 +1,53 @@
 import Foundation
 
 public enum Base64URL {
+    private static let encodeTable: [UInt8] = Array(
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8
+    )
+
     public static func encode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
+        let count = data.count
+        guard count > 0 else { return "" }
+        let full = count / 3
+        let rem = count % 3
+        let outCount = full * 4 + (rem == 0 ? 0 : rem + 1)
+        return String(unsafeUninitializedCapacity: outCount) { out in
+            var written = 0
+            data.withUnsafeBytes { raw in
+                encodeTable.withUnsafeBufferPointer { table in
+                    guard let src = raw.bindMemory(to: UInt8.self).baseAddress,
+                          let dst = out.baseAddress,
+                          let tbl = table.baseAddress else { return }
+                    var si = 0
+                    var di = 0
+                    let limit = full * 3
+                    while si < limit {
+                        let b0 = src[si]
+                        let b1 = src[si + 1]
+                        let b2 = src[si + 2]
+                        dst[di] = tbl[Int(b0 >> 2)]
+                        dst[di + 1] = tbl[Int(((b0 & 0x03) << 4) | (b1 >> 4))]
+                        dst[di + 2] = tbl[Int(((b1 & 0x0F) << 2) | (b2 >> 6))]
+                        dst[di + 3] = tbl[Int(b2 & 0x3F)]
+                        si += 3
+                        di += 4
+                    }
+                    if rem == 1 {
+                        let b0 = src[si]
+                        dst[di] = tbl[Int(b0 >> 2)]
+                        dst[di + 1] = tbl[Int((b0 & 0x03) << 4)]
+                    } else if rem == 2 {
+                        let b0 = src[si]
+                        let b1 = src[si + 1]
+                        dst[di] = tbl[Int(b0 >> 2)]
+                        dst[di + 1] = tbl[Int(((b0 & 0x03) << 4) | (b1 >> 4))]
+                        dst[di + 2] = tbl[Int((b1 & 0x0F) << 2)]
+                    }
+                    written = outCount
+                }
+            }
+            return written
+        }
     }
 
     /// Accepts both base64 alphabets, skips ASCII whitespace, and ignores everything after the first "=".
@@ -55,42 +97,44 @@ public enum Base64URL {
 
     private static func scan<Bytes: Sequence>(_ input: Bytes, into output: UnsafeMutablePointer<UInt8>?) -> Int?
         where Bytes.Element == UInt8 {
-        let table = sextets
-        var block: UInt32 = 0
-        var pending = 0
-        var written = 0
-        for byte in input {
-            let sextet = table[Int(byte)]
-            if sextet >= 64 {
-                if sextet == padding { break }
-                if sextet == whitespace { continue }
-                return nil
-            }
-            block = (block << 6) | UInt32(sextet)
-            pending += 1
-            if pending == 4 {
-                if let output {
-                    output[written] = UInt8(truncatingIfNeeded: block >> 16)
-                    output[written + 1] = UInt8(truncatingIfNeeded: block >> 8)
-                    output[written + 2] = UInt8(truncatingIfNeeded: block)
+        sextets.withUnsafeBufferPointer { table in
+            guard let tbl = table.baseAddress else { return nil }
+            var block: UInt32 = 0
+            var pending = 0
+            var written = 0
+            for byte in input {
+                let sextet = tbl[Int(byte)]
+                if sextet >= 64 {
+                    if sextet == padding { break }
+                    if sextet == whitespace { continue }
+                    return nil
                 }
-                written += 3
-                pending = 0
-                block = 0
+                block = (block << 6) | UInt32(sextet)
+                pending += 1
+                if pending == 4 {
+                    if let output {
+                        output[written] = UInt8(truncatingIfNeeded: block >> 16)
+                        output[written + 1] = UInt8(truncatingIfNeeded: block >> 8)
+                        output[written + 2] = UInt8(truncatingIfNeeded: block)
+                    }
+                    written += 3
+                    pending = 0
+                    block = 0
+                }
             }
-        }
-        switch pending {
-        case 1:
-            return nil
-        case 2:
-            output?[written] = UInt8(truncatingIfNeeded: block >> 4)
-            return written + 1
-        case 3:
-            output?[written] = UInt8(truncatingIfNeeded: block >> 10)
-            output?[written + 1] = UInt8(truncatingIfNeeded: block >> 2)
-            return written + 2
-        default:
-            return written
+            switch pending {
+            case 1:
+                return nil
+            case 2:
+                output?[written] = UInt8(truncatingIfNeeded: block >> 4)
+                return written + 1
+            case 3:
+                output?[written] = UInt8(truncatingIfNeeded: block >> 10)
+                output?[written + 1] = UInt8(truncatingIfNeeded: block >> 2)
+                return written + 2
+            default:
+                return written
+            }
         }
     }
 }

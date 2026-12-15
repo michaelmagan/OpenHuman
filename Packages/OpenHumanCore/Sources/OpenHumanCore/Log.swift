@@ -72,7 +72,6 @@ public struct Log: Sendable {
     }
 
     private static let tokenPrefixes = ["ya29.", "1//", "Bearer "]
-    private static let tokenPrefixBytes: [[UInt8]] = tokenPrefixes.map { Array($0.utf8) }
 
     public static func redact(_ text: String) -> String {
         guard containsTokenPrefix(text) else { return redactingAddresses(text) }
@@ -104,17 +103,102 @@ public struct Log: Sendable {
     static func containsTokenPrefix(_ text: String) -> Bool {
         var text = text
         return text.withUTF8 { bytes in
-            for start in bytes.indices {
-                for prefix in Log.tokenPrefixBytes where bytes[start] == prefix[0] && bytes.count - start >= prefix.count {
-                    if bytes[start..<(start + prefix.count)].elementsEqual(prefix) { return true }
+            let count = bytes.count
+            var i = 0
+            while i < count {
+                switch bytes[i] {
+                case 0x79: // "ya29."
+                    if i + 4 < count,
+                       bytes[i + 1] == 0x61, bytes[i + 2] == 0x32, bytes[i + 3] == 0x39, bytes[i + 4] == 0x2E {
+                        return true
+                    }
+                case 0x31: // "1//"
+                    if i + 2 < count, bytes[i + 1] == 0x2F, bytes[i + 2] == 0x2F {
+                        return true
+                    }
+                case 0x42: // "Bearer "
+                    if i + 6 < count,
+                       bytes[i + 1] == 0x65, bytes[i + 2] == 0x61, bytes[i + 3] == 0x72,
+                       bytes[i + 4] == 0x65, bytes[i + 5] == 0x72, bytes[i + 6] == 0x20 {
+                        return true
+                    }
+                default:
+                    break
                 }
+                i += 1
             }
             return false
         }
     }
 
+    private static let emailPlaceholderBytes: [UInt8] = Array("<email>".utf8)
+
     static func redactingAddresses(_ text: String) -> String {
-        guard text.contains("@") || text.contains("%40") else { return text }
+        var mutable = text
+        let scan = mutable.withUTF8 { bytes -> (found: Bool, ascii: Bool) in
+            let count = bytes.count
+            var found = false
+            var ascii = true
+            var i = 0
+            while i < count {
+                let b = bytes[i]
+                if b >= 0x80 {
+                    ascii = false
+                } else if !found {
+                    if b == 0x40 {
+                        found = true
+                    } else if b == 0x25, i + 2 < count, bytes[i + 1] == 0x34, bytes[i + 2] == 0x30 {
+                        found = true
+                    }
+                }
+                i += 1
+            }
+            return (found, ascii)
+        }
+        guard scan.found else { return text }
+        if scan.ascii {
+            return mutable.withUTF8 { bytes in
+                let count = bytes.count
+                var out: [UInt8] = []
+                out.reserveCapacity(count)
+                var copied = 0
+                var i = 0
+                while i < count {
+                    let b = bytes[i]
+                    let separator = b == 0x40 ? 1
+                        : (b == 0x25 && i + 2 < count && bytes[i + 1] == 0x34 && bytes[i + 2] == 0x30) ? 3 : 0
+                    guard separator > 0 else {
+                        i += 1
+                        continue
+                    }
+                    var start = i
+                    while start > copied, isAddressByte(bytes[start - 1], local: true) { start -= 1 }
+                    var end = i + separator
+                    var hostHasDot = false
+                    while end < count, isAddressByte(bytes[end], local: false) { end += 1 }
+                    while end > i + separator, bytes[end - 1] == 0x2E || bytes[end - 1] == 0x2D { end -= 1 }
+                    let hostStart = i + separator
+                    if start < i, hostStart < end, bytes[hostStart] != 0x2E {
+                        var j = hostStart
+                        while j < end {
+                            if bytes[j] == 0x2E { hostHasDot = true; break }
+                            j += 1
+                        }
+                    }
+                    if hostHasDot {
+                        out.append(contentsOf: bytes[copied..<start])
+                        out.append(contentsOf: emailPlaceholderBytes)
+                        copied = end
+                        i = end
+                    } else {
+                        i += separator
+                    }
+                }
+                if copied == 0 { return text }
+                out.append(contentsOf: bytes[copied..<count])
+                return String(decoding: out, as: UTF8.self)
+            }
+        }
         let chars = Array(text)
         var out = ""
         var copied = 0
@@ -144,25 +228,37 @@ public struct Log: Sendable {
         return out
     }
 
-    private static func isAddressCharacter(_ c: Character, local: Bool) -> Bool {
-        guard c.isASCII, let v = c.asciiValue else { return false }
+    private static func isAddressByte(_ v: UInt8, local: Bool) -> Bool {
         switch v {
         case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
-             UInt8(ascii: "0")...UInt8(ascii: "9"):
+             UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "."), UInt8(ascii: "-"):
+            return true
+        case UInt8(ascii: "_"), UInt8(ascii: "%"), UInt8(ascii: "+"):
+            return local
+        default:
+            return false
+        }
+    }
+
+    private static func isAddressCharacter(_ c: Character, local: Bool) -> Bool {
+        guard c.isASCII, let v = c.asciiValue else { return false }
+        return isAddressByte(v, local: local)
+    }
+
+    private static func isTokenByte(_ v: UInt8) -> Bool {
+        switch v {
+        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
+             UInt8(ascii: "0")...UInt8(ascii: "9"),
+             UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"),
+             UInt8(ascii: "+"), UInt8(ascii: "/"), UInt8(ascii: "="):
             return true
         default:
-            return (local ? "._%+-" : ".-").contains(c)
+            return false
         }
     }
 
     private static func isTokenCharacter(_ c: Character) -> Bool {
         guard c.isASCII, let v = c.asciiValue else { return false }
-        switch v {
-        case UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "A")...UInt8(ascii: "Z"),
-             UInt8(ascii: "0")...UInt8(ascii: "9"):
-            return true
-        default:
-            return "-._~+/=".contains(c)
-        }
+        return isTokenByte(v)
     }
 }
