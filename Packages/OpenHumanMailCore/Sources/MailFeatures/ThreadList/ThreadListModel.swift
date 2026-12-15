@@ -63,7 +63,15 @@ public final class ThreadListModel {
     @ObservationIgnored private var nextProvisionalLabel: Int64 = -1
     @ObservationIgnored private var requestedThrough = -1
     @ObservationIgnored private var visiblePages: ClosedRange<Int>?
+    @ObservationIgnored private var groupsStamp: GroupsStamp?
+    @ObservationIgnored private(set) var groupBuilds = 0
     @ObservationIgnored public var onInstall: ((ThreadListChange, Duration) -> Void)?
+
+    private struct GroupsStamp: Equatable {
+        let dayStart: Date
+        let calendar: Calendar
+        let locale: Locale
+    }
 
     public init(data: any MailDataSource, location: MailLocation, account: AccountID,
                 selection: SelectionModel = SelectionModel(), now: @escaping @Sendable () -> Date = { Date() }) {
@@ -121,8 +129,37 @@ public final class ThreadListModel {
 
     private func makeGroups(_ rows: [ThreadRow]) -> ThreadListGroups {
         guard ThreadListGroups.applies(groupsByDate: groupsByDate, sortsAscending: location.sortsAscending,
-                                       searchOrdering: searchStatus?.ordering) else { return .none }
-        return ThreadListGroups.make(rows: rows, format: groupFormatting, now: now())
+                                       searchOrdering: searchStatus?.ordering) else {
+            groupsStamp = nil
+            return .none
+        }
+        let current = now()
+        groupsStamp = GroupsStamp(dayStart: groupFormatting.calendar.startOfDay(for: current),
+                                  calendar: groupFormatting.calendar, locale: groupFormatting.locale)
+        groupBuilds += 1
+        return ThreadListGroups.make(rows: rows, format: groupFormatting, now: current)
+    }
+
+    private func updatedGroups(for next: ThreadListSnapshot, from previous: ThreadListSnapshot,
+                               change: ThreadListChange) -> ThreadListGroups {
+        guard ThreadListGroups.applies(groupsByDate: groupsByDate, sortsAscending: location.sortsAscending,
+                                       searchOrdering: searchStatus?.ordering) else {
+            groupsStamp = nil
+            return .none
+        }
+        let current = now()
+        let stamp = GroupsStamp(dayStart: groupFormatting.calendar.startOfDay(for: current),
+                                calendar: groupFormatting.calendar, locale: groupFormatting.locale)
+        if groupsStamp == stamp, case .update(let edit) = change,
+           edit.removed.isEmpty, edit.inserted.isEmpty, previous.rows.count == next.rows.count {
+            let datesUnchanged = edit.reconfigured.allSatisfy { index in
+                index < previous.rows.count && previous.rows[index].sortAt == next.rows[index].sortAt
+            }
+            if datesUnchanged { return groups }
+        }
+        groupsStamp = stamp
+        groupBuilds += 1
+        return ThreadListGroups.make(rows: next.rows, format: groupFormatting, now: current)
     }
 
     public func addListener(_ owner: AnyObject, _ handler: @escaping @MainActor (Event) -> Void) {
@@ -207,18 +244,22 @@ public final class ThreadListModel {
         let previous = snapshot
         let previousCursor = cursor
         let previousGroups = groups
+        let nextGroups = updatedGroups(for: next, from: previous, change: change)
         snapshot = next
-        rows = next.rows
+        let sameRows = change == .none && previous.rows.count == next.rows.count
+        if !sameRows { rows = next.rows }
         defer { releaseOffMain(previous) }
-        hasMore = next.hasMore
-        totalCount = next.totalCount
-        optimisticHiddenCount = overlay.hiddenKeys.count
-        placeholderCount = next.placeholderCount
-        groups = makeGroups(next.rows)
-        cursor = Self.continuedCursor(previousCursor, old: previous, new: next)
+        if hasMore != next.hasMore { hasMore = next.hasMore }
+        if totalCount != next.totalCount { totalCount = next.totalCount }
+        let hiddenCount = overlay.hiddenCount
+        if optimisticHiddenCount != hiddenCount { optimisticHiddenCount = hiddenCount }
+        if placeholderCount != next.placeholderCount { placeholderCount = next.placeholderCount }
+        if groups != nextGroups { groups = nextGroups }
+        let nextCursor = Self.continuedCursor(previousCursor, old: previous, new: next)
+        if cursor != nextCursor { cursor = nextCursor }
         pruneSelection()
-        let shown = ThreadListGroups.translate(change, from: previousGroups, to: groups)
-        lastChange = shown
+        let shown = ThreadListGroups.translate(change, from: previousGroups, to: nextGroups)
+        if lastChange != shown { lastChange = shown }
         revision += 1
         notify(.rows(shown))
         if cursor != previousCursor { notify(.cursor(cursor)) }
@@ -349,19 +390,26 @@ public final class ThreadListModel {
     private func applyEffect(_ effect: OptimisticEffect) -> OptimisticTicket? {
         guard !effect.isEmpty else { return nil }
         lastKeyAt = now()
-        let present = effect.keys.filter { snapshot.index(of: $0) != nil }
-        guard !present.isEmpty, let ticket = overlay.add(effect, at: now()) else { return nil }
+        let hasPresent = effect.hidden.contains { snapshot.index(of: $0) != nil }
+            || effect.patches.keys.contains { snapshot.index(of: $0) != nil }
+        guard hasPresent, let ticket = overlay.add(effect, at: now()) else { return nil }
         var next = snapshot
-        let removed = next.remove(effect.hidden)
+        let removed = effect.hidden.isEmpty ? IndexSet() : next.remove(effect.hidden)
         var reconfigured = IndexSet()
         for key in effect.patches.keys {
             guard let i = next.index(of: key), let patch = overlay.patch(for: key) else { continue }
-            next.rows[i] = patch.applied(to: next.rows[i])
+            let updated = patch.applied(to: next.rows[i])
+            guard updated != next.rows[i] else { continue }
+            next.rows[i] = updated
             reconfigured.insert(i)
         }
-        next.totalCount = max(next.totalCount - removed.count, next.rows.count)
-        localEdit(next, change: .update(ThreadListEdit(removed: removed, reconfigured: reconfigured)),
-                  changedKeys: effect.keys)
+        if removed.isEmpty && reconfigured.isEmpty {
+            pushOverlay(changedKeys: effect.keys)
+        } else {
+            next.totalCount = max(next.totalCount - removed.count, next.rows.count)
+            localEdit(next, change: .update(ThreadListEdit(removed: removed, reconfigured: reconfigured)),
+                      changedKeys: effect.keys)
+        }
         scheduleExpiry()
         return ticket
     }
@@ -392,8 +440,13 @@ public final class ThreadListModel {
             if state != .loading { pushOverlay(changedKeys: [key]) }
             return
         }
+        let updated = overlay.locallyRead(snapshot.rows[i])
+        guard updated != snapshot.rows[i] else {
+            pushOverlay(changedKeys: [key])
+            return
+        }
         var next = snapshot
-        next.rows[i] = overlay.locallyRead(next.rows[i])
+        next.rows[i] = updated
         localEdit(next, change: .update(ThreadListEdit(reconfigured: IndexSet(integer: i))), changedKeys: [key])
     }
 

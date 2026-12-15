@@ -6,10 +6,57 @@ public enum ThreadDateGroup: Hashable, Sendable {
     case month(year: Int, month: Int)
 }
 
+private struct ThreadDateGroupClock {
+    let calendar: Calendar
+    let today: Date
+    let yesterday: Date?
+    let lastSevenDays: Date?
+    let thisMonthStart: Date?
+    let currentYear: Int
+    let currentMonth: Int
+
+    init(calendar: Calendar, now: Date) {
+        self.calendar = calendar
+        let today = calendar.startOfDay(for: now)
+        self.today = today
+        self.yesterday = calendar.date(byAdding: .day, value: -1, to: today)
+        self.lastSevenDays = calendar.date(byAdding: .day, value: -6, to: today)
+        self.thisMonthStart = calendar.dateInterval(of: .month, for: now)?.start
+        let parts = calendar.dateComponents([.year, .month], from: now)
+        self.currentYear = parts.year ?? 0
+        self.currentMonth = parts.month ?? 1
+    }
+
+    func dateGroup(_ date: Date) -> ThreadDateGroup {
+        if date >= today { return .today }
+        if let yesterday, date >= yesterday { return .yesterday }
+        if let lastSevenDays, date >= lastSevenDays { return .lastSevenDays }
+        if let thisMonthStart, date >= thisMonthStart { return .thisMonth }
+        let parts = calendar.dateComponents([.year, .month], from: date)
+        let year = parts.year ?? 0
+        let month = parts.month ?? 1
+        if year == currentYear, month == currentMonth { return .thisMonth }
+        return .month(year: year, month: month)
+    }
+
+    func groupStart(_ group: ThreadDateGroup) -> Date? {
+        switch group {
+        case .today: today
+        case .yesterday: yesterday
+        case .lastSevenDays: lastSevenDays
+        case .thisMonth: thisMonthStart
+        case .month(let year, let month): calendar.date(from: DateComponents(year: year, month: month, day: 1))
+        }
+    }
+}
+
 extension ThreadRowFormatting {
     public func dateGroup(_ date: Date, now: Date) -> ThreadDateGroup {
-        for group in [ThreadDateGroup.today, .yesterday, .lastSevenDays] {
-            if let start = groupStart(group, now: now), date >= start { return group }
+        let today = calendar.startOfDay(for: now)
+        if date >= today { return .today }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: today), date >= yesterday { return .yesterday }
+        if let lastSevenDays = calendar.date(byAdding: .day, value: -6, to: today), date >= lastSevenDays {
+            return .lastSevenDays
         }
         let parts = calendar.dateComponents([.year, .month], from: date)
         let current = calendar.dateComponents([.year, .month], from: now)
@@ -29,6 +76,10 @@ extension ThreadRowFormatting {
     }
 
     public func groupTitle(_ group: ThreadDateGroup, now: Date) -> String {
+        groupTitle(group, currentYear: calendar.component(.year, from: now))
+    }
+
+    func groupTitle(_ group: ThreadDateGroup, currentYear: Int) -> String {
         switch group {
         case .today: return String(localized: "Today")
         case .yesterday: return String(localized: "Yesterday")
@@ -36,7 +87,7 @@ extension ThreadRowFormatting {
         case .thisMonth: return String(localized: "This month")
         case .month(let year, let month):
             guard let date = calendar.date(from: DateComponents(year: year, month: month, day: 15)) else { return "" }
-            var style = year == calendar.component(.year, from: now)
+            var style = year == currentYear
                 ? Date.FormatStyle().month(.wide) : Date.FormatStyle().month(.wide).year()
             style.calendar = calendar
             style.locale = locale
@@ -81,15 +132,18 @@ public struct ThreadListGroups: Sendable, Equatable {
 
     public static func make(rows: [ThreadRow], format: ThreadRowFormatting, now: Date,
                             date: (ThreadRow) -> Date = { $0.sortAt }) -> ThreadListGroups {
+        guard !rows.isEmpty else { return .none }
+        let clock = ThreadDateGroupClock(calendar: format.calendar, now: now)
         var headers: [Header] = []
         var seen = Set<ThreadDateGroup>()
         var i = 0
         while i < rows.count {
-            let group = format.dateGroup(date(rows[i]), now: now)
+            let group = clock.dateGroup(date(rows[i]))
             if group != .today, seen.insert(group).inserted {
-                headers.append(Header(group: group, title: format.groupTitle(group, now: now), row: i))
+                headers.append(Header(group: group, title: format.groupTitle(group, currentYear: clock.currentYear),
+                                      row: i))
             }
-            guard let start = format.groupStart(group, now: now) else { break }
+            guard let start = clock.groupStart(group) else { break }
             var low = i + 1, high = rows.count
             while low < high {
                 let mid = (low + high) / 2
@@ -135,6 +189,12 @@ public struct ThreadListGroups: Sendable, Equatable {
                                  to new: ThreadListGroups) -> ThreadListChange {
         guard case .update(let edit) = change else { return .reload }
         if old.isEmpty, new.isEmpty { return change }
+        if old == new, edit.removed.isEmpty, edit.inserted.isEmpty {
+            if edit.reconfigured.isEmpty { return .none }
+            var reconfigured = IndexSet()
+            for row in edit.reconfigured { reconfigured.insert(old.displayIndex(ofRow: row)) }
+            return .update(ThreadListEdit(reconfigured: reconfigured))
+        }
         var removed = IndexSet(), inserted = IndexSet(), reconfigured = IndexSet()
         for row in edit.removed { removed.insert(old.displayIndex(ofRow: row)) }
         for row in edit.inserted { inserted.insert(new.displayIndex(ofRow: row)) }

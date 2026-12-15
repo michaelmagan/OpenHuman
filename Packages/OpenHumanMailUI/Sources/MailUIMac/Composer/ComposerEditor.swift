@@ -174,6 +174,8 @@ public struct ComposerEditor: NSViewRepresentable {
         private var images: [String: InlineImageContent] = [:]
 
         var keymapRevision = -1
+        private var mentionMayBeDismissed = false
+        private(set) var fullTextTriggerReads = 0
 
         init(session: ComposeSession, manager: ComposeManager) {
             self.session = session
@@ -194,14 +196,19 @@ public struct ComposerEditor: NSViewRepresentable {
                 if let panel = session.aiPanel { panel.close() } else { onClose() }
             }
             text.onFiles = { urls in session.attach(urls) }
-            text.onTyped = { [weak self] string, caret in self?.typed(string, caret: caret, in: text) }
-            text.pickerKeys = { key in
+            text.onTypedCaret = { [weak self, weak text] caret in
+                guard let text else { return }
+                self?.typed(caret: caret, in: text)
+            }
+            text.pickerKeys = { [weak self] key in
                 if let mention = session.mentionPicker {
                     switch key {
                     case .up: mention.moveCursor(by: -1)
                     case .down: mention.moveCursor(by: 1)
                     case .choose: return mention.confirm()
-                    case .close: session.dismissMention()
+                    case .close:
+                        self?.mentionMayBeDismissed = true
+                        session.dismissMention()
                     }
                     return true
                 }
@@ -315,10 +322,11 @@ public struct ComposerEditor: NSViewRepresentable {
                 DispatchQueue.main.async { [weak text] in text?.revealCaretInEnclosingScrollViews() }
             }
             if session.snippetTriggerRange != nil {
-                session.updateSnippetTrigger(SnippetTrigger.pendingQuery(in: text.string, caret: text.selectedRange().location))
+                session.updateSnippetTrigger(ComposerTriggerScanner.snippetPendingQuery(in: text,
+                                                                                        caret: text.selectedRange().location))
             }
             if session.mentionPicker != nil, !text.hasMarkedText() {
-                session.updateMention(in: text.string, caret: text.selectedRange().location, mayOpen: false)
+                updateMention(caret: text.selectedRange().location, in: text, mayOpen: false)
             }
         }
 
@@ -327,10 +335,11 @@ public struct ComposerEditor: NSViewRepresentable {
             publishFormat(text)
             text.followCaretDate()
             if session.mentionPicker != nil, !text.hasMarkedText() {
-                session.updateMention(in: text.string, caret: text.selectedRange().location, mayOpen: false)
+                updateMention(caret: text.selectedRange().location, in: text, mayOpen: false)
             }
             guard session.snippetTriggerRange != nil else { return }
-            session.updateSnippetTrigger(SnippetTrigger.pendingQuery(in: text.string, caret: text.selectedRange().location))
+            session.updateSnippetTrigger(ComposerTriggerScanner.snippetPendingQuery(in: text,
+                                                                                    caret: text.selectedRange().location))
         }
 
         public func textDidEndEditing(_ notification: Notification) {
@@ -393,9 +402,22 @@ public struct ComposerEditor: NSViewRepresentable {
             floatingBar.hide()
         }
 
-        private func typed(_ string: String, caret: Int, in text: ComposerTextView) {
-            session.updateMention(in: string, caret: caret, mayOpen: true)
-            switch SnippetTrigger.detect(in: string, caret: caret, shortcuts: session.snippetShortcuts) {
+        private func updateMention(caret: Int, in text: ComposerTextView, mayOpen: Bool) {
+            guard let pending = ComposerTriggerScanner.mentionPending(in: text, caret: caret), !pending.query.isEmpty else {
+                if session.mentionPicker != nil || mentionMayBeDismissed {
+                    mentionMayBeDismissed = false
+                    session.updateMention(in: "", caret: 0, mayOpen: false)
+                }
+                return
+            }
+            mentionMayBeDismissed = true
+            fullTextTriggerReads += 1
+            session.updateMention(in: text.string, caret: caret, mayOpen: mayOpen)
+        }
+
+        private func typed(caret: Int, in text: ComposerTextView) {
+            updateMention(caret: caret, in: text, mayOpen: true)
+            switch ComposerTriggerScanner.snippetDetect(in: text, caret: caret, shortcuts: session.snippetShortcuts) {
             case .openPicker(let range, let query):
                 if session.snippetPicker == nil { session.openSnippetPicker(replacing: range, query: query) }
             case .expand(let range, let shortcut):
@@ -513,7 +535,7 @@ extension ComposerEditor.Coordinator: ComposeTextEditing {
 
     public func placeCaret(at offset: Int) {
         guard let textView else { return }
-        let at = min(max(0, offset), (textView.string as NSString).length)
+        let at = min(max(0, offset), textView.textStorage?.length ?? 0)
         textView.setSelectedRange(NSRange(location: at, length: 0))
     }
 }
