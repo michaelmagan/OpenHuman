@@ -3,6 +3,7 @@ import AppKit
 @MainActor
 enum OverlayInputLineKeeper {
     private final class Watch {
+        weak var host: NSView?
         weak var field: NSTextField?
         var tokens: [NSObjectProtocol] = []
         var lastGood: NSRect?
@@ -12,12 +13,16 @@ enum OverlayInputLineKeeper {
         }
     }
 
-    private static let watches = NSMapTable<NSView, Watch>.weakToStrongObjects()
+    private static var watches: [ObjectIdentifier: Watch] = [:]
     private static var keeping = false
 
+    static var watchCount: Int { watches.count }
+
     static func watch(_ field: NSTextField) {
-        guard let host = field.superview, watches.object(forKey: host) == nil else { return }
+        prune()
+        guard let host = field.superview, watches[ObjectIdentifier(host)] == nil else { return }
         let watch = Watch()
+        watch.host = host
         watch.field = field
         let center = NotificationCenter.default
         host.postsFrameChangedNotifications = true
@@ -30,19 +35,29 @@ enum OverlayInputLineKeeper {
         })
         watch.tokens.append(center.addObserver(forName: changed, object: field, queue: nil) { [weak host] _ in
             MainActor.assumeIsolated {
-                guard !keeping, let host, let field = watches.object(forKey: host)?.field, field.superview === host,
+                guard !keeping, let host, let field = watching(host)?.field, field.superview === host,
                       host.frame.height == field.intrinsicContentSize.height else { return }
                 keeping = true
                 defer { keeping = false }
                 fill(host, with: field)
             }
         })
-        watches.setObject(watch, forKey: host)
+        watches[ObjectIdentifier(host)] = watch
         keep(host)
     }
 
+    /// Drops watches whose host or field is gone; releasing a watch removes its observers.
+    static func prune() {
+        watches = watches.filter { $0.value.host != nil && $0.value.field != nil }
+    }
+
+    private static func watching(_ host: NSView) -> Watch? {
+        guard let watch = watches[ObjectIdentifier(host)], watch.host === host else { return nil }
+        return watch
+    }
+
     private static func keep(_ host: NSView) {
-        guard !keeping, let watch = watches.object(forKey: host), let field = watch.field, field.superview === host
+        guard !keeping, let watch = watching(host), let field = watch.field, field.superview === host
         else { return }
         let line = field.intrinsicContentSize.height
         let frame = host.frame
