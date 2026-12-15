@@ -82,6 +82,99 @@ import Testing
         await engine.stop()
     }
 
+    @Test func noPollsOrDrainsRunWhileOfflineAndOneRunsWhenTheNetworkReturns() async throws {
+        let h = try await EngineHarness()
+        let system = TestSystemEvents()
+        let engine = h.engine(systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let drainer = try #require(await engine.drainer(for: h.account))
+        let events = EngineEvents(engine)
+        let runs = await runtime.syncer.runCount
+        let listHistory = await h.gmail.callCount(.listHistory)
+
+        system.send(.networkReachable(false))
+        try await eventually("offline") {
+            if case .offline? = engine.connectivity.current[h.account] { return true }
+            return false
+        }
+        h.clock.advance(by: .seconds(60))
+        try await eventually("the poll is skipped until the liveness run") {
+            await runtime.nextPollAt == h.clock.now.addingTimeInterval(900)
+        }
+        h.clock.advance(by: .seconds(120))
+        h.clock.advance(by: .seconds(600))
+        #expect(await runtime.syncer.runCount == runs)
+        #expect(await h.gmail.callCount(.listHistory) == listHistory)
+        #expect(try h.store.syncStatus(account: h.account).consecutiveFailures == 0)
+
+        let skips = await drainer.offlineSkips
+        let passes = await drainer.passes
+        let receipt = try await engine.perform(.archive([try h.ref(h.threads[0])]), origin: .app)
+        let op = receipt.operationIDs[0]
+        try await eventually("the drainer is poked and skips") { await drainer.offlineSkips > skips }
+        #expect(await drainer.passes == passes)
+        #expect(try h.store.operation(op)?.status == .pending)
+        #expect(await h.gmail.callCount(.batchModify) == 0)
+
+        system.send(.networkReachable(true))
+        try await eventually("applied once the network is back") { try h.store.operation(op)?.status == .succeeded }
+        try await eventually("one sync once the network is back") {
+            let ran = await runtime.syncer.runCount == runs + 1
+            let armed = await runtime.nextPollAt == h.clock.now.addingTimeInterval(60)
+            return ran && armed
+        }
+        #expect(await drainer.passes > passes)
+        #expect(await h.gmail.callCount(.batchModify) == 1)
+        #expect(!events.all.contains { if case .syncFailed = $0 { return true } else { return false } })
+        await engine.stop()
+    }
+
+    @Test func whileOfflineOneLivenessRunGoesOutEveryFifteenMinutes() async throws {
+        let h = try await EngineHarness()
+        let system = TestSystemEvents()
+        let engine = h.engine(systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let runs = await runtime.syncer.runCount
+        let listHistory = await h.gmail.callCount(.listHistory)
+
+        system.send(.networkReachable(false))
+        try await eventually("offline") {
+            if case .offline? = engine.connectivity.current[h.account] { return true }
+            return false
+        }
+        await h.gmail.failNext(.listHistory, with: .transport(.notConnected), count: 2)
+        h.clock.advance(by: .seconds(60))
+        try await eventually("the poll is skipped until the liveness run") {
+            await runtime.nextPollAt == h.clock.now.addingTimeInterval(900)
+        }
+        h.clock.advance(by: .seconds(899))
+        #expect(await runtime.syncer.runCount == runs)
+
+        h.clock.advance(by: .seconds(1))
+        try await eventually("one liveness run, then the failure backoff") {
+            let failed = await runtime.failedRuns == 1
+            let armed = await runtime.nextPollAt == h.clock.now.addingTimeInterval(120)
+            return failed && armed
+        }
+        #expect(await runtime.syncer.runCount == runs + 1)
+
+        h.clock.advance(by: .seconds(120))
+        try await eventually("skipped again until the next liveness run") {
+            await runtime.nextPollAt == h.clock.now.addingTimeInterval(780)
+        }
+        #expect(await runtime.syncer.runCount == runs + 1)
+
+        h.clock.advance(by: .seconds(780))
+        try await eventually("the second liveness run") { await runtime.failedRuns == 2 }
+        #expect(await runtime.syncer.runCount == runs + 2)
+        #expect(await h.gmail.callCount(.listHistory) == listHistory + 2)
+        await engine.stop()
+    }
+
     @Test func aSuccessfulSyncResumesAnOutboxPausedByARefusedWrite() async throws {
         let h = try await EngineHarness()
         let engine = h.engine()
@@ -152,6 +245,63 @@ import Testing
         }
         #expect(try h.store.operation(receipt.operationIDs[0])?.lastErrorCode == "not_applied_outside_app")
         #expect(await h.serverLabels(ofThread: h.threads[0]).contains("INBOX"))
+        await engine.stop()
+    }
+
+    @Test func activationDoesNotRefreshFreshLabels() async throws {
+        let h = try await EngineHarness()
+        let system = TestSystemEvents()
+        let engine = h.engine(schedulers: [], systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let base = await h.gmail.callCount(.listLabels)
+        try #require(base > 0)
+
+        system.send(.didResignActive)
+        for run in 2...6 {
+            system.send(.didBecomeActive)
+            system.send(.didResignActive)
+            try await h.waitForSyncs(engine, run)
+            try await eventually("activation label refresh settled") {
+                guard await !runtime.active else { return false }
+                return await engine.activationLabelRefreshes.isEmpty
+            }
+        }
+
+        #expect(await h.gmail.callCount(.listLabels) == base)
+        await engine.stop()
+    }
+
+    @Test func activationRefreshesStaleLabelsOnce() async throws {
+        let h = try await EngineHarness()
+        let recorder = RecordingGmail(h.gmail)
+        let system = TestSystemEvents()
+        let engine = h.engine(schedulers: [], factory: FixedGmailFactory(api: recorder), systemEvents: system)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let runtime = try #require(await engine.runtime(for: h.account))
+        let base = await h.gmail.callCount(.listLabels)
+        let gate = AsyncGate()
+        recorder.setHook { call, count in
+            if call.method == .listLabels && count == base + 1 { await gate.wait() }
+        }
+
+        h.clock.advance(by: .seconds(601))
+        system.send(.didBecomeActive)
+        system.send(.didBecomeActive)
+        system.send(.didResignActive)
+        do {
+            defer { gate.open() }
+            try await eventually("both activations handled while the stale refresh is held") {
+                let active = await runtime.active
+                return !active && gate.waiting == 1
+            }
+        }
+
+        try await h.waitForSyncs(engine, 2)
+        try await eventually("activation label refresh settled") { await engine.activationLabelRefreshes.isEmpty }
+        #expect(await h.gmail.callCount(.listLabels) == base + 1)
         await engine.stop()
     }
 

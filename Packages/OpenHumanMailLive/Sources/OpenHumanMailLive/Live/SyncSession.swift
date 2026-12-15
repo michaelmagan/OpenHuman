@@ -216,7 +216,7 @@ public final class SyncSession: Sendable {
             }
             let fromAccounts = Task {
                 do {
-                    for try await accounts in store.observeAccounts().values() { merge.accountsChanged(accounts.map(\.id)) }
+                    for try await accounts in store.observeAccounts().values() { merge.accountsChanged(accounts) }
                 } catch {}
             }
             continuation.onTermination = { _ in
@@ -293,44 +293,73 @@ public final class SyncMetricsRegistry: Sendable {
     }
 }
 
-private final class ConnectivityMerge: Sendable {
+final class ConnectivityMerge: Sendable {
     private struct State {
         var engine: [AccountID: AccountConnectivity] = [:]
-        var accounts: [AccountID] = []
+        var rows: [AccountID: AccountStatus] = [:]
+        var statuses: [AccountID: SyncStatus] = [:]
         var watchers: [AccountID: Task<Void, Never>] = [:]
         var last: [AccountID: ConnectivityState]?
         var stopped = false
     }
     private let state = Mutex(State())
     private let serial = Mutex(())
-    private let store: MailStore
+    private let readStatus: @Sendable (AccountID) -> SyncStatus?
+    private let observeStatus: @Sendable (AccountID) -> AsyncThrowingStream<SyncStatus, Error>
     private let publish: @Sendable ([AccountID: ConnectivityState]) -> Void
 
-    init(store: MailStore, publish: @escaping @Sendable ([AccountID: ConnectivityState]) -> Void) {
-        self.store = store
+    init(readStatus: @escaping @Sendable (AccountID) -> SyncStatus?,
+         observeStatus: @escaping @Sendable (AccountID) -> AsyncThrowingStream<SyncStatus, Error>,
+         publish: @escaping @Sendable ([AccountID: ConnectivityState]) -> Void) {
+        self.readStatus = readStatus
+        self.observeStatus = observeStatus
         self.publish = publish
+    }
+
+    convenience init(store: MailStore, publish: @escaping @Sendable ([AccountID: ConnectivityState]) -> Void) {
+        self.init(readStatus: { try? store.syncStatus(account: $0) },
+                  observeStatus: { store.observeSyncStatus(account: $0).values() },
+                  publish: publish)
     }
 
     func engineChanged(_ states: [AccountID: AccountConnectivity]) { recompute { $0.engine = states } }
 
-    func storeChanged() { recompute { _ in } }
+    func accountsChanged(_ items: [AccountItem]) {
+        let rows = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.status) })
+        // The accounts stream delivers snapshots in order. Seed new accounts before publishing them, outside both locks.
+        let added: [AccountID]? = state.withLock { s in
+            guard !s.stopped else { return nil }
+            return rows.keys.filter { s.rows[$0] == nil }
+        }
+        guard let added else { return }
+        var seeds: [AccountID: SyncStatus] = [:]
+        for id in added { seeds[id] = readStatus(id) }
 
-    func accountsChanged(_ ids: [AccountID]) {
-        let store = self.store
+        let observeStatus = self.observeStatus
+        var removed: [Task<Void, Never>] = []
         recompute { s in
-            guard !s.stopped else { return }
-            s.accounts = ids
-            for (id, task) in s.watchers where !ids.contains(id) {
-                task.cancel()
+            s.rows = rows
+            for (id, task) in s.watchers where rows[id] == nil {
+                removed.append(task)
                 s.watchers[id] = nil
+                s.statuses[id] = nil
             }
-            for id in ids where s.watchers[id] == nil {
+            for id in added {
+                s.statuses[id] = seeds[id]
                 s.watchers[id] = Task { [weak self] in
                     do {
-                        for try await _ in store.observeSyncStatus(account: id).values() { self?.storeChanged() }
+                        for try await status in observeStatus(id) { self?.statusChanged(id, status) }
                     } catch {}
                 }
             }
+        }
+        for task in removed { task.cancel() }
+    }
+
+    private func statusChanged(_ id: AccountID, _ status: SyncStatus) {
+        recompute { s in
+            guard !Task.isCancelled, s.rows[id] != nil else { return }
+            s.statuses[id] = status
         }
     }
 
@@ -344,26 +373,20 @@ private final class ConnectivityMerge: Sendable {
         for task in watchers { task.cancel() }
     }
 
-    // Why: an engine change and a store change recompute from different tasks; unserialized, the one that read the store
-    // first could publish last and leave the status area on a stale state that later identical recomputes never replace
+    // Engine and store observations arrive from different tasks. Serialize recomputation and publication so an older
+    // snapshot cannot publish after a newer one and remain visible until the next connectivity change.
     private func recompute(_ change: (inout State) -> Void) {
         serial.withLock { _ in recomputeSerially(change) }
     }
 
     private func recomputeSerially(_ change: (inout State) -> Void) {
-        let ids = state.withLock { s -> [AccountID] in
-            change(&s)
-            return s.accounts
-        }
-        let rows = (try? store.accounts()) ?? []
-        var statuses: [AccountID: SyncStatus] = [:]
-        for id in ids { statuses[id] = try? store.syncStatus(account: id) }
         let next: [AccountID: ConnectivityState]? = state.withLock { s in
             guard !s.stopped else { return nil }
+            change(&s)
             var mapped: [AccountID: ConnectivityState] = [:]
-            for id in ids where s.accounts.contains(id) {
-                mapped[id] = SyncSession.connectivityState(s.engine[id], status: statuses[id],
-                                                           accountStatus: rows.first { $0.id == id }?.status)
+            for (id, accountStatus) in s.rows {
+                mapped[id] = SyncSession.connectivityState(s.engine[id], status: s.statuses[id],
+                                                           accountStatus: accountStatus)
             }
             if mapped.isEmpty, s.last == nil { return nil }
             guard mapped != s.last else { return nil }
