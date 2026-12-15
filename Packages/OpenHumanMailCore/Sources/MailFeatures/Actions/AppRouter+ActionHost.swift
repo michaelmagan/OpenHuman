@@ -24,8 +24,7 @@ extension AppRouter: ActionHost {
         c.location = active.location
         c.searchOpen = active.searchOpen
         let list = active.list
-        let rows = list?.rows ?? []
-        c.hasRows = !rows.isEmpty
+        c.hasRows = !(list?.rows.isEmpty ?? true)
         c.checkedCount = active.selection.checked.count
         switch active.mode {
         case .reader:
@@ -40,7 +39,7 @@ extension AppRouter: ActionHost {
         case .list:
             c.scope = active.location.map { if case .reviewQueue = $0 { true } else { false } } == true ? .review : .list
             c.focusedThread = list?.cursor
-            c.selection = active.selection.targets(cursor: list?.cursor, order: rows.map(\.id))
+            c.selection = active.selection.targets(cursor: c.focusedThread, in: list)
         }
         if c.sender == nil, let focused = c.focusedThread, let row = list?.row(for: focused) {
             c.sender = row.participants.first { !$0.isMe }?.email.lowercased()

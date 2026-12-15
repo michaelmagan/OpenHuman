@@ -101,6 +101,41 @@ import Testing
         #expect(await f.run(.clearChecks) == false, "Esc passes on when nothing is checked")
     }
 
+    @Test func theRouterUsesAccountChecksWithAnUnattachedList() async throws {
+        let f = ActionFixture()
+        await f.loaded(10)
+        let state = try #require(f.router.active)
+        let list = try #require(state.list)
+        let keys = list.rows.map(\.id)
+        let target = keys[2]
+        let listOnly = keys[5]
+        #expect(list.selection !== state.selection)
+        #expect(list.toggleCheck(listOnly))
+        list.setCursor(target)
+        #expect(f.router.perform(.toggleCheck))
+        #expect(state.selection.checked == [target])
+        #expect(list.actionTargets == [listOnly])
+
+        let stale = ThreadKey(account: target.account, rowID: target.rowID, gmailThreadID: GmailThreadID("stale"))
+        state.selection.restoreChecked([stale])
+        list.setCursor(keys[0])
+        let context = f.router.actionContext()
+        #expect(context.focusedThread == keys[0])
+        #expect(context.checkedCount == 1)
+        #expect(context.selection == [target])
+        #expect(context.selection.map(\.gmailThreadID) == [target.gmailThreadID])
+
+        #expect(f.router.perform(.markDone))
+        #expect(list.row(for: target) == nil)
+        #expect(list.row(for: listOnly) != nil)
+        #expect(state.selection.checked.isEmpty)
+        #expect(list.selection.checked == [listOnly])
+        await f.registry.lastTask?.value
+        let entry = try #require(f.env.undo?.stack.last)
+        #expect(entry.threads == [target])
+        #expect(entry.threads.map(\.gmailThreadID) == [target.gmailThreadID])
+    }
+
     @Test func anActionOnTheOpenConversationKeepsTheChecks() async throws {
         let f = ActionFixture()
         await f.loaded(10)
