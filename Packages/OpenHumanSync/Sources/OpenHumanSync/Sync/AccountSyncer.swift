@@ -523,8 +523,8 @@ public actor AccountSyncer {
             unexplainedDeleted.append(id)
         }
         if !unexplainedDeleted.isEmpty {
-            if unexplainedDeleted.contains(where: { batch.draftTouchedMessageIDs.contains($0) })
-                || (try deletesADraft(unexplainedDeleted)) {
+            if try unexplainedDeleted.contains(where: { batch.draftTouchedMessageIDs.contains($0) })
+                || deletesADraft(unexplainedDeleted) {
                 resolution.needsDraftRefresh = true
             }
         }
