@@ -17,7 +17,7 @@ public struct MailCommands: Commands {
     public var body: some Commands {
         let router = router()
         CommandGroup(replacing: .newItem) {
-            MenuItems(descriptors: Self.fileMenuIDs.compactMap(ActionCatalog.descriptor), router: router)
+            MenuItems(descriptors: Self.fileMenuDescriptors, router: router)
         }
         CommandMenu("Message") {
             MenuItems(descriptors: Self.messageMenuComposeDescriptors, router: router)
@@ -30,8 +30,8 @@ public struct MailCommands: Commands {
             MenuItems(descriptors: Self.menuDescriptors(.navigation), router: router)
             if let router, router.showsAccountSwitcher {
                 Divider()
-                ForEach(Array(router.accounts.enumerated()), id: \.element.id) { position, state in
-                    if position < 9, let descriptor = ActionCatalog.descriptor(.switchToAccount(position + 1)) {
+                ForEach(Array(router.accounts.prefix(9).enumerated()), id: \.element.id) { position, state in
+                    if let descriptor = Self.switchAccountDescriptors[position] {
                         MenuItem(descriptor: descriptor, router: router,
                                  title: state.account.alias ?? state.account.displayName ?? state.account.email)
                     }
@@ -39,7 +39,7 @@ public struct MailCommands: Commands {
             }
         }
         CommandGroup(replacing: .printItem) {
-            if let descriptor = ActionCatalog.descriptor(.printConversation) {
+            if let descriptor = Self.printConversationDescriptor {
                 MenuItem(descriptor: descriptor, router: router)
             }
         }
@@ -48,9 +48,9 @@ public struct MailCommands: Commands {
         }
         let themes = themes()
         CommandGroup(after: .sidebar) {
-            MenuItems(descriptors: Self.menuDescriptors(.view).filter { !Self.isMessageItem($0) }, router: router)
+            MenuItems(descriptors: Self.viewNonMessageDescriptors, router: router)
             Divider()
-            MenuItems(descriptors: Self.menuDescriptors(.view).filter(Self.isMessageItem), router: router)
+            MenuItems(descriptors: Self.viewMessageDescriptors, router: router)
             if let themes {
                 Divider()
                 AppearanceMenu(themes: themes, router: router)
@@ -59,21 +59,31 @@ public struct MailCommands: Commands {
         }
     }
 
+    private static let menuDescriptorsByCategory: [ActionCategory: [ActionDescriptor]] = Dictionary(
+        uniqueKeysWithValues: ActionCategory.allCases.map { category in
+            (category, ActionCatalog.descriptors(in: category).filter(\.appearsInMenu))
+        })
+
     public static func menuDescriptors(_ category: ActionCategory) -> [ActionDescriptor] {
-        ActionCatalog.descriptors(in: category).filter(\.appearsInMenu)
+        menuDescriptorsByCategory[category] ?? []
     }
 
     static let fileMenuIDs: [ActionID] = [.compose, .composeInWindow]
+    static let fileMenuDescriptors: [ActionDescriptor] = fileMenuIDs.compactMap(ActionCatalog.descriptor)
+    static let printConversationDescriptor: ActionDescriptor? = ActionCatalog.descriptor(.printConversation)
+    static let switchAccountDescriptors: [ActionDescriptor?] = (1...9).map { ActionCatalog.descriptor(.switchToAccount($0)) }
 
     static func isComposerItem(_ descriptor: ActionDescriptor) -> Bool { descriptor.scopes == [.composer] }
 
-    static var messageMenuComposeDescriptors: [ActionDescriptor] {
+    static let messageMenuComposeDescriptors: [ActionDescriptor] =
         menuDescriptors(.compose).filter { !fileMenuIDs.contains($0.id) && !isComposerItem($0) }
-    }
 
-    static var formatMenuDescriptors: [ActionDescriptor] { menuDescriptors(.compose).filter(isComposerItem) }
+    static let formatMenuDescriptors: [ActionDescriptor] = menuDescriptors(.compose).filter(isComposerItem)
 
     static func isMessageItem(_ descriptor: ActionDescriptor) -> Bool { descriptor.scopes == [.reader] }
+
+    static let viewNonMessageDescriptors: [ActionDescriptor] = menuDescriptors(.view).filter { !isMessageItem($0) }
+    static let viewMessageDescriptors: [ActionDescriptor] = menuDescriptors(.view).filter(isMessageItem)
 
     public static func keyboardShortcut(for descriptor: ActionDescriptor) -> KeyboardShortcut? {
         guard let binding = descriptor.menuKeyEquivalent, case .character = binding.chords[0].key else { return nil }

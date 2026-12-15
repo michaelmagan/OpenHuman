@@ -2,13 +2,21 @@ import MailFeatures
 import MailModel
 import SwiftUI
 
-struct ThreadRowView: View {
+struct ThreadRowView: View, Equatable {
     let row: ThreadRow
     let chips: [ThreadRowChip]
     let location: MailLocation
     let formatting: ThreadRowFormatting
     @ScaledMetric(relativeTo: .body) private var dotSize: CGFloat = 9
     @Environment(\.touch) private var theme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
+
+    nonisolated static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
+        lhs.row == rhs.row && lhs.chips == rhs.chips && lhs.location == rhs.location
+            && lhs.formatting.calendar == rhs.formatting.calendar
+            && lhs.formatting.locale == rhs.formatting.locale
+    }
 
     var body: some View {
         let now = Date()
@@ -56,8 +64,8 @@ struct ThreadRowView: View {
                 .padding(.leading, theme.gutter + theme.tokens.space1)
         }
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(formatting.accessibilityLabel(row, chips: chips, location: location, now: now))
+        .modifier(RowAccessibilityModifier(enabled: voiceOverEnabled || switchControlEnabled, row: row, chips: chips,
+                                           location: location, formatting: formatting, now: now))
     }
 
     private var senderLine: Text {
@@ -81,7 +89,8 @@ struct ChipRow: View {
 
     var body: some View {
         HStack(spacing: theme.tokens.space2) {
-            ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+            ForEach(chips.indices, id: \.self) { index in
+                let chip = chips[index]
                 let tint = tint(chip)
                 Text(chip.title)
                     .font(theme.chip)
@@ -103,6 +112,26 @@ struct ChipRow: View {
         case .label: theme.labelColor(chip.color)
         case .returned: theme.textLink
         case .gmailImportant, .category, .overflow: nil
+        }
+    }
+}
+
+private struct RowAccessibilityModifier: ViewModifier {
+    let enabled: Bool
+    let row: ThreadRow
+    let chips: [ThreadRowChip]
+    let location: MailLocation
+    let formatting: ThreadRowFormatting
+    let now: Date
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(formatting.accessibilityLabel(row, chips: chips, location: location, now: now))
+        } else {
+            content
+                .accessibilityElement(children: .combine)
         }
     }
 }

@@ -14,6 +14,7 @@ public final class ComposerTextView: NSTextView {
     public var onEscape: (() -> Void)?
     public var onFiles: (([URL]) -> Void)?
     public var onTyped: ((String, Int) -> Void)?
+    var onTypedCaret: ((Int) -> Void)?
     public var pickerKeys: ((PickerKey) -> Bool)?
     public var suggestionKeys: ((InstantReplyModel.Key) -> Bool)?
     public var onInlineImageFile: ((URL) -> InlineImageRef?)?
@@ -369,7 +370,9 @@ public final class ComposerTextView: NSTextView {
         super.insertText(string, replacementRange: replacementRange)
         guard !hasMarkedText() else { return }
         if Self.typed(string) == " " { autoListAfterSpace() }
-        onTyped?(self.string, selectedRange().location)
+        let caret = selectedRange().location
+        onTypedCaret?(caret)
+        if let onTyped { onTyped(self.string, caret) }
     }
 
     static func typed(_ value: Any) -> String? {

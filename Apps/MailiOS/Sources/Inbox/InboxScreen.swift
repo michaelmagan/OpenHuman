@@ -16,7 +16,7 @@ struct InboxScreen: View {
                     LocationHeader(title: title) { phone.goToFirstTab() }
                 }
                 if let list = phone.list {
-                    rows(list)
+                    InboxRowList(phone: phone, list: list, reduceMotion: reduceMotion)
                 }
             }
             .padding(.bottom, phone.chromeHeight + theme.tokens.space4)
@@ -27,22 +27,32 @@ struct InboxScreen: View {
         .background(theme.window)
         .accessibilityIdentifier("inbox.list")
     }
+}
 
-    @ViewBuilder
-    private func rows(_ list: ThreadListModel) -> some View {
+private struct InboxRowList: View {
+    let phone: PhoneMail
+    let list: ThreadListModel
+    let reduceMotion: Bool
+
+    var body: some View {
         if list.state == .loaded, list.rows.isEmpty {
             EmptyListView(isSplit: phone.showsSplitStrip, isSearch: phone.isSearching)
         } else if case .failed(let reason) = list.state {
             EmptyListView(isSplit: false, isSearch: false, failure: reason)
         }
-        ForEach(Array(list.rows.enumerated()), id: \.element.id) { index, row in
+        ForEach(list.rows) { row in
             SwipeRow(phone: phone, row: row) {
                 ThreadRowView(row: row, chips: list.chips(for: row), location: list.location,
                               formatting: phone.formatting)
+                    .equatable()
             }
             .transition(reduceMotion ? AnyTransition.opacity
                         : .asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
-            .onAppear { list.visibleRowsDidChange(lastVisibleIndex: index) }
+            .onAppear {
+                if let index = list.index(of: row.id) {
+                    list.visibleRowsDidChange(lastVisibleIndex: index)
+                }
+            }
         }
     }
 }

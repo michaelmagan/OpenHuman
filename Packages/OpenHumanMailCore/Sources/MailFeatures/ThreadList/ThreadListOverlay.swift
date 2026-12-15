@@ -92,7 +92,11 @@ public struct OptimisticEffect: Sendable, Equatable {
     }
 
     public var isEmpty: Bool { hidden.isEmpty && patches.isEmpty }
-    var keys: Set<ThreadKey> { hidden.union(patches.keys) }
+    var keys: Set<ThreadKey> {
+        if hidden.isEmpty { return Set(patches.keys) }
+        if patches.isEmpty { return hidden }
+        return hidden.union(patches.keys)
+    }
 
     public static func of(_ command: MailCommand, in location: MailLocation,
                           labelRows: [GmailLabelID: Int64] = [:]) -> OptimisticEffect {
@@ -209,11 +213,21 @@ public struct ThreadListOverlay: Sendable {
     }
 
     public var hiddenKeys: Set<ThreadKey> {
-        entries.reduce(into: Set<ThreadKey>()) { $0.formUnion($1.hidden) }
+        if entries.isEmpty { return [] }
+        if entries.count == 1 { return entries[0].hidden }
+        return entries.reduce(into: Set<ThreadKey>()) { $0.formUnion($1.hidden) }
+    }
+
+    var hiddenCount: Int {
+        if entries.isEmpty { return 0 }
+        if entries.count == 1 { return entries[0].hidden.count }
+        return hiddenKeys.count
     }
 
     public var touchedKeys: Set<ThreadKey> {
-        entries.reduce(into: Set<ThreadKey>()) { set, entry in
+        if entries.isEmpty { return [] }
+        if entries.count == 1, entries[0].patches.isEmpty { return entries[0].hidden }
+        return entries.reduce(into: Set<ThreadKey>()) { set, entry in
             set.formUnion(entry.hidden)
             set.formUnion(entry.patches.keys)
         }
@@ -322,21 +336,66 @@ public struct ThreadListOverlay: Sendable {
         guard !entries.isEmpty || !localReads.isEmpty else { return (rows, 0) }
         let hidden = hiddenKeys
         var patches: [ThreadKey: RowPatch] = [:]
-        for entry in entries {
-            for (key, patch) in entry.patches { patches[key] = patches[key].map { $0.merged(with: patch) } ?? patch }
+        if !entries.isEmpty {
+            for entry in entries {
+                for (key, patch) in entry.patches {
+                    patches[key] = patches[key].map { $0.merged(with: patch) } ?? patch
+                }
+            }
         }
-        var result: [ThreadRow] = []
-        result.reserveCapacity(rows.count)
+        // Copy-on-write: avoid allocating a new [ThreadRow] when no row is hidden or modified.
+        if hidden.isEmpty {
+            var result: [ThreadRow]?
+            for i in rows.indices {
+                let row = rows[i]
+                let readChanged = !localReads.isEmpty && row.isUnread
+                    && localReads[row.id].map { row.lastMessageAt <= $0 } == true
+                let patch = patches.isEmpty ? nil : patches[row.id]
+                guard readChanged || patch != nil else { continue }
+                let base = readChanged ? RowPatch(isUnread: false).applied(to: row) : row
+                let updated = patch.map { $0.applied(to: base) } ?? base
+                if updated != row {
+                    if result == nil { result = rows }
+                    result![i] = updated
+                }
+            }
+            return (result ?? rows, 0)
+        }
+        var result: [ThreadRow]?
         var hiddenCount = 0
-        for row in rows {
+        for i in rows.indices {
+            let row = rows[i]
             if hidden.contains(row.id) {
+                if result == nil {
+                    var kept: [ThreadRow] = []
+                    kept.reserveCapacity(rows.count - 1)
+                    kept.append(contentsOf: rows[0..<i])
+                    result = kept
+                }
                 hiddenCount += 1
                 continue
             }
-            let base = localReads.isEmpty ? row : locallyRead(row)
-            result.append(patches[row.id].map { $0.applied(to: base) } ?? base)
+            let readChanged = !localReads.isEmpty && row.isUnread
+                && localReads[row.id].map { row.lastMessageAt <= $0 } == true
+            let patch = patches.isEmpty ? nil : patches[row.id]
+            let updated: ThreadRow
+            if readChanged || patch != nil {
+                let base = readChanged ? RowPatch(isUnread: false).applied(to: row) : row
+                updated = patch.map { $0.applied(to: base) } ?? base
+            } else {
+                updated = row
+            }
+            if result != nil {
+                result!.append(updated)
+            } else if (readChanged || patch != nil) && updated != row {
+                var kept: [ThreadRow] = []
+                kept.reserveCapacity(rows.count)
+                kept.append(contentsOf: rows[0..<i])
+                kept.append(updated)
+                result = kept
+            }
         }
-        return (result, hiddenCount)
+        return (result ?? rows, hiddenCount)
     }
 }
 
