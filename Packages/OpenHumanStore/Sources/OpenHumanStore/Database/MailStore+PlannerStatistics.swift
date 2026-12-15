@@ -32,34 +32,6 @@ extension MailStore {
         "ANALYZE \"main\".\"\(table.replacingOccurrences(of: "\"", with: "\"\""))\""
     }
 
-    // Removes statistics an earlier build wrote for FTS5 shadow tables. Runs on its own connection before the pool
-    // opens: a connection loads statistics with the schema and keeps a stale row count even after the rows are deleted.
-    // The check is read-only, so an open that finds nothing to remove never waits for another process's writer.
-    static func removeFullTextStatistics(at url: URL) {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        do {
-            var config = Configuration()
-            config.busyMode = .timeout(5)
-            config.readonly = true
-            let check = try DatabaseQueue(path: url.path, configuration: config)
-            let stale = try check.read(fullTextStatisticsTables)
-            try check.close()
-            guard !stale.isEmpty else { return }
-            config.readonly = false
-            let queue = try DatabaseQueue(path: url.path, configuration: config)
-            try queue.write { db in
-                for table in stale {
-                    try db.execute(sql: """
-                        DELETE FROM \(table) WHERE tbl IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow')
-                        """)
-                }
-            }
-            try queue.close()
-        } catch {
-            Log(.store).error("full-text statistics were not checked on open (\(storeLogCode(error)))")
-        }
-    }
-
     // The statistics tables (sqlite_stat1, sqlite_stat4) that hold rows for an FTS5 shadow table
     static func fullTextStatisticsTables(_ db: Database) throws -> [String] {
         try ["sqlite_stat1", "sqlite_stat4"].filter { table in

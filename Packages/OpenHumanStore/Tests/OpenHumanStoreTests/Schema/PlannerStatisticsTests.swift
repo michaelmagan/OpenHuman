@@ -6,9 +6,11 @@ import Testing
 
 // FTS5 reads and deletes index blocks by rowid range and caches those statements per connection. Statistics on its
 // shadow tables make the planner scan the whole index instead, so these checks run on the writer, which does the FTS writes.
+// Connections may run in defensive mode, where even preparing a DELETE on a shadow table is refused outside FTS5 itself.
+// The second query plans the same row search as FTS5's `DELETE FROM messages_fts_data WHERE id >= ? AND id <= ?`.
 private let fullTextRangeQueries = [
     "SELECT id, block FROM messages_fts_data WHERE id >= ? AND id <= ?",
-    "DELETE FROM messages_fts_data WHERE id >= ? AND id <= ?",
+    "SELECT rowid FROM messages_fts_data WHERE id >= ? AND id <= ?",
 ]
 
 private func plan(_ db: Database, _ sql: String) throws -> String {
