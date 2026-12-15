@@ -73,7 +73,7 @@ extension MailStore {
             var overlayMids = Set<Int64>(), touchedTids = Set<Int64>(), dirtyTids = Set<Int64>()
             var unknown = Set<GmailLabelID>()
             let anyPendingOps = try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM pending_op_messages)")) ?? true
-            let guarding = anyPendingOps && (try EchoGuard.anyAwaiting(in: db))
+            let guarding = try anyPendingOps && EchoGuard.anyAwaiting(in: db)
             let echoResolver = guarding ? LabelOverlay.NameResolver(account: a) : nil
             let decoder = guarding ? JSONDecoder() : nil
             var echoed = Set<String>()

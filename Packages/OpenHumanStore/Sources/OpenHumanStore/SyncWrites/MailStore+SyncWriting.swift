@@ -123,7 +123,7 @@ extension MailStore: SyncWriting {
             var unknown = Set<GmailLabelID>()
             let now = nowMillis()
             let anyPendingOps = try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM pending_op_messages)")) ?? true
-            let guarding = anyPendingOps && (try EchoGuard.anyAwaiting(in: db))
+            let guarding = try anyPendingOps && EchoGuard.anyAwaiting(in: db)
             let echoResolver = guarding ? LabelOverlay.NameResolver(account: a) : nil
 
             var tombstones: [String: Int64] = [:]
