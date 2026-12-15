@@ -380,9 +380,14 @@ public actor OperationDrainer {
         } catch {
             return Self.classify(error, now: clock.now)
         }
-        let messageIDs = [local?.gmailMessageID].compactMap { $0 }
-        let echo: DraftEcho? = (target != nil || !messageIDs.isEmpty)
-            ? .deleted(gmailDraftID: target.map(GmailDraftID.init), gmailMessageIDs: messageIDs) : nil
+        let deletedDraftID: GmailDraftID? = target.map { GmailDraftID($0) }
+        let messageIDs: [GmailMessageID] = [local?.gmailMessageID].compactMap { $0 }
+        let echo: DraftEcho?
+        if deletedDraftID != nil || !messageIDs.isEmpty {
+            echo = .deleted(gmailDraftID: deletedDraftID, gmailMessageIDs: messageIDs)
+        } else {
+            echo = nil
+        }
         return Decision(.complete(.draftDeleted), draftEcho: echo)
     }
 
