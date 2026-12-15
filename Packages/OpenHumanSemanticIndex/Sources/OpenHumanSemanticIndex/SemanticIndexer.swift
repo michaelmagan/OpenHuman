@@ -239,12 +239,12 @@ public actor SemanticIndexer {
         needsReconcile = false
         for chunk in Self.chunks(await index.mids(), of: configuration.scanLimit) {
             let identities = try await source.identities(chunk)
-            let entries = await index.entries(mids: chunk)
+            let indexedGmailIDs = await index.gmailIDs(mids: chunk)
             var gone: [Int64] = []
             for mid in chunk {
-                guard let entry = entries[mid] else { continue }
+                guard let gmailID = indexedGmailIDs[mid] else { continue }
                 if let identity = identities[mid] {
-                    if identity != entry.gmailID {
+                    if identity != gmailID {
                         gone.append(mid)
                         requeue.append(mid)
                     }
@@ -252,7 +252,7 @@ public actor SemanticIndexer {
                     gone.append(mid)
                 }
             }
-            try await index.remove(mids: gone)
+            if !gone.isEmpty { try await index.remove(mids: gone) }
         }
         try await index.setReconciled(clock.now)
     }
@@ -269,22 +269,24 @@ public actor SemanticIndexer {
             }
             let began = clock.now
             let chunk = Array(messages[start..<min(start + size, messages.count)])
-            let documents = Dictionary(try await source.documents(chunk.map(\.mid)).map { ($0.mid, $0) },
+            let chunkMids = chunk.map(\.mid)
+            let documents = Dictionary(try await source.documents(chunkMids).map { ($0.mid, $0) },
                                        uniquingKeysWith: { first, _ in first })
-            let known = await index.entries(mids: chunk.map(\.mid))
+            let known = await index.digestChecks(mids: chunkMids)
             var texts: [String] = []
             var entries: [SemanticIndex.Entry] = []
             for message in chunk {
                 guard let document = documents[message.mid] else { continue }
                 let recipe = EmbeddingRecipe.document(document.text)
-                let digest = Self.digest(recipe)
-                if let existing = known[message.mid], existing.digest == digest,
+                let digestWords = Self.digestWords(recipe)
+                if let existing = known[message.mid], existing.digest == digestWords,
                    existing.gmailID == message.gmailID { continue }
                 texts.append(await EmbeddingRecipe.fit(recipe, prefix: space.documentPrefix, maxTokens: space.maxInputTokens,
                                                        count: { await provider.countTokens($0) }))
                 entries.append(SemanticIndex.Entry(mid: message.mid, account: message.account, thread: message.thread,
                                                    gmailID: message.gmailID, internalDate: message.internalDate,
-                                                   source: document.hasStoredBody ? 2 : 1, digest: digest))
+                                                   source: document.hasStoredBody ? 2 : 1,
+                                                   digest: SemanticIndex.digestData(digestWords)))
             }
             guard !texts.isEmpty else { continue }
             let vectors: [[Float]]
@@ -310,19 +312,32 @@ public actor SemanticIndexer {
         return max(0, busy) * (1 / share - 1)
     }
 
-    static func digest(_ text: String) -> Data { Data(SHA256.hash(data: Data(text.utf8)).prefix(16)) }
+    static func digest(_ text: String) -> Data {
+        SemanticIndex.digestData(digestWords(text))
+    }
+
+    private static func digestWords(_ text: String) -> (UInt64, UInt64) {
+        var copy = text
+        let hashed = copy.withUTF8 { buffer -> SHA256.Digest in
+            var hasher = SHA256()
+            hasher.update(bufferPointer: UnsafeRawBufferPointer(buffer))
+            return hasher.finalize()
+        }
+        return hashed.withUnsafeBytes { bytes in
+            (bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self),
+             bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
+        }
+    }
 
     static func chunks(_ ids: [Int64], of size: Int) -> [[Int64]] {
         Swift.stride(from: 0, to: ids.count, by: max(1, size)).map { Array(ids[$0..<min($0 + max(1, size), ids.count)]) }
     }
 
     private func publish(_ phase: SemanticIndexProgress.Phase) async {
-        let embedded = await index.count
-        let bytes = await index.bytesOnDisk
-        let spaceID = await index.activeSpace?.id
-        let failed = (try? await index.failedCount()) ?? 0
-        progress.publish(SemanticIndexProgress(phase: phase, embedded: embedded, eligible: await eligibleCount(),
-                                               bytesOnDisk: bytes, spaceID: spaceID, failed: failed))
+        let snapshot = await index.progressSnapshot()
+        progress.publish(SemanticIndexProgress(phase: phase, embedded: snapshot.embedded, eligible: await eligibleCount(),
+                                               bytesOnDisk: snapshot.bytesOnDisk, spaceID: snapshot.spaceID,
+                                               failed: snapshot.failed))
     }
 
     private func publishFailure(_ error: any Error) {

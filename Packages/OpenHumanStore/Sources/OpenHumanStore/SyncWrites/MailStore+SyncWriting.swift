@@ -82,105 +82,273 @@ extension MailStore: SyncWriting {
         try upsert([message], account: account, generation: nil)
     }
 
+    private static let searchableHeaderColumns: Set<String> = [
+        "subject", "from_name", "from_email", "to_json", "cc_json",
+    ]
+
+    private static let nonAggregatorMessageColumns: Set<String> = [
+        "sync_generation", "size_estimate", "header_date", "bcc_json", "reply_to_json",
+        "rfc822_message_id", "in_reply_to", "references_ids", "list_unsubscribe",
+        "list_unsubscribe_post", "body_state",
+    ]
+
+    private static let insertMessageSQL = """
+        INSERT INTO messages (
+            account_id, gmail_message_id, tid, history_id, internal_date, header_date, subject, snippet,
+            from_name, from_email, to_json, cc_json, bcc_json, reply_to_json, rfc822_message_id,
+            in_reply_to, references_ids, list_id, list_unsubscribe, list_unsubscribe_post,
+            server_label_ids, label_ids, is_unread, is_starred, is_draft, is_sent, in_trash, in_spam,
+            is_from_me, has_attachments, has_calendar_invite, size_estimate, body_state, sync_generation,
+            updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """
+
     private func upsert(_ messages: [MessageUpsert], account: AccountID, generation given: Int?) throws -> UpsertResult {
         UpsertRace.willUpsert(messages)
         return try write { db in
             try requireAccount(account, in: db)
+            guard !messages.isEmpty else {
+                return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
+                                    touchedThreads: [], unknownLabelIDs: [])
+            }
             let a = account.rawValue
-            let generation = try given ?? Int.fetchOne(db, sql: "SELECT generation FROM sync_state WHERE account_id = ?",
+            let encoder = StoreJSON.encoder
+            let decoder = JSONDecoder()
+            let generation = try given ?? Int.fetchOne(db.cached("SELECT generation FROM sync_state WHERE account_id = ?"),
                                                         arguments: [a]) ?? 1
-            let me = try ThreadAggregator.myAddresses(account: a, in: db)
+            let me = try ThreadAggregator.myAddresses(account: a, decoder: decoder, in: db)
             let known = Set(try String.fetchAll(db.cached("SELECT key FROM labels WHERE account_id = ?"), arguments: [a]))
             var inserted = 0, updated = 0, stale = 0, tombstoned = 0
-            var tids = Set<Int64>(), mids = Set<Int64>()
+            var overlayMids = Set<Int64>(), touchedTids = Set<Int64>(), dirtyTids = Set<Int64>()
             var unknown = Set<GmailLabelID>()
             let now = nowMillis()
-            let guarding = try EchoGuard.anyAwaiting(in: db)
+            let anyPendingOps = try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM pending_op_messages)")) ?? true
+            let guarding = anyPendingOps && (try EchoGuard.anyAwaiting(in: db))
+            let echoResolver = guarding ? LabelOverlay.NameResolver(account: a) : nil
+
+            var tombstones: [String: Int64] = [:]
+            var prefetchedExisting: [String: Row] = [:]
             var threadCache: [String: Int64] = [:]
+            let batched = messages.count > 1
+            if batched {
+                var seenIDs = Set<String>()
+                let uniqueIDs = messages.map(\.gmailMessageID.rawValue).filter { seenIDs.insert($0).inserted }
+                for start in stride(from: 0, to: uniqueIDs.count, by: 500) {
+                    let chunk = Array(uniqueIDs[start..<min(start + 500, uniqueIDs.count)])
+                    let idsJSON = SQLJSON.stringArray(chunk, encoder: encoder)
+                    for row in try Row.fetchAll(db.cached("""
+                        SELECT gmail_message_id, history_id FROM deleted_messages
+                        WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                        """), arguments: [a, idsJSON]) {
+                        tombstones[row["gmail_message_id"]] = row["history_id"]
+                    }
+                    for row in try Row.fetchAll(db.cached("""
+                        SELECT * FROM messages
+                        WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                        """), arguments: [a, idsJSON]) {
+                        prefetchedExisting[row["gmail_message_id"]] = row
+                    }
+                }
+                var seenThreads = Set<String>()
+                let neededThreads = messages.compactMap { m -> String? in
+                    guard prefetchedExisting[m.gmailMessageID.rawValue] == nil else { return nil }
+                    let tid = m.gmailThreadID.rawValue
+                    return seenThreads.insert(tid).inserted ? tid : nil
+                }
+                for start in stride(from: 0, to: neededThreads.count, by: 500) {
+                    let chunk = Array(neededThreads[start..<min(start + 500, neededThreads.count)])
+                    for row in try Row.fetchAll(db.cached("""
+                        SELECT gmail_thread_id, tid FROM threads
+                        WHERE account_id = ? AND gmail_thread_id IN (SELECT value FROM json_each(?))
+                        """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
+                        threadCache[row["gmail_thread_id"]] = row["tid"]
+                    }
+                }
+            }
+
+            var processedIDs = Set<String>()
+            processedIDs.reserveCapacity(messages.count)
 
             for m in messages {
+                let gmailID = m.gmailMessageID.rawValue
                 let incoming = Int64(clamping: m.historyID.rawValue)
-                if let tomb = try Int64.fetchOne(db.cached("""
-                    SELECT history_id FROM deleted_messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [a, m.gmailMessageID.rawValue]), tomb >= incoming {
+                let tomb: Int64?
+                if batched {
+                    tomb = tombstones[gmailID]
+                } else {
+                    tomb = try Int64.fetchOne(db.cached("""
+                        SELECT history_id FROM deleted_messages WHERE account_id = ? AND gmail_message_id = ?
+                        """), arguments: [a, gmailID])
+                }
+                if let tomb, tomb >= incoming {
                     tombstoned += 1
                     continue
                 }
-                let existing = try Row.fetchOne(db.cached("""
-                    SELECT * FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [a, m.gmailMessageID.rawValue])
+
+                let existing: Row?
+                if batched && !processedIDs.contains(gmailID) {
+                    existing = prefetchedExisting[gmailID]
+                } else {
+                    existing = try Row.fetchOne(db.cached("""
+                        SELECT * FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                        """), arguments: [a, gmailID])
+                }
+                processedIDs.insert(gmailID)
+
                 let tid: Int64
                 if let existing {
                     tid = existing["tid"]
                 } else if let cached = threadCache[m.gmailThreadID.rawValue] {
                     tid = cached
+                } else if batched {
+                    try db.cached("INSERT INTO threads (account_id, gmail_thread_id, updated_at) VALUES (?, ?, ?)")
+                        .execute(arguments: [a, m.gmailThreadID.rawValue, now])
+                    tid = db.lastInsertedRowID
+                    threadCache[m.gmailThreadID.rawValue] = tid
                 } else {
                     tid = try threadRow(account: account, thread: m.gmailThreadID, now: now, in: db)
                     threadCache[m.gmailThreadID.rawValue] = tid
                 }
+
                 let isStale = existing.map { incoming < ($0["history_id"] as Int64) } ?? false
                 let bodyState: Int = existing?["body_state"] ?? 0
                 let hadHeaders = bodyState >= BodyState.metadataOnly.rawValue
-
-                var cols: [(String, DatabaseValue)] = []
+                let labelSet = Set(m.labelIDs.map(\.rawValue))
+                let joinedLabels = !isStale ? Labels.join(labelSet) : ""
                 if !isStale {
-                    cols += [("history_id", incoming.databaseValue),
-                             ("internal_date", Self.storeMillis(m.internalDate).databaseValue),
-                             ("snippet", m.snippet.databaseValue), ("size_estimate", m.sizeEstimate.databaseValue),
-                             ("server_label_ids", Labels.join(Set(m.labelIDs.map(\.rawValue))).databaseValue)]
                     for id in m.labelIDs where !known.contains(id.rawValue) { unknown.insert(id) }
-                }
-                let oldGeneration: Int = existing?["sync_generation"] ?? 0
-                if existing == nil || oldGeneration < generation { cols.append(("sync_generation", generation.databaseValue)) }
-
-                var headersWritten = false
-                if let h = m.headers {
-                    let values = Self.headerColumns(h, me: me)
-                    if let existing, isStale {
-                        for (col, value) in values where Self.isEmpty(existing[col]) && !Self.isEmpty(value) {
-                            cols.append((col, value))
-                            headersWritten = true
-                        }
-                    } else {
-                        cols += values
-                        headersWritten = true
-                    }
-                    if !hadHeaders && m.body == nil { cols.append(("body_state", BodyState.metadataOnly.rawValue.databaseValue)) }
-                }
-                if let atts = m.attachments { cols.append(("has_attachments", AttachmentRows.hasAttachments(atts).databaseValue)) }
-                if let body = m.body {
-                    cols.append(("has_calendar_invite", body.hasCalendarInvite.databaseValue))
-                    cols.append(("body_state", BodyState.stored.rawValue.databaseValue))
                 }
 
                 let mid: Int64
+                var headersWritten = false
+                var searchableHeadersChanged = false
+                var threadDirty = false
+
                 if let existing {
                     mid = existing["mid"]
                     if isStale { stale += 1 } else { updated += 1 }
+                    var cols: [(String, DatabaseValue)] = []
+                    if !isStale {
+                        cols += [("history_id", incoming.databaseValue),
+                                 ("internal_date", Self.storeMillis(m.internalDate).databaseValue),
+                                 ("snippet", m.snippet.databaseValue), ("size_estimate", m.sizeEstimate.databaseValue),
+                                 ("server_label_ids", joinedLabels.databaseValue)]
+                    }
+                    let oldGeneration: Int = existing["sync_generation"]
+                    if oldGeneration < generation { cols.append(("sync_generation", generation.databaseValue)) }
+
+                    if let h = m.headers {
+                        let values = Self.headerColumns(h, me: me, encoder: encoder)
+                        if isStale {
+                            for (col, value) in values where Self.isEmpty(existing[col]) && !Self.isEmpty(value) {
+                                cols.append((col, value))
+                                headersWritten = true
+                            }
+                        } else {
+                            cols += values
+                            headersWritten = true
+                        }
+                        if !hadHeaders && m.body == nil { cols.append(("body_state", BodyState.metadataOnly.rawValue.databaseValue)) }
+                    }
+                    if let atts = m.attachments { cols.append(("has_attachments", AttachmentRows.hasAttachments(atts).databaseValue)) }
+                    if let body = m.body {
+                        cols.append(("has_calendar_invite", body.hasCalendarInvite.databaseValue))
+                        cols.append(("body_state", BodyState.stored.rawValue.databaseValue))
+                    }
+                    if !anyPendingOps {
+                        let effectiveJoined = !isStale ? joinedLabels : (existing["server_label_ids"] as String)
+                        let effectiveSet = !isStale ? labelSet : Labels.split(effectiveJoined)
+                        cols += [
+                            ("label_ids", effectiveJoined.databaseValue),
+                            ("is_unread", effectiveSet.contains("UNREAD").databaseValue),
+                            ("is_starred", effectiveSet.contains("STARRED").databaseValue),
+                            ("is_draft", effectiveSet.contains("DRAFT").databaseValue),
+                            ("is_sent", effectiveSet.contains("SENT").databaseValue),
+                            ("in_trash", effectiveSet.contains("TRASH").databaseValue),
+                            ("in_spam", effectiveSet.contains("SPAM").databaseValue),
+                        ]
+                    }
+
                     let changes = cols.filter { (existing[$0.0] as DatabaseValue) != $0.1 }
                     if !changes.isEmpty {
-                        let sets = changes.map { "\($0.0) = ?" }.joined(separator: ", ")
-                        var args = StatementArguments(changes.map(\.1))
-                        args += [now, mid]
-                        try db.execute(sql: "UPDATE messages SET \(sets), updated_at = ? WHERE mid = ?", arguments: args)
+                        if changes.count == 1, changes[0].0 == "sync_generation" {
+                            try db.cached("UPDATE messages SET sync_generation = ?, updated_at = ? WHERE mid = ?")
+                                .execute(arguments: [changes[0].1, now, mid])
+                        } else {
+                            let sets = changes.map { "\($0.0) = ?" }.joined(separator: ", ")
+                            var args = StatementArguments(changes.map(\.1))
+                            args += [now, mid]
+                            try db.execute(sql: "UPDATE messages SET \(sets), updated_at = ? WHERE mid = ?", arguments: args)
+                        }
+                        for (col, _) in changes {
+                            if Self.searchableHeaderColumns.contains(col) { searchableHeadersChanged = true }
+                            if !Self.nonAggregatorMessageColumns.contains(col) { threadDirty = true }
+                        }
                     }
                     if guarding, !isStale {
-                        try EchoGuard.snapshot(mid: mid, account: a, labels: Set(m.labelIDs.map(\.rawValue)), in: db)
+                        if try EchoGuard.snapshot(mid: mid, account: a, labels: labelSet,
+                                                  resolver: echoResolver, decoder: decoder, in: db) {
+                            threadDirty = true
+                        }
+                    }
+                    if anyPendingOps && !isStale {
+                        overlayMids.insert(mid)
+                        threadDirty = true
                     }
                 } else {
                     inserted += 1
-                    let all: [(String, DatabaseValue)] = [
-                        ("account_id", a.databaseValue), ("gmail_message_id", m.gmailMessageID.rawValue.databaseValue),
-                        ("tid", tid.databaseValue), ("updated_at", now.databaseValue),
-                    ] + cols
-                    let names = all.map(\.0).joined(separator: ", ")
-                    let marks = Array(repeating: "?", count: all.count).joined(separator: ", ")
-                    try db.execute(sql: "INSERT INTO messages (\(names)) VALUES (\(marks))",
-                                   arguments: StatementArguments(all.map(\.1)))
+                    threadDirty = true
+                    let h = m.headers
+                    if h != nil { headersWritten = true }
+                    let newBodyState = m.body != nil ? BodyState.stored.rawValue : (h != nil ? BodyState.metadataOnly.rawValue : 0)
+                    let effectiveLabelIDs = anyPendingOps ? "" : joinedLabels
+                    let isUnread = !anyPendingOps && labelSet.contains("UNREAD")
+                    let isStarred = !anyPendingOps && labelSet.contains("STARRED")
+                    let isDraft = !anyPendingOps && labelSet.contains("DRAFT")
+                    let isSent = !anyPendingOps && labelSet.contains("SENT")
+                    let inTrash = !anyPendingOps && labelSet.contains("TRASH")
+                    let inSpam = !anyPendingOps && labelSet.contains("SPAM")
+                    let fromEmail = h?.from?.email
+                    let isFromMe = fromEmail.map { me.contains($0.lowercased()) } ?? false
+                    let hasAttachments = m.attachments.map(AttachmentRows.hasAttachments) ?? false
+                    let hasCalendarInvite = m.body?.hasCalendarInvite ?? false
+                    let insertArgs: [DatabaseValue] = [
+                        a.databaseValue, gmailID.databaseValue, tid.databaseValue, incoming.databaseValue,
+                        Self.storeMillis(m.internalDate).databaseValue,
+                        (h?.date.map { Self.storeMillis($0) }).databaseValue,
+                        (h?.subject ?? "").databaseValue, m.snippet.databaseValue,
+                        (h?.from?.name).databaseValue, fromEmail.databaseValue,
+                        (h.map { Self.json($0.to, encoder: encoder) } ?? "[]").databaseValue,
+                        (h.map { Self.json($0.cc, encoder: encoder) } ?? "[]").databaseValue,
+                        (h.map { Self.json($0.bcc, encoder: encoder) } ?? "[]").databaseValue,
+                        (h.map { Self.json($0.replyTo, encoder: encoder) } ?? "[]").databaseValue,
+                        (h?.messageID.map(AttachmentRows.stripBrackets)).databaseValue,
+                        (h?.inReplyTo.map(AttachmentRows.stripBrackets)).databaseValue,
+                        (h.map { $0.references.map(AttachmentRows.stripBrackets).joined(separator: " ") }).databaseValue,
+                        (h?.listID).databaseValue, (h?.listUnsubscribe).databaseValue,
+                        (h?.listUnsubscribePost).databaseValue,
+                        joinedLabels.databaseValue, effectiveLabelIDs.databaseValue,
+                        isUnread.databaseValue, isStarred.databaseValue, isDraft.databaseValue,
+                        isSent.databaseValue, inTrash.databaseValue, inSpam.databaseValue,
+                        isFromMe.databaseValue, hasAttachments.databaseValue, hasCalendarInvite.databaseValue,
+                        m.sizeEstimate.databaseValue, newBodyState.databaseValue, generation.databaseValue,
+                        now.databaseValue,
+                    ]
+                    try db.cached(Self.insertMessageSQL).execute(arguments: StatementArguments(insertArgs))
                     mid = db.lastInsertedRowID
+                    if anyPendingOps { overlayMids.insert(mid) }
                 }
-                if let body = m.body { try Self.writeBody(mid: mid, body, now: now, in: db) }
-                if let atts = m.attachments { try AttachmentRows.replace(mid: mid, account: a, atts, in: db) }
+
+                if let body = m.body {
+                    try Self.writeBody(mid: mid, body, now: now, in: db)
+                    threadDirty = true
+                }
+                var attachmentsAffectSearch = false
+                if let atts = m.attachments {
+                    let result = try AttachmentRows.replace(mid: mid, account: a, atts, isNew: existing == nil, in: db)
+                    if result.changed { threadDirty = true }
+                    attachmentsAffectSearch = result.filenamesChanged || (existing != nil && atts.count > 1)
+                }
 
                 if let h = m.headers, !hadHeaders, headersWritten {
                     try ContactCounter.count(
@@ -188,15 +356,16 @@ extension MailStore: SyncWriting {
                         recipients: (h.to + h.cc + h.bcc).map { ($0.name, $0.email) },
                         date: Self.storeMillis(m.internalDate),
                         isFromMe: h.from.map { me.contains($0.email.lowercased()) } ?? false,
-                        labels: Set(m.labelIDs.map(\.rawValue)), me: me, in: db)
+                        labels: labelSet, me: me, in: db)
                 }
 
-                let snippetChanged = !isStale && (existing?["snippet"] as String?) != m.snippet
-                if existing == nil || headersWritten || m.body != nil || m.attachments != nil || snippetChanged {
+                let hasStoredBody = m.body != nil || bodyState == BodyState.stored.rawValue
+                let snippetAffectsSearch = !isStale && !hasStoredBody && (existing?["snippet"] as String?) != m.snippet
+                if existing == nil || searchableHeadersChanged || m.body != nil || attachmentsAffectSearch || snippetAffectsSearch {
                     var update = SearchDocuments.Update()
-                    if let h = m.headers, headersWritten {
+                    if let h = m.headers, existing == nil || searchableHeadersChanged {
                         if isStale {
-                            update = try Self.searchHeadersFromRow(mid: mid, in: db)
+                            update = try Self.searchHeadersFromRow(mid: mid, decoder: decoder, in: db)
                         } else {
                             update.subject = h.subject
                             update.participants = SearchDocuments.participants(
@@ -208,32 +377,34 @@ extension MailStore: SyncWriting {
                     update.bodyText = m.body?.searchText
                     update.snippet = isStale ? nil : m.snippet
                     update.attachmentNames = m.attachments?.map(\.filename)
-                    update.hasStoredBody = m.body != nil || bodyState == BodyState.stored.rawValue
-                    try SearchDocuments.write(mid: mid, update, in: db)
+                    update.hasStoredBody = hasStoredBody
+                    try SearchDocuments.write(mid: mid, update, isNew: existing == nil, decoder: decoder, in: db)
                 }
-                mids.insert(mid)
-                tids.insert(tid)
+                touchedTids.insert(tid)
+                if threadDirty { dirtyTids.insert(tid) }
             }
-            try LabelOverlay.recompute(mids: mids, in: db)
-            try ThreadAggregator.refresh(tids: tids, in: db)
+            try LabelOverlay.recompute(mids: overlayMids, in: db)
+            try ThreadAggregator.refresh(tids: dirtyTids, in: db)
             return UpsertResult(inserted: inserted, updated: updated, skippedStale: stale,
-                                skippedTombstoned: tombstoned, touchedThreads: Set(tids.map { ThreadRowID(rawValue: $0) }),
+                                skippedTombstoned: tombstoned, touchedThreads: Set(touchedTids.map { ThreadRowID(rawValue: $0) }),
                                 unknownLabelIDs: unknown)
         }
     }
 
     public func storeBodies(_ bodies: [(GmailMessageID, MessageBodyUpsert, [AttachmentUpsert])],
                             account: AccountID) throws {
+        guard !bodies.isEmpty else { return }
         try write { db in
             let now = nowMillis()
+            let a = account.rawValue
             var tids = Set<Int64>()
-            for (id, body, attachments) in bodies {
+            if bodies.count == 1, let (id, body, attachments) = bodies.first {
                 guard let row = try Row.fetchOne(db.cached("""
                     SELECT mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [account.rawValue, id.rawValue]) else { continue }
+                    """), arguments: [a, id.rawValue]) else { return }
                 let mid: Int64 = row["mid"]
                 try Self.writeBody(mid: mid, body, now: now, in: db)
-                try AttachmentRows.replace(mid: mid, account: account.rawValue, attachments, in: db)
+                try AttachmentRows.replace(mid: mid, account: a, attachments, in: db)
                 try db.cached("""
                     UPDATE messages SET body_state = 2, has_calendar_invite = ?, has_attachments = ?, updated_at = ?
                     WHERE mid = ?
@@ -241,6 +412,48 @@ extension MailStore: SyncWriting {
                 try SearchDocuments.write(mid: mid, .init(bodyText: body.searchText,
                                                           attachmentNames: attachments.map(\.filename)), in: db)
                 tids.insert(row["tid"])
+                try ThreadAggregator.refresh(tids: tids, in: db)
+                return
+            }
+
+            let encoder = StoreJSON.encoder
+            let decoder = JSONDecoder()
+            var seen = Set<String>()
+            let uniqueIDs = bodies.map(\.0.rawValue).filter { seen.insert($0).inserted }
+            var byGmailID: [String: (mid: Int64, tid: Int64)] = [:]
+            byGmailID.reserveCapacity(uniqueIDs.count)
+            for start in stride(from: 0, to: uniqueIDs.count, by: 500) {
+                let chunk = Array(uniqueIDs[start..<min(start + 500, uniqueIDs.count)])
+                for row in try Row.fetchAll(db.cached("""
+                    SELECT gmail_message_id, mid, tid FROM messages
+                    WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                    """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
+                    byGmailID[row["gmail_message_id"]] = (row["mid"], row["tid"])
+                }
+            }
+            let mids = Array(byGmailID.values.map(\.mid))
+            var existingDocs = try SearchDocuments.fetchExisting(mids: mids, in: db)
+            var existingAttachments = try AttachmentRows.fetchExisting(mids: mids, in: db)
+            var seenMids = Set<Int64>()
+
+            for (id, body, attachments) in bodies {
+                guard let info = byGmailID[id.rawValue] else { continue }
+                let mid = info.mid
+                let repeated = !seenMids.insert(mid).inserted
+                try Self.writeBody(mid: mid, body, now: now, in: db)
+                try AttachmentRows.replace(mid: mid, account: a, attachments,
+                                           existing: repeated ? nil : (existingAttachments[mid] ?? [:]), in: db)
+                if !repeated { existingAttachments.removeValue(forKey: mid) }
+                try db.cached("""
+                    UPDATE messages SET body_state = 2, has_calendar_invite = ?, has_attachments = ?, updated_at = ?
+                    WHERE mid = ?
+                    """).execute(arguments: [body.hasCalendarInvite, AttachmentRows.hasAttachments(attachments), now, mid])
+                try SearchDocuments.write(mid: mid, .init(bodyText: body.searchText,
+                                                          attachmentNames: attachments.map(\.filename)),
+                                          existing: repeated ? nil : .some(existingDocs[mid]),
+                                          decoder: decoder, in: db)
+                if !repeated { existingDocs.removeValue(forKey: mid) }
+                tids.insert(info.tid)
             }
             try ThreadAggregator.refresh(tids: tids, in: db)
         }
@@ -394,9 +607,11 @@ extension MailStore: SyncWriting {
             let rows = try Row.fetchAll(db, sql: """
                 SELECT mid, tid FROM messages WHERE account_id = ? AND is_from_me <> \(expr)
                 """, arguments: StatementArguments([a.databaseValue] + mine.map(\.databaseValue)))
-            for row in rows {
-                try db.execute(sql: "UPDATE messages SET is_from_me = NOT is_from_me WHERE mid = ?",
-                               arguments: [row["mid"] as Int64])
+            let mids = rows.map { $0["mid"] as Int64 }
+            for start in stride(from: 0, to: mids.count, by: 500) {
+                let chunk = mids[start..<min(start + 500, mids.count)]
+                try db.cached("UPDATE messages SET is_from_me = NOT is_from_me WHERE mid IN (SELECT value FROM json_each(?))")
+                    .execute(arguments: [SQLJSON.int64Array(chunk)])
             }
             try ThreadAggregator.refresh(tids: Set(rows.map { $0["tid"] as Int64 }), in: db)
         }
@@ -434,14 +649,17 @@ extension MailStore: SyncWriting {
                              body.textFormat.rawValue])
     }
 
-    static func headerColumns(_ h: MessageHeaderFields, me: Set<String>) -> [(String, DatabaseValue)] {
+    static func headerColumns(_ h: MessageHeaderFields, me: Set<String>,
+                              encoder: JSONEncoder? = nil) -> [(String, DatabaseValue)] {
         let fromEmail = h.from?.email
         let fromName = h.from?.name
         return [
             ("subject", h.subject.databaseValue), ("from_name", fromName.databaseValue),
             ("from_email", fromEmail.databaseValue),
-            ("to_json", json(h.to).databaseValue), ("cc_json", json(h.cc).databaseValue),
-            ("bcc_json", json(h.bcc).databaseValue), ("reply_to_json", json(h.replyTo).databaseValue),
+            ("to_json", json(h.to, encoder: encoder).databaseValue),
+            ("cc_json", json(h.cc, encoder: encoder).databaseValue),
+            ("bcc_json", json(h.bcc, encoder: encoder).databaseValue),
+            ("reply_to_json", json(h.replyTo, encoder: encoder).databaseValue),
             ("header_date", h.date.map { storeMillis($0) }.databaseValue),
             ("rfc822_message_id", h.messageID.map(AttachmentRows.stripBrackets).databaseValue),
             ("in_reply_to", h.inReplyTo.map(AttachmentRows.stripBrackets).databaseValue),
@@ -461,19 +679,19 @@ extension MailStore: SyncWriting {
         }
     }
 
-    private static func searchHeadersFromRow(mid: Int64, in db: Database) throws -> SearchDocuments.Update {
-        guard let r = try Row.fetchOne(db, sql: "SELECT subject, from_name, from_email, to_json, cc_json FROM messages WHERE mid = ?",
+    private static func searchHeadersFromRow(mid: Int64, decoder: JSONDecoder? = nil, in db: Database) throws -> SearchDocuments.Update {
+        guard let r = try Row.fetchOne(db.cached("SELECT subject, from_name, from_email, to_json, cc_json FROM messages WHERE mid = ?"),
                                        arguments: [mid]) else { return .init() }
         let from: String? = r["from_email"]
         return SearchDocuments.Update(
             subject: r["subject"],
             participants: SearchDocuments.participants(
                 from: from.map { .init(name: r["from_name"], email: $0) },
-                to: WireAddress.decode(r["to_json"]).map { .init(name: $0.n, email: $0.e) },
-                cc: WireAddress.decode(r["cc_json"]).map { .init(name: $0.n, email: $0.e) }))
+                to: WireAddress.decode(r["to_json"], decoder: decoder).map { .init(name: $0.n, email: $0.e) },
+                cc: WireAddress.decode(r["cc_json"], decoder: decoder).map { .init(name: $0.n, email: $0.e) }))
     }
 
-    private static func json(_ list: [EmailAddress]) -> String {
-        WireAddress.encode(list.map { WireAddress(n: $0.name, e: $0.email) })
+    private static func json(_ list: [EmailAddress], encoder: JSONEncoder? = nil) -> String {
+        WireAddress.encode(list.map { WireAddress(n: $0.name, e: $0.email) }, encoder: encoder)
     }
 }

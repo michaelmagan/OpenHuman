@@ -6,26 +6,54 @@ extension MailStore {
     public func deleteMessages(_ ids: [GmailMessageID], account: AccountID, historyID: HistoryID) throws -> UpsertResult {
         try write { db in
             try requireAccount(account, in: db)
+            let uniqueIDs = Set(ids).sorted(by: { $0.rawValue < $1.rawValue })
+            guard !uniqueIDs.isEmpty else {
+                return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
+                                    touchedThreads: [], unknownLabelIDs: [])
+            }
+            let a = account.rawValue
             let h = Int64(clamping: historyID.rawValue)
             let now = nowMillis()
-            var tids = Set<Int64>()
-            var mids: [Int64] = []
-            for id in Set(ids).sorted(by: { $0.rawValue < $1.rawValue }) {
+            let encoder = StoreJSON.encoder
+            for id in uniqueIDs {
                 try db.cached("""
                     INSERT INTO deleted_messages (account_id, gmail_message_id, history_id, deleted_at) VALUES (?, ?, ?, ?)
                     ON CONFLICT (account_id, gmail_message_id) DO UPDATE SET
                         history_id = max(history_id, excluded.history_id), deleted_at = excluded.deleted_at
-                    """).execute(arguments: [account.rawValue, id.rawValue, h, now])
-                guard let row = try Row.fetchOne(db.cached("""
-                    SELECT mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [account.rawValue, id.rawValue]) else { continue }
-                mids.append(row["mid"])
-                tids.insert(row["tid"])
+                    """).execute(arguments: [a, id.rawValue, h, now])
             }
-            let ops = try OperationTargets.linkedOperations(mids: mids, in: db)
-            for mid in mids { try db.cached("DELETE FROM messages WHERE mid = ?").execute(arguments: [mid]) }
-            try OperationTargets.cancelOrphans(ops, in: db)
-            try ThreadAggregator.refresh(tids: tids, in: db)
+            var tids = Set<Int64>()
+            var mids: [Int64] = []
+            if uniqueIDs.count == 1, let id = uniqueIDs.first {
+                if let row = try Row.fetchOne(db.cached("""
+                    SELECT mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [a, id.rawValue]) {
+                    mids.append(row["mid"])
+                    tids.insert(row["tid"])
+                }
+            } else {
+                let rawIDs = uniqueIDs.map(\.rawValue)
+                for start in stride(from: 0, to: rawIDs.count, by: 500) {
+                    let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
+                    for row in try Row.fetchAll(db.cached("""
+                        SELECT mid, tid FROM messages
+                        WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                        """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
+                        mids.append(row["mid"])
+                        tids.insert(row["tid"])
+                    }
+                }
+            }
+            if !mids.isEmpty {
+                let ops = try OperationTargets.linkedOperations(mids: mids, in: db)
+                for start in stride(from: 0, to: mids.count, by: 500) {
+                    let chunk = mids[start..<min(start + 500, mids.count)]
+                    try db.cached("DELETE FROM messages WHERE mid IN (SELECT value FROM json_each(?))")
+                        .execute(arguments: [SQLJSON.int64Array(chunk)])
+                }
+                try OperationTargets.cancelOrphans(ops, in: db)
+                try ThreadAggregator.refresh(tids: tids, in: db)
+            }
             return UpsertResult(inserted: 0, updated: mids.count, skippedStale: 0, skippedTombstoned: 0,
                                 touchedThreads: Set(tids.map { ThreadRowID(rawValue: $0) }), unknownLabelIDs: [])
         }
@@ -34,25 +62,80 @@ extension MailStore {
     public func applyLabelDeltas(_ deltas: [LabelDelta], account: AccountID) throws -> UpsertResult {
         try write { db in
             try requireAccount(account, in: db)
-            let known = Set(try String.fetchAll(db, sql: "SELECT key FROM labels WHERE account_id = ?",
-                                                arguments: [account.rawValue]))
+            guard !deltas.isEmpty else {
+                return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
+                                    touchedThreads: [], unknownLabelIDs: [])
+            }
+            let a = account.rawValue
+            let known = Set(try String.fetchAll(db.cached("SELECT key FROM labels WHERE account_id = ?"), arguments: [a]))
             let now = nowMillis()
             var updated = 0, stale = 0
-            var mids = Set<Int64>(), tids = Set<Int64>()
+            var overlayMids = Set<Int64>(), touchedTids = Set<Int64>(), dirtyTids = Set<Int64>()
             var unknown = Set<GmailLabelID>()
-            let guarding = try EchoGuard.anyAwaiting(in: db)
+            let anyPendingOps = try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM pending_op_messages)")) ?? true
+            let guarding = anyPendingOps && (try EchoGuard.anyAwaiting(in: db))
+            let echoResolver = guarding ? LabelOverlay.NameResolver(account: a) : nil
+            let decoder = guarding ? JSONDecoder() : nil
             var echoed = Set<String>()
+
+            struct DeltaRowState {
+                var mid: Int64
+                var tid: Int64
+                var historyID: Int64
+                var serverLabelIDs: String
+                var labelIDs: String
+                var isUnread: Bool
+                var isStarred: Bool
+                var isDraft: Bool
+                var isSent: Bool
+                var inTrash: Bool
+                var inSpam: Bool
+            }
+
+            var states: [String: DeltaRowState] = [:]
+            if deltas.count == 1, let first = deltas.first {
+                if let row = try Row.fetchOne(db.cached("""
+                    SELECT mid, tid, history_id, server_label_ids, label_ids, is_unread, is_starred, is_draft,
+                           is_sent, in_trash, in_spam
+                    FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [a, first.gmailMessageID.rawValue]) {
+                    states[first.gmailMessageID.rawValue] = DeltaRowState(
+                        mid: row["mid"], tid: row["tid"], historyID: row["history_id"],
+                        serverLabelIDs: row["server_label_ids"], labelIDs: row["label_ids"],
+                        isUnread: row["is_unread"], isStarred: row["is_starred"], isDraft: row["is_draft"],
+                        isSent: row["is_sent"], inTrash: row["in_trash"], inSpam: row["in_spam"])
+                }
+            } else {
+                let encoder = StoreJSON.encoder
+                var seen = Set<String>()
+                let uniqueIDs = deltas.map(\.gmailMessageID.rawValue).filter { seen.insert($0).inserted }
+                states.reserveCapacity(uniqueIDs.count)
+                for start in stride(from: 0, to: uniqueIDs.count, by: 500) {
+                    let chunk = Array(uniqueIDs[start..<min(start + 500, uniqueIDs.count)])
+                    for row in try Row.fetchAll(db.cached("""
+                        SELECT gmail_message_id, mid, tid, history_id, server_label_ids, label_ids, is_unread,
+                               is_starred, is_draft, is_sent, in_trash, in_spam
+                        FROM messages WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                        """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
+                        let gid: String = row["gmail_message_id"]
+                        states[gid] = DeltaRowState(
+                            mid: row["mid"], tid: row["tid"], historyID: row["history_id"],
+                            serverLabelIDs: row["server_label_ids"], labelIDs: row["label_ids"],
+                            isUnread: row["is_unread"], isStarred: row["is_starred"], isDraft: row["is_draft"],
+                            isSent: row["is_sent"], inTrash: row["in_trash"], inSpam: row["in_spam"])
+                    }
+                }
+            }
+
             for d in deltas {
-                guard let row = try Row.fetchOne(db.cached("""
-                    SELECT mid, tid, history_id, server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [account.rawValue, d.gmailMessageID.rawValue]) else { continue }
+                let gid = d.gmailMessageID.rawValue
+                guard var state = states[gid] else { continue }
                 let incoming = Int64(clamping: d.historyID.rawValue)
-                let current: Int64 = row["history_id"]
-                if incoming < current {
+                if incoming < state.historyID {
                     stale += 1
                     continue
                 }
-                var labels = Labels.split(row["server_label_ids"])
+                var labels = Labels.split(state.serverLabelIDs)
                 if let full = d.fullSetIfKnown {
                     labels = Set(full.map(\.rawValue))
                 } else {
@@ -60,26 +143,63 @@ extension MailStore {
                     labels.subtract(d.removed.map(\.rawValue))
                 }
                 for id in labels where !known.contains(id) { unknown.insert(GmailLabelID(id)) }
-                let mid: Int64 = row["mid"]
+                let mid = state.mid
                 let joined = Labels.join(labels)
-                if joined != (row["server_label_ids"] as String) || incoming != current {
-                    try db.cached("""
-                        UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?
-                        """).execute(arguments: [joined, incoming, now, mid])
-                }
-                if guarding {
-                    try EchoGuard.record(mid: mid, account: account.rawValue, historyID: incoming,
-                                         added: Set(d.added.map(\.rawValue)), removed: Set(d.removed.map(\.rawValue)),
-                                         used: &echoed, in: db)
+                let serverChanged = joined != state.serverLabelIDs
+                let historyChanged = incoming != state.historyID
+                var threadDirty = serverChanged || historyChanged
+
+                if !anyPendingOps {
+                    let unread = labels.contains("UNREAD"), starred = labels.contains("STARRED")
+                    let draft = labels.contains("DRAFT"), sent = labels.contains("SENT")
+                    let trash = labels.contains("TRASH"), spam = labels.contains("SPAM")
+                    let effectiveChanged = joined != state.labelIDs
+                        || unread != state.isUnread || starred != state.isStarred
+                        || draft != state.isDraft || sent != state.isSent
+                        || trash != state.inTrash || spam != state.inSpam
+                    if serverChanged || historyChanged || effectiveChanged {
+                        try db.cached("""
+                            UPDATE messages
+                            SET server_label_ids = ?, label_ids = ?, is_unread = ?, is_starred = ?, is_draft = ?,
+                                is_sent = ?, in_trash = ?, in_spam = ?, history_id = ?, updated_at = ?
+                            WHERE mid = ?
+                            """).execute(arguments: [joined, joined, unread, starred, draft, sent, trash, spam,
+                                                     incoming, now, mid])
+                        state.serverLabelIDs = joined
+                        state.labelIDs = joined
+                        state.isUnread = unread; state.isStarred = starred; state.isDraft = draft
+                        state.isSent = sent; state.inTrash = trash; state.inSpam = spam
+                        state.historyID = incoming
+                        states[gid] = state
+                        threadDirty = true
+                    }
+                } else {
+                    if serverChanged || historyChanged {
+                        try db.cached("""
+                            UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?
+                            """).execute(arguments: [joined, incoming, now, mid])
+                        state.serverLabelIDs = joined
+                        state.historyID = incoming
+                        states[gid] = state
+                    }
+                    if guarding {
+                        if try EchoGuard.record(mid: mid, account: a, historyID: incoming,
+                                                added: Set(d.added.map(\.rawValue)), removed: Set(d.removed.map(\.rawValue)),
+                                                used: &echoed, resolver: echoResolver, decoder: decoder, in: db) {
+                            threadDirty = true
+                        }
+                    }
+                    overlayMids.insert(mid)
+                    threadDirty = true
                 }
                 updated += 1
-                mids.insert(mid)
-                tids.insert(row["tid"])
+                touchedTids.insert(state.tid)
+                if threadDirty { dirtyTids.insert(state.tid) }
             }
-            try LabelOverlay.recompute(mids: mids, in: db)
-            try ThreadAggregator.refresh(tids: tids, in: db)
+            try LabelOverlay.recompute(mids: overlayMids, in: db)
+            try ThreadAggregator.refresh(tids: dirtyTids, in: db)
             return UpsertResult(inserted: 0, updated: updated, skippedStale: stale, skippedTombstoned: 0,
-                                touchedThreads: Set(tids.map { ThreadRowID(rawValue: $0) }), unknownLabelIDs: unknown)
+                                touchedThreads: Set(touchedTids.map { ThreadRowID(rawValue: $0) }), unknownLabelIDs: unknown)
         }
     }
 }

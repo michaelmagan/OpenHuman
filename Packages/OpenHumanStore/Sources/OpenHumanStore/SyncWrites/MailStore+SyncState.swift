@@ -69,8 +69,13 @@ extension MailStore {
                 args.append(Self.sweepChunk.databaseValue)
                 let rows = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(args))
                 let mids = rows.map { $0["mid"] as Int64 }
+                guard !mids.isEmpty else { return 0 }
                 let ops = try OperationTargets.linkedOperations(mids: mids, in: db)
-                for mid in mids { try db.execute(sql: "DELETE FROM messages WHERE mid = ?", arguments: [mid]) }
+                for start in stride(from: 0, to: mids.count, by: 500) {
+                    let chunk = mids[start..<min(start + 500, mids.count)]
+                    try db.cached("DELETE FROM messages WHERE mid IN (SELECT value FROM json_each(?))")
+                        .execute(arguments: [SQLJSON.int64Array(chunk)])
+                }
                 try OperationTargets.cancelOrphans(ops, in: db)
                 try ThreadAggregator.refresh(tids: Set(rows.map { $0["tid"] as Int64 }), in: db)
                 return rows.count

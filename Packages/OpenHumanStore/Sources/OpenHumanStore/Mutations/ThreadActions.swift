@@ -27,13 +27,17 @@ enum ThreadActions {
 
     static func clearInboxFromDrafts(tids: Set<Int64>, in db: Database) throws {
         guard !tids.isEmpty else { return }
-        let marks = Array(repeating: "?", count: tids.count).joined(separator: ", ")
-        for r in try Row.fetchAll(db, sql: "SELECT mid, label_ids FROM messages WHERE is_draft = 1 AND tid IN (\(marks))",
-                                  arguments: StatementArguments(tids.sorted())) {
-            var labels = Labels.split(r["label_ids"])
-            guard labels.remove("INBOX") != nil else { continue }
-            try db.execute(sql: "UPDATE messages SET label_ids = ? WHERE mid = ?",
-                           arguments: [Labels.join(labels), r["mid"] as Int64])
+        let sorted = tids.sorted()
+        for start in stride(from: 0, to: sorted.count, by: 500) {
+            let chunk = sorted[start..<min(start + 500, sorted.count)]
+            for r in try Row.fetchAll(db.cached("""
+                SELECT mid, label_ids FROM messages WHERE is_draft = 1 AND tid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                var labels = Labels.split(r["label_ids"])
+                guard labels.remove("INBOX") != nil else { continue }
+                try db.cached("UPDATE messages SET label_ids = ? WHERE mid = ?")
+                    .execute(arguments: [Labels.join(labels), r["mid"] as Int64])
+            }
         }
     }
 
@@ -97,14 +101,20 @@ enum ThreadActions {
         var seen = Set<String>()
         let unique = ids.map(\.rawValue).filter { seen.insert($0).inserted }
         guard !unique.isEmpty, !addKeys.isEmpty || !removeKeys.isEmpty else { return ActionReceipt(operationIDs: []) }
-        var targets: [OpTarget] = []
-        for id in unique {
-            if let r = try Row.fetchOne(db, sql: """
-                SELECT mid, tid, label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [account.rawValue, id]) {
-                targets.append(OpTarget(mid: r["mid"], tid: r["tid"], gmailID: id, labels: Labels.split(r["label_ids"])))
+        var byID: [String: OpTarget] = [:]
+        byID.reserveCapacity(unique.count)
+        let encoder = StoreJSON.encoder
+        for start in stride(from: 0, to: unique.count, by: 500) {
+            let chunk = Array(unique[start..<min(start + 500, unique.count)])
+            for r in try Row.fetchAll(db.cached("""
+                SELECT mid, tid, gmail_message_id, label_ids FROM messages
+                WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                """), arguments: [account.rawValue, SQLJSON.stringArray(chunk, encoder: encoder)]) {
+                let id: String = r["gmail_message_id"]
+                byID[id] = OpTarget(mid: r["mid"], tid: r["tid"], gmailID: id, labels: Labels.split(r["label_ids"]))
             }
         }
+        let targets = unique.compactMap { byID[$0] }
         let known = Set(targets.map(\.gmailID))
         let op = try OpWriter.modifyLabels(account: account.rawValue, targets: targets,
                                            extraIDs: unique.filter { !known.contains($0) }, add: addKeys,

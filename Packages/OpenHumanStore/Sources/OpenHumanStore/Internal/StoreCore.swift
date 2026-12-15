@@ -125,8 +125,8 @@ public final class MailStore: Sendable {
             let result = try writer.write { db in
                 let result = try body(db)
                 if self.bumpsChangeFeed {
-                    try db.execute(sql: "UPDATE change_feed SET seq = seq + 1, updated_at = ? WHERE writer_id = ?",
-                                   arguments: [nowMillis(), self.writerID])
+                    try db.cached("UPDATE change_feed SET seq = seq + 1, updated_at = ? WHERE writer_id = ?")
+                        .execute(arguments: [nowMillis(), self.writerID])
                 }
                 return result
             }

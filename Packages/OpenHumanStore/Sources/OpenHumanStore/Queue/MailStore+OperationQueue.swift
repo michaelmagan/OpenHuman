@@ -275,15 +275,18 @@ extension MailStore {
             break
         }
         for r in try Self.linkedMessages(op: id.rawValue, in: db) { mids.insert(r.mid); tids.insert(r.tid) }
-        try db.execute(sql: """
+        try db.cached("""
             UPDATE pending_operations SET status = 'succeeded', claimed_by = NULL, updated_at = ? WHERE op_id = ?
-            """, arguments: [nowMillis(), id.rawValue])
+            """).execute(arguments: [nowMillis(), id.rawValue])
         if EchoGuard.kinds.contains(op.kind) {
+            let resolver = answered.isEmpty ? nil : LabelOverlay.NameResolver(account: op.accountID.rawValue)
+            let decoder = answered.isEmpty ? nil : JSONDecoder()
             for copy in answered {
-                try EchoGuard.snapshot(mid: copy.mid, account: op.accountID.rawValue, labels: copy.labels, in: db)
+                try EchoGuard.snapshot(mid: copy.mid, account: op.accountID.rawValue, labels: copy.labels,
+                                       resolver: resolver, decoder: decoder, in: db)
             }
         } else {
-            try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id.rawValue])
+            try db.cached("DELETE FROM pending_op_messages WHERE op_id = ?").execute(arguments: [id.rawValue])
         }
         return finished
     }
@@ -300,12 +303,14 @@ extension MailStore {
         default: return
         }
         let now = nowMillis()
+        let resolver = LabelOverlay.NameResolver(account: op.accountID.rawValue)
         for target in targets {
             guard let row = try Row.fetchOne(db.cached("""
                 SELECT mid, tid, server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
                 """), arguments: [op.accountID.rawValue, target.rawValue]) else { continue }
             let mid: Int64 = row["mid"]
-            let folded = try LabelOverlay.fold(op.payload, into: row["server_label_ids"], account: op.accountID.rawValue, in: db)
+            let folded = try LabelOverlay.fold(op.payload, into: row["server_label_ids"],
+                                               account: op.accountID.rawValue, resolver: resolver, in: db)
             try db.cached("UPDATE messages SET server_label_ids = ?, updated_at = ? WHERE mid = ?")
                 .execute(arguments: [folded, now, mid])
             mids.insert(mid)
