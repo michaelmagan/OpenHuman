@@ -7,12 +7,17 @@ final class ReaderTestSource: MailDataSource, @unchecked Sendable {
     private var details: [ThreadKey: ConversationDetail]
     private var bodies: [MessageKey: MessageContent]
     private var files: [Int64: URL]
+    private let liveKeys: Set<MessageKey>
+    private var live: [MessageKey: [AsyncThrowingStream<BodyLoadState, Error>.Continuation]] = [:]
     private(set) var bodyRequests: [MessageKey] = []
 
-    init(details: [ConversationDetail], bodies: [MessageKey: MessageContent], files: [Int64: URL] = [:]) {
+    /// Bodies for `live` keys stay open: the test publishes to them and finishes them.
+    init(details: [ConversationDetail], bodies: [MessageKey: MessageContent], files: [Int64: URL] = [:],
+         live: Set<MessageKey> = []) {
         self.details = Dictionary(uniqueKeysWithValues: details.map { ($0.id, $0) })
         self.bodies = bodies
         self.files = files
+        self.liveKeys = live
     }
 
     func accounts() -> AsyncThrowingStream<[Account], Error> {
@@ -39,6 +44,14 @@ final class ReaderTestSource: MailDataSource, @unchecked Sendable {
     }
 
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> {
+        if liveKeys.contains(key) {
+            let (stream, continuation) = AsyncThrowingStream.makeStream(of: BodyLoadState.self, throwing: Error.self)
+            lock.withLock {
+                bodyRequests.append(key)
+                live[key, default: []].append(continuation)
+            }
+            return stream
+        }
         let content = lock.withLock {
             bodyRequests.append(key)
             return bodies[key]
@@ -56,6 +69,25 @@ final class ReaderTestSource: MailDataSource, @unchecked Sendable {
     }
 
     var requestedBodies: [MessageKey] { lock.withLock { bodyRequests } }
+
+    func liveSubscribers(_ key: MessageKey) -> Int { lock.withLock { live[key]?.count ?? 0 } }
+
+    func publish(_ load: BodyLoadState, to key: MessageKey) {
+        for continuation in lock.withLock({ live[key] ?? [] }) { continuation.yield(load) }
+    }
+
+    func fail(_ key: MessageKey, with error: any Error) {
+        let continuations = lock.withLock { live.removeValue(forKey: key) ?? [] }
+        for continuation in continuations { continuation.finish(throwing: error) }
+    }
+
+    func finishLiveBodies() {
+        let continuations = lock.withLock {
+            defer { live = [:] }
+            return live.values.flatMap { $0 }
+        }
+        for continuation in continuations { continuation.finish() }
+    }
 }
 
 enum ReaderFixtures {

@@ -75,6 +75,12 @@ extension MailStore {
 
         report.maintenanceTasks = try advanceMaintenanceTasks(now: now)
 
+        do {
+            try writeOutsideTransaction { db in try db.execute(sql: Self.optimizeSQL) }
+        } catch {
+            Log(.store).error("planner statistics were not refreshed (\(storeLogCode(error)))")
+        }
+
         if isFile, force || runtime.lastCheckpointAt.map({ now.timeIntervalSince($0) >= Self.checkpointInterval }) != false {
             try writeOutsideTransaction { db in _ = try Row.fetchAll(db, sql: "PRAGMA wal_checkpoint(TRUNCATE)") }
             runtime.lastCheckpointAt = now

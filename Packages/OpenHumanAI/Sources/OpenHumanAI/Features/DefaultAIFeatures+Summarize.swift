@@ -192,6 +192,25 @@ extension DefaultAIFeatures {
             return (text, false)
         }
         try Task.checkCancellation()
+        guard let key else {
+            let made = try await generateStep(prepared, engine: engine, untrustedTokens: used, key: nil).value
+            return (made.text, made.suspicious)
+        }
+        let (shared, joined) = try await summaryStepFlights.run(key.digest) {
+            try await self.generateStep(prepared, engine: engine, untrustedTokens: used, key: key)
+        }
+        if joined {
+            await record(prepared, engine: engine, untrustedTokens: used, usage: nil, outcome: .cached)
+            await traceCacheHit(prepared, engine: engine, task: prepared.request.task, hit: shared.entry,
+                                text: shared.value.text)
+        }
+        return (shared.value.text, shared.value.suspicious)
+    }
+
+    /// One map or reduce generation. Only the final thread summary streams, so these steps can be shared.
+    private func generateStep(_ prepared: PreparedRequest, engine: Engine, untrustedTokens used: Int, key: AICacheKey?)
+        async throws -> SharedAIResult<SummaryStepOutput>
+    {
         var capper = StreamCapper(maxTokens: prepared.request.output.maxTokens)
         let outcome = try await run(prepared, engine: engine, untrustedTokens: used) { delta in
             _ = capper.accept(delta)
@@ -199,10 +218,12 @@ extension DefaultAIFeatures {
         }
         let text = capper.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let suspicious = OutputGuard.echoesPrompt(outcome.text, nonce: prepared.request.nonce)
+        let entry = cachedResult(.text(text), engine: engine, model: outcome.model)
         if !suspicious, let key {
-            await cache.put(key, cachedResult(.text(text), engine: engine, model: outcome.model), ttl: engine.ttl(nil))
+            await cache.put(key, entry, ttl: engine.ttl(nil))
         }
-        return (text, suspicious)
+        return SharedAIResult(value: SummaryStepOutput(text: text, suspicious: suspicious), entry: entry,
+                              traceID: prepared.traceID)
     }
 
     func reduceGroups(_ items: [UntrustedPart], subject: UntrustedPart, engine: Engine, nonce: String, budget: Int)

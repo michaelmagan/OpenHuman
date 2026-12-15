@@ -14,6 +14,9 @@ public protocol ComposeTextEditing: AnyObject {
     func placeCaret(at offset: Int)
     var isOnScreen: Bool { get }
     var editorUndoManager: UndoManager? { get }
+    // The whole body, formatting and pictures included; nil for an editor that reports its text with `updateBody`
+    var editorDocument: RichTextDocument? { get }
+    var editorIsEmpty: Bool { get }
 }
 
 extension ComposeTextEditing {
@@ -21,6 +24,8 @@ extension ComposeTextEditing {
     public var isOnScreen: Bool { true }
     public var editorUndoManager: UndoManager? { nil }
     public func document(in range: Range<Int>) -> RichTextDocument? { nil }
+    public var editorDocument: RichTextDocument? { nil }
+    public var editorIsEmpty: Bool { editorText.isEmpty }
 
     // An editor without formatting gets the text part: lists as "- " lines
     public func replaceText(in range: Range<Int>, with document: RichTextDocument) -> Range<Int>? {

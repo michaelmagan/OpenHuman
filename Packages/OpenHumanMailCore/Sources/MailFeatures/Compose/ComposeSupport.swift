@@ -6,14 +6,18 @@ import OpenHumanCore
 public struct ComposeTiming: Sendable {
     public var autosaveDelay: Duration
     public var discardWindow: Duration
+    // How long typing pauses before the body is read from the editor; saving, sending and AI read it at once
+    public var bodySyncDelay: Duration
     public var now: @Sendable () -> Date
     public var sleep: @Sendable (Duration) async throws -> Void
 
     public init(autosaveDelay: Duration = .seconds(1), discardWindow: Duration = .seconds(6),
+                bodySyncDelay: Duration = .milliseconds(250),
                 now: @escaping @Sendable () -> Date = { Date() },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
         self.autosaveDelay = autosaveDelay
         self.discardWindow = discardWindow
+        self.bodySyncDelay = bodySyncDelay
         self.now = now
         self.sleep = sleep
     }

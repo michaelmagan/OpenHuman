@@ -11,6 +11,12 @@ public final class MailStore: Sendable {
     let runtime: StoreRuntime
 
     static let maxCompatLevel = 1
+    static let writerCacheKiB = 16_000
+    static let readerCacheKiB = 4_000
+    // Run on the writer at open and in idle maintenance. 0x10000 also checks tables the writer has not queried: most
+    // reads run on pool readers. Only tables never analyzed or grown or shrunk about 10x are analyzed, each bounded
+    // by analysis_limit, so a run with fresh statistics costs almost nothing.
+    static let optimizeSQL = "PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002"
 
     init(location: StoreLocation, writerID: String, writer: any DatabaseWriter,
          readOnly: Bool = false, bumpsChangeFeed: Bool = false,
@@ -40,7 +46,9 @@ public final class MailStore: Sendable {
                 }
                 try db.execute(sql: "PRAGMA synchronous = NORMAL")
                 try db.execute(sql: "PRAGMA temp_store = MEMORY")
-                try db.execute(sql: "PRAGMA cache_size = -16000")
+                // Pool readers (and every connection of a read-only store) get 4 MB; the writer keeps 16 MB
+                try db.execute(sql: db.configuration.readonly ? "PRAGMA cache_size = -\(MailStore.readerCacheKiB)"
+                                                              : "PRAGMA cache_size = -\(MailStore.writerCacheKiB)")
                 try db.execute(sql: "PRAGMA mmap_size = 268435456")
                 try db.execute(sql: "PRAGMA secure_delete = ON")
                 if !readOnly { try db.execute(sql: "PRAGMA journal_size_limit = 67108864") }
@@ -72,6 +80,7 @@ public final class MailStore: Sendable {
                 try store.reaggregateIfDerivedVersionStale()
                 try store.replaceInboxesIfPlacementVersionStale()
                 try store.relinkDraftThreadsIfRepairPending()
+                refreshPlannerStatistics(pool)
             }
             if options.observeExternalChanges && !options.readOnly {
                 store.startExternalChangeMonitor(pool: pool, pollOnly: options.pollOnly)
@@ -184,6 +193,15 @@ public final class MailStore: Sendable {
         monitor.start()
     }
 
+    // Planner statistics are an optimization: a failure (for example a busy writer in another process) never fails the open
+    private static func refreshPlannerStatistics(_ pool: DatabasePool) {
+        do {
+            try pool.writeWithoutTransaction { db in try db.execute(sql: optimizeSQL) }
+        } catch {
+            Log(.store).error("planner statistics were not refreshed on open (\(storeLogCode(error)))")
+        }
+    }
+
     private static func checkCompat(_ pool: DatabasePool) throws {
         let found: Int? = try pool.read { db in
             guard try db.tableExists("schema_info") else { return nil }
@@ -272,6 +290,9 @@ public final class MailStore: Sendable {
         }
         migrator.registerMigration("v2") { db in
             try db.execute(sql: SchemaV2.sql)
+        }
+        migrator.registerMigration("v3") { db in
+            try db.execute(sql: SchemaV3.sql)
         }
         return migrator
     }

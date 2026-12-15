@@ -94,6 +94,60 @@ import Testing
         #expect(parsed.htmlBody == nil && parsed.textBody == nil && parsed.attachments.isEmpty)
     }
 
+    @Test func headerOnlyOptionsSkipBodyPartsAndTheirWarnings() throws {
+        let flowed = GmailPayloadPart(mimeType: "text/plain",
+                                      headers: [.init(name: "Content-Type", value: "text/plain; format=flowed; delsp=yes")],
+                                      data: "SGVsbG8", parts: [])
+        let html = leaf("1", "text/html", "<p>Hello</p>")
+        let alternative = GmailPayloadPart(mimeType: "multipart/alternative", headers: [], parts: [flowed, html])
+        let calendar = leaf("2", "text/calendar", "BEGIN:VCALENDAR\r\nEND:VCALENDAR")
+        let malformed = GmailPayloadPart(mimeType: "text/plain", headers: [], data: "?!", parts: [])
+        let headers = top.filter { $0.name != "Date" } + [.init(name: "Date", value: "invalid date")]
+        let root = GmailPayloadPart(mimeType: "multipart/mixed", headers: headers, parts: [alternative, calendar, malformed])
+        let full = try MIMEParser.parse(gmailPayload: root)
+        #expect(full.textBody == "Hello" && full.htmlBody == "<p>Hello</p>")
+        #expect(full.textFormat == .flowed(delSp: true))
+        #expect(full.calendarParts.count == 1 && full.attachments.count == 1)
+        #expect(full.warnings == ["date: unparseable", "body part is not base64url"])
+
+        let headersOnly = try MIMEParser.parse(gmailPayload: root, options: .init(body: false))
+        var expected = full
+        expected.htmlBody = nil
+        expected.textBody = nil
+        expected.textFormat = .fixed
+        expected.calendarParts = []
+        expected.attachments = []
+        expected.warnings = ["date: unparseable"]
+        #expect(headersOnly == expected)
+    }
+
+    @Test func attachmentOptionsKeepMetadataAndExactSizes() throws {
+        let inline = GmailPayloadPart(partID: "1", mimeType: "image/png", filename: "logo.png",
+                                      headers: [.init(name: "Content-Disposition", value: "inline"),
+                                                .init(name: "Content-ID", value: "<logo@example.com>")],
+                                      data: " +/8 \t=ignored", parts: [])
+        let sized = GmailPayloadPart(partID: "2", mimeType: "application/pdf", filename: "report.pdf",
+                                     headers: [], attachmentID: "ATT", size: 42, data: "eA", parts: [])
+        let invalid = GmailPayloadPart(partID: "3", mimeType: "application/pdf", filename: "invalid.pdf",
+                                       headers: [], data: "?!", parts: [])
+        let forwardedData = Data("Subject: Forwarded\r\n\r\nA note".utf8)
+        let forwarded = GmailPayloadPart(partID: "4", mimeType: "message/rfc822", headers: [],
+                                         data: Base64URL.encode(forwardedData), parts: [])
+        let root = GmailPayloadPart(mimeType: "multipart/mixed", headers: top,
+                                    parts: [leaf("0", "text/plain", "Hello"), inline, sized, invalid, forwarded])
+        let full = try MIMEParser.parse(gmailPayload: root)
+        #expect(full.attachments.map(\.size) == [2, 42, 0, forwardedData.count])
+        #expect(full.attachments.map(\.inlineData) == [Data([0xfb, 0xff]), Data("x".utf8), nil, forwardedData])
+        #expect(full.attachments.last?.filename == "Forwarded.eml")
+
+        let metadataOnly = try MIMEParser.parse(gmailPayload: root, options: .init(attachmentData: false))
+        var expected = full
+        for index in expected.attachments.indices {
+            expected.attachments[index].inlineData = nil
+        }
+        #expect(metadataOnly == expected)
+    }
+
     @Test func alternativePrefersHTMLAndKeepsText() throws {
         let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
                                     parts: [leaf("0", "text/plain", "Plain"), leaf("1", "text/html", "<p>Rich</p>")])

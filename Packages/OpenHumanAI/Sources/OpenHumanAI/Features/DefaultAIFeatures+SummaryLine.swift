@@ -55,11 +55,35 @@ extension DefaultAIFeatures {
             let traceID = await traceCacheHit(nil, engine: engine, task: .summarize, hit: hit, text: text)
             return ThreadLineSummary(text: text, providerID: engine.provider.id, fromCache: true, traceID: traceID)
         }
-        let output = OutputSpec.text(maxTokens: AIPolicy.reservedThreadLineTokens)
         let messages = thread.messages.suffix(AIPolicy.threadLineMessages).flatMap { message in
             [senderPart(message), bodyPart(message, text: Self.followUpCapped(message.bodyText,
                                                                               AIPolicy.threadLineMessageCharacters))]
         }
+        guard let key else {
+            let made = try await generateLine(thread, messages: messages, engine: engine, key: nil)
+            return ThreadLineSummary(text: made.value, providerID: engine.provider.id, traceID: made.traceID)
+        }
+        // Why: the cache key names only the newest message, so concurrent callers share a generation only when
+        // every rendered input matches as well
+        let flightKey = Digest.sha256Hex(
+            ["line.flight", key.digest] + ([subjectPart(thread)] + messages).flatMap { part in
+                [part.kind.rawValue, part.id, part.date.map { "\($0.timeIntervalSince1970)" } ?? "-", part.text]
+            })
+        let (shared, joined) = try await lineFlights.run(flightKey) {
+            let made = try await self.generateLine(thread, messages: messages, engine: engine, key: key)
+            return SharedAIResult(value: made.value, entry: made.entry, traceID: made.traceID)
+        }
+        if joined {
+            let traceID = await traceCacheHit(nil, engine: engine, task: .summarize, hit: shared.entry, text: shared.value)
+            return ThreadLineSummary(text: shared.value, providerID: engine.provider.id, fromCache: true, traceID: traceID)
+        }
+        return ThreadLineSummary(text: shared.value, providerID: engine.provider.id, traceID: shared.traceID)
+    }
+
+    private func generateLine(_ thread: AIThreadInput, messages: [UntrustedPart], engine: Engine, key: AICacheKey?)
+        async throws -> (value: String, traceID: UUID, entry: CachedAIResult)
+    {
+        let output = OutputSpec.text(maxTokens: AIPolicy.reservedThreadLineTokens)
         let made: (line: String?, traceID: UUID) = try await withOverflowRetry { shrink in
             let nonce = makeNonce()
             var prepared = try await prepare(.summarizeLine, engine: engine, nonce: nonce, trusted: [],
@@ -88,10 +112,11 @@ extension DefaultAIFeatures {
             return (line, prepared.traceID)
         }
         guard let line = made.line else { throw AIError.invalidOutput("no line") }
+        let entry = cachedResult(.text(line), engine: engine, model: nil)
         if let key {
-            await cache.put(key, cachedResult(.text(line), engine: engine, model: nil), ttl: engine.ttl(nil))
+            await cache.put(key, entry, ttl: engine.ttl(nil))
         }
-        return ThreadLineSummary(text: line, providerID: engine.provider.id, traceID: made.traceID)
+        return (line, made.traceID, entry)
     }
 
     func threadLineKey(_ thread: AIThreadInput, newest: AIMessageInput, engine: Engine) -> AICacheKey? {

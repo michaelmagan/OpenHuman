@@ -269,7 +269,7 @@ public final class ThreadActionHandler: ActionHandler {
         // Checks the command leaves alone stay: done on the open conversation is not an action on the checked rows
         if consumesChecks, !fromIntent, let state,
            state.selection.checked.isEmpty || !state.selection.checked.isDisjoint(with: command.threads) {
-            checked = state.selection.targets(cursor: nil, order: state.list?.rows.map(\.id) ?? [])
+            checked = state.selection.targets(cursor: nil, in: state.list)
             state.selection.clearChecked()
         }
         var reopens: UndoCoordinator.Entry.Reopen?
@@ -519,7 +519,6 @@ public final class ThreadActionHandler: ActionHandler {
 
     private func select(_ request: ActionRequest) -> ActionPerformance {
         guard let state = request.router?.active, let list = state.list else { return .notHandled }
-        let rows = list.rows.map(\.id)
         switch request.id {
         case .toggleCheck:
             guard let cursor = list.cursor else { return .notHandled }
@@ -528,13 +527,13 @@ public final class ThreadActionHandler: ActionHandler {
             guard let from = list.cursor else { return .notHandled }
             list.moveCursor(by: request.id == .extendSelectionDown ? 1 : -1)
             guard let to = list.cursor else { return .notHandled }
-            state.selection.extend(to: to, from: from, in: rows)
+            state.selection.extend(to: to, from: from, in: list)
         case .checkAll:
-            guard !rows.isEmpty else { return .notHandled }
-            state.selection.checkAll(in: rows)
+            guard !list.rows.isEmpty else { return .notHandled }
+            state.selection.checkAll(in: list)
         case .checkFromHere:
-            guard !rows.isEmpty else { return .notHandled }
-            state.selection.checkFromHere(cursor: list.cursor, in: rows)
+            guard !list.rows.isEmpty else { return .notHandled }
+            state.selection.checkFromHere(cursor: list.cursor, in: list)
         case .clearChecks:
             let searching = if case .search? = state.location { true } else { state.searchOpen }
             if state.selection.checked.isEmpty, searching {

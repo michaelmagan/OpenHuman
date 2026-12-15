@@ -108,7 +108,8 @@ extension MailStore: MailSearching {
 
     static func searchPage(_ query: SearchQuery, accounts: [AccountID]?, after: ThreadCursor?, limit: Int,
                            ranking: any SearchRanking, now: Date, external: ExternalSearchCandidates? = nil,
-                           candidateLimit: Int = searchCandidateLimit, in db: Database) throws -> SearchPage {
+                           candidateLimit: Int = searchCandidateLimit, in db: Database,
+                           loadThreadItems: ([Int64], Database) throws -> [Int64: ThreadListItem] = threadItems) throws -> SearchPage {
         let n = min(max(limit, 1), 500)
         let compiled = SearchCompiler.compile(query, accounts: accounts)
         var reasons: [SearchIncompleteReason] = []
@@ -147,10 +148,11 @@ extension MailStore: MailSearching {
             picked = matches.prefix(n).map { (match: $0, key: $0.newestAt, breakdown: nil) }
         }
 
+        let items = try loadThreadItems(picked.map(\.match.tid), db)
         var hits: [SearchHit] = []
         let hybrid = external != nil && compiled.ftsMatch != nil
         for (match, _, breakdown) in picked {
-            guard var item = try threadItem(tid: match.tid, in: db) else { continue }
+            guard var item = items[match.tid] else { continue }
             item.sortAt = date(byDate ? match.newestAt : match.bestAt)
             var snippet: String?
             if match.lexical, let expression = compiled.ftsMatch {
@@ -172,6 +174,25 @@ extension MailStore: MailSearching {
         return SearchPage(hits: hits, nextCursor: next,
                           completeness: SearchCompleteness(reasons: reasons, gmailQuery: query.gmailQuery),
                           ordering: compiled.ftsMatch != nil && !byDate ? .relevance : .date)
+    }
+
+    private static func threadItems(tids: [Int64], in db: Database) throws -> [Int64: ThreadListItem] {
+        guard !tids.isEmpty else { return [:] }
+        let decoder = JSONDecoder()
+        var items: [ThreadListItem] = []
+        items.reserveCapacity(tids.count)
+        for start in stride(from: 0, to: tids.count, by: 500) {
+            let chunk = tids[start..<min(start + 500, tids.count)]
+            let ids = "[" + chunk.map(String.init).joined(separator: ",") + "]"
+            let rows = try Row.fetchAll(db.cached("""
+                SELECT \(listColumns) FROM threads t WHERE t.tid IN (SELECT value FROM json_each(?))
+                """), arguments: [ids])
+            for row in rows {
+                items.append(listItem(row, sortAt: row[14], unread: (row[8] as Int) > 0, decoder: decoder))
+            }
+        }
+        let decorated = try ReminderReturns.decorate(withCategories(items, in: db), in: db)
+        return Dictionary(uniqueKeysWithValues: decorated.map { ($0.id.rawValue, $0) })
     }
 
     struct RankingFacts {
@@ -360,10 +381,10 @@ extension MailStore: MailSearching {
     }
 
     private static func highlight(match expression: String, mid: Int64, in db: Database) throws -> String? {
-        try String.fetchOne(db, sql: """
+        try String.fetchOne(db.cached("""
             SELECT snippet(messages_fts, -1, char(2), char(3), '…', 16) FROM messages_fts
             WHERE messages_fts MATCH ? AND rowid = ?
-            """, arguments: [expression, mid])
+            """), arguments: [expression, mid])
     }
 
     private static func incompleteReasons(_ query: SearchQuery, accounts: [AccountID]?, in db: Database) throws -> [SearchIncompleteReason] {

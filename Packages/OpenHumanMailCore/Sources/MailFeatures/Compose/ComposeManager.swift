@@ -331,12 +331,15 @@ public final class ComposeManager: ActionPresenting {
 
     public func popOut(_ session: ComposeSession) {
         guard session.isOpen, session.placement != .window else { return }
+        session.syncBody()
         session.placement = .window
         bringForward(session)
     }
 
     public func close(_ session: ComposeSession) {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
+        // The editor may be gone before the save below reads the body
+        session.syncBody()
         sessions.remove(at: index)
         session.isOpen = false
         session.closeSnippetPicker()
@@ -363,6 +366,7 @@ public final class ComposeManager: ActionPresenting {
     }
 
     func hide(_ session: ComposeSession) {
+        session.syncBody()
         sessions.removeAll { $0 === session }
         session.isOpen = false
         session.closeSnippetPicker()

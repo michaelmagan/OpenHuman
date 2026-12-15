@@ -33,6 +33,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     private var loadingShown = false
     private var loadingTimer: Task<Void, Never>?
     private var loadingVisibleSince: Date?
+    private(set) var spinnerHoldTask: Task<Void, Never>?
     private var placeholdersVisibleSince: ContinuousClock.Instant?
     private var skeletonTimer: Task<Void, Never>?
     private var appliedPagingFailed = false
@@ -84,6 +85,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     isolated deinit {
         loadingTimer?.cancel()
+        spinnerHoldTask?.cancel()
         zoomObservation?.cancel()
         for token in notificationTokens { NotificationCenter.default.removeObserver(token) }
     }
@@ -222,6 +224,8 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         observation?.cancel()
         observation = nil
         loadingTimer?.cancel()
+        spinnerHoldTask?.cancel()
+        spinnerHoldTask = nil
         loadingShown = false
         loadingVisibleSince = nil
         skeletonTimer?.cancel()
@@ -509,7 +513,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     }
 
     private func thread(atDisplay display: Int) -> ThreadRow? {
-        guard let model, let row = model.rowIndex(atDisplay: display), row < model.rows.count else { return nil }
+        guard let model, display >= 0, let row = model.rowIndex(atDisplay: display), row < model.rows.count else { return nil }
         return model.rows[row]
     }
 
@@ -670,8 +674,9 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
                                              .alwaysImportantDomain, .neverImportant, .notAPitch, .explainPlacement]
 
     func contextMenu(forRow row: Int) -> NSMenu? {
-        guard let model, row >= 0, row < model.rows.count, let host = resolvedHost else { return nil }
-        let key = model.rows[row].id
+        // `row` is a display row: date-group headers sit between conversations, so it is not a model index
+        guard let model, let thread = thread(atDisplay: row), let host = resolvedHost else { return nil }
+        let key = thread.id
         if model.isChecked(key) { model.setCursor(key) } else { model.click(key) }
         func items(_ ids: [ActionID]) -> [NSMenuItem] {
             ids.compactMap { id in
@@ -945,10 +950,14 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
             let remaining = theme.motionSpinnerMinVisible / 1000 - Date().timeIntervalSince(since)
             if remaining > 0 {
                 state = emptyView.state
-                Task { [weak self] in
+                // One wake-up at the end of the window, however often the state changes before it
+                spinnerHoldTask?.cancel()
+                spinnerHoldTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(remaining))
-                    self?.loadingVisibleSince = nil
-                    self?.updateEmptyState()
+                    guard !Task.isCancelled, let self else { return }
+                    self.spinnerHoldTask = nil
+                    self.loadingVisibleSince = nil
+                    self.updateEmptyState()
                 }
             } else {
                 loadingVisibleSince = nil

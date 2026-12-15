@@ -5,6 +5,22 @@ import OpenHumanStore
 import Synchronization
 
 extension MailStoreAdapter {
+    /// How often an open search reads its results again while the store keeps changing, as it does during sync.
+    public struct SearchRefresh: Sendable {
+        public static let defaultInterval: Duration = .milliseconds(250)
+        public var interval: Duration
+        public var clock: any OHClock
+
+        public init(interval: Duration = SearchRefresh.defaultInterval, clock: any OHClock = SystemClock()) {
+            self.interval = interval
+            self.clock = clock
+        }
+    }
+
+    func searchPages(_ observation: StoreObservation<SearchPage>) -> AsyncThrowingStream<SearchPage, Error> {
+        observation.throttledValues(every: searchRefresh.interval, clock: searchRefresh.clock)
+    }
+
     public func search(_ query: String, accounts: [AccountID]?, limit: Int) -> AsyncThrowingStream<SearchResultsInfo, Error> {
         let store = self.store
         let parsed: (searching: any MailSearching, query: SearchQuery)
@@ -15,7 +31,7 @@ extension MailStoreAdapter {
             parsed.searching.observeSearch(parsed.query, accounts: accounts, limit: limit, external: nil,
                                            ranking: $0.ranking(for: query, hybrid: false))
         } ?? parsed.searching.observeSearch(parsed.query, accounts: accounts, limit: limit)
-        return Self.map(observation.values()) { page in
+        return Self.map(searchPages(observation)) { page in
             var primary: [AccountID: LabelRowID] = [:]
             var looked: Set<AccountID> = []
             let hits = page.hits.map { hit -> SearchHitInfo in
@@ -81,9 +97,10 @@ extension MailStoreAdapter {
         }
         let lexicalRanking = searchRanking?.ranking(for: text, hybrid: false)
         let hybridRanking = searchRanking?.ranking(for: text, hybrid: true)
-        let source = lexicalRanking.map {
+        let source = searchPages(lexicalRanking.map {
             parsed.searching.observeSearch(parsed.query, accounts: [account], limit: limit, external: nil, ranking: $0)
-        }?.values() ?? parsed.searching.observeSearch(parsed.query, accounts: [account], limit: limit).values()
+        } ?? parsed.searching.observeSearch(parsed.query, accounts: [account], limit: limit))
+        let refresh = searchRefresh
         let sortable = parsed.query.isRankedByText
         let fallback = searchFallback
         let arm = semanticArm.flatMap { SemanticSearchArm.plan(parsed.query) == nil ? nil : $0 }
@@ -131,7 +148,7 @@ extension MailStoreAdapter {
                         let fusedPages = hybridRanking.map {
                             searching.observeSearch(query, accounts: [account], limit: limit, external: external, ranking: $0)
                         } ?? searching.observeSearch(query, accounts: [account], limit: limit, external: external)
-                        for try await fused in fusedPages.values() {
+                        for try await fused in fusedPages.throttledValues(every: refresh.interval, clock: refresh.clock) {
                             if early {
                                 inputs.setPage(fused, fused: true, publish: publish)
                             } else {

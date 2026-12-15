@@ -56,7 +56,8 @@ enum GmailMapper {
                                    labelIDs: (m.labelIds ?? []).map { GmailLabelID($0) },
                                    snippet: m.snippet ?? "", sizeEstimate: m.sizeEstimate ?? 0)
         guard let payload = m.payload else { return upsert }
-        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart)
+        let options = MIMEParseOptions(body: includeBody, attachmentData: false)
+        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart(includeBody: includeBody), options: options)
         upsert.headers = headers(parsed)
         if includeBody {
             let (body, attachments) = bodyUpsert(parsed)
@@ -158,7 +159,7 @@ enum GmailMapper {
         guard let m = d.message else { throw GmailMapperError.missingField("drafts/\(d.id).message") }
         guard let thread = m.threadId else { throw GmailMapperError.missingField("drafts/\(d.id).message.threadId") }
         guard let payload = m.payload else { throw GmailMapperError.missingField("drafts/\(d.id).message.payload") }
-        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart)
+        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart, options: .init(attachmentData: false))
         var extra: [String: String] = [:]
         for field in parsed.headers.fields {
             let lower = field.name.lowercased()
@@ -201,15 +202,18 @@ enum GmailMapper {
     }
 
     static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
-        guard text.utf8.count > maxBytes else { return text }
-        var out = "", used = 0
-        for ch in text {
-            let n = String(ch).utf8.count
-            if used + n > maxBytes { break }
-            out.append(ch)
-            used += n
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var remaining = maxBytes
+        var end = text.startIndex
+        while end < text.endIndex {
+            let next = text.index(after: end)
+            let length = utf8.distance(from: end, to: next)
+            if length > remaining { break }
+            remaining -= length
+            end = next
         }
-        return out
+        return String(text[..<end])
     }
 
     private static func snapshot(_ message: GmailMessage) -> [GmailLabelID]? {
@@ -220,9 +224,14 @@ enum GmailMapper {
 
 extension GmailMessagePart {
     var mimePart: GmailPayloadPart {
-        GmailPayloadPart(partID: partId, mimeType: mimeType, filename: filename,
-                         headers: (headers ?? []).map { MIMEHeaderField(name: $0.name, value: $0.value) },
-                         attachmentID: body?.attachmentId, size: body?.size, data: body?.data,
-                         parts: (parts ?? []).map(\.mimePart))
+        mimePart(includeBody: true)
+    }
+
+    func mimePart(includeBody: Bool) -> GmailPayloadPart {
+        let body = includeBody ? self.body : nil
+        return GmailPayloadPart(partID: partId, mimeType: mimeType, filename: filename,
+                                headers: (headers ?? []).map { MIMEHeaderField(name: $0.name, value: $0.value) },
+                                attachmentID: body?.attachmentId, size: body?.size, data: body?.data,
+                                parts: includeBody ? (parts ?? []).map(\.mimePart) : [])
     }
 }

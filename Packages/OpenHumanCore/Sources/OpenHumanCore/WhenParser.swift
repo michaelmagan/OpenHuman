@@ -89,7 +89,7 @@ public struct WhenParser: Sendable {
     public func parse(_ input: String, now: Date, relativeToNow: Bool = true) throws -> Date {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw WhenParserError.empty }
-        if let iso = parseISO(raw) { return iso }
+        if Self.mightBeISODate(raw), let iso = parseISO(raw) { return iso }
 
         var words = raw.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         while let first = words.first, first == "at" || first == "on" { words.removeFirst() }
@@ -353,6 +353,14 @@ public struct WhenParser: Sendable {
             guard parts.count == 2, (0...23).contains(hour) else { return nil }
         }
         return (hour, minute)
+    }
+
+    /// A cheap check that lets typed phrases skip building a date formatter. Everything `parseISO`
+    /// accepts begins with the year (or a sign) and separates the date with a dash.
+    static func mightBeISODate(_ text: String) -> Bool {
+        guard let first = text.first, first.isNumber || first == "+" || first == "-" || first == "\u{2212}"
+        else { return false }
+        return text.unicodeScalars.contains { $0.properties.generalCategory == .dashPunctuation || $0 == "\u{2212}" }
     }
 
     private func parseISO(_ text: String) -> Date? {
