@@ -62,6 +62,60 @@ import Testing
         #expect(queue.pending.isEmpty)
     }
 
+    @Test func rowsCacheKeepsOnlyTheWindowAndQueuedThreads() async throws {
+        let f = AIFixture(settings: AIInlineTests.drafts)
+        await f.loaded()
+        let queue = queue(f, paused: true)
+        let rows = try await recentRows(f, count: 8)
+        let rowsA = Array(rows.prefix(4))
+        let rowsB = Array(rows.dropFirst(4).prefix(4))
+        queue.inboxChanged(rowsA, account: AIFixture.work)
+        queue.inboxChanged(rowsB, account: AIFixture.work)
+
+        await queue.clearPrepared()
+        #expect(queue.pending.isEmpty)
+        queue.inboxChanged(rowsB, account: AIFixture.work)
+        #expect(queue.cachedThreadCount.rows == rowsB.count)
+
+        queue.cancelAll()
+        #expect(queue.cachedThreadCount.rows == 0)
+    }
+
+    @Test func queuedThreadsKeepTheirRow() async throws {
+        let f = AIFixture(settings: AIInlineTests.drafts)
+        await f.loaded()
+        let queue = queue(f, paused: true)
+        let rows = try await recentRows(f, count: 8)
+        let rowsA = Array(rows.prefix(4))
+        let rowsB = Array(rows.dropFirst(4).prefix(4))
+        queue.inboxChanged(rowsA, account: AIFixture.work)
+        queue.inboxChanged(rowsB, account: AIFixture.work)
+
+        #expect(queue.cachedThreadCount.rows == rowsA.count + rowsB.count)
+    }
+
+    @Test func seenForgetsOnlyExpiredThreads() async throws {
+        let f = AIFixture(settings: AIInlineTests.drafts)
+        await f.loaded()
+        let queue = queue(f, paused: true)
+        let rows = Array(try await recentRows(f, count: 4).prefix(4))
+        queue.inboxChanged(rows, account: AIFixture.work)
+        let oldest = try #require(rows.map(\.lastMessageAt).min())
+        let atCutoff = oldest.addingTimeInterval(queue.maxAge)
+        queue.now = { atCutoff }
+        queue.inboxChanged([], account: AIFixture.work)
+        #expect(queue.cachedThreadCount.seen == rows.count)
+
+        queue.now = { fixedNow.addingTimeInterval(8 * 86_400) }
+        queue.inboxChanged([], account: AIFixture.work)
+        #expect(queue.cachedThreadCount.seen == 0)
+
+        queue.now = { fixedNow }
+        queue.inboxChanged(rows, account: AIFixture.work)
+        let newMail = queue.tiers[.newMail] ?? []
+        #expect(Set(newMail.map(\.thread)) == Set(rows.map(\.id)))
+    }
+
     @Test func lowPowerAndHeatPauseOneJobRunsAtATimeWithTheQuietLine() async throws {
         let held = ScriptedProvider { request, _ in
             request.task == .replyOptions ? .hang : FakeAIProvider.cannedScript(request)
