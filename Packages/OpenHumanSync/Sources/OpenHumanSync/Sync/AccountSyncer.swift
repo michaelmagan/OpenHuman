@@ -343,13 +343,15 @@ public actor AccountSyncer {
         var token: String?
         var newest = start
         var touchesDrafts = false
+        var knownLabels = try knownLabelKeys()
         repeat {
             let page = try await api.listHistory(startHistoryID: start, pageToken: token,
                                                  types: [.messageAdded, .messageDeleted, .labelAdded, .labelRemoved],
                                                  labelID: nil, maxResults: settings.historyPageSize, priority: .sync)
-            var batch = GmailMapper.labelDeltas(page.history ?? [], knownLabelIDs: try knownLabelKeys())
+            var batch = GmailMapper.labelDeltas(page.history ?? [], knownLabelIDs: knownLabels)
             if !batch.unknownLabelIDs.isEmpty {
                 try await refreshLabels()
+                knownLabels = try knownLabelKeys()
                 batch.unknownLabelIDs = []
             }
             let echo = try resolveDraftEchoes(in: batch)
@@ -371,7 +373,10 @@ public actor AccountSyncer {
                     let result = try store.upsertMessages(missing, account: account, generation: generation)
                     counts.added += result.inserted
                     counts.changed += result.updated
-                    if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+                    if !result.unknownLabelIDs.isEmpty {
+                        try await refreshLabels()
+                        knownLabels = try knownLabelKeys()
+                    }
                 }
                 for upsert in echo.localUpserts { known.insert(upsert.gmailMessageID) }
             }
@@ -510,11 +515,20 @@ public actor AccountSyncer {
 
     private func resolveDraftEchoes(in batch: HistoryBatch) throws -> DraftEchoResolution {
         var resolution = DraftEchoResolution()
+        guard let draftEchoes else {
+            if !batch.draftTouchedMessageIDs.isEmpty {
+                resolution.needsDraftRefresh = true
+            } else if !batch.deletedMessageIDs.isEmpty, try deletesADraft(batch.deletedMessageIDs) {
+                resolution.needsDraftRefresh = true
+            }
+            return resolution
+        }
+
         let deletedSet = Set(batch.deletedMessageIDs)
 
         var unexplainedDeleted: [String] = []
         for id in batch.deletedMessageIDs {
-            if draftEchoes?.isExpectedDeleted(id) == true {
+            if draftEchoes.isExpectedDeleted(id) {
                 for (draftID, cached) in draftCache where cached.gmailMessageID.rawValue == id {
                     resolution.evictDraftIDs.insert(draftID)
                 }
@@ -529,21 +543,31 @@ public actor AccountSyncer {
             }
         }
 
-        var deltasByMessage: [String: [LabelDelta]] = [:]
-        for delta in batch.labelDeltas + batch.addedLabelDeltas {
-            deltasByMessage[delta.gmailMessageID.rawValue, default: []].append(delta)
+        var deltasByMessage: [String: [LabelDelta]]?
+        func deltasFor(_ id: String) -> [LabelDelta] {
+            if let existing = deltasByMessage { return existing[id] ?? [] }
+            var built: [String: [LabelDelta]] = [:]
+            built.reserveCapacity(batch.labelDeltas.count + batch.addedLabelDeltas.count)
+            for delta in batch.labelDeltas {
+                built[delta.gmailMessageID.rawValue, default: []].append(delta)
+            }
+            for delta in batch.addedLabelDeltas {
+                built[delta.gmailMessageID.rawValue, default: []].append(delta)
+            }
+            deltasByMessage = built
+            return built[id] ?? []
         }
 
         var matchedEchoMessageIDs = Set<String>()
         for id in batch.draftTouchedMessageIDs.union(batch.addedMessageIDs) where !deletedSet.contains(id) {
-            if draftEchoes?.isExpectedDeleted(id) == true {
+            if draftEchoes.isExpectedDeleted(id) {
                 resolution.skipFetchMessageIDs.insert(id)
                 matchedEchoMessageIDs.insert(id)
                 continue
             }
-            guard let entry = draftEchoes?.entry(forMessageID: id),
+            guard let entry = draftEchoes.entry(forMessageID: id),
                   try localDraftMatchesEcho(entry) else { continue }
-            let deltas = deltasByMessage[id] ?? []
+            let deltas = deltasFor(id)
             let unexplainedDelta = deltas.contains { delta in
                 delta.added.contains { !entry.appliedLabelAdd.contains($0.rawValue) }
                     || delta.removed.contains { !entry.appliedLabelRemove.contains($0.rawValue) }
@@ -564,7 +588,7 @@ public actor AccountSyncer {
         if !resolution.needsDraftRefresh {
             for id in batch.draftTouchedMessageIDs {
                 if deletedSet.contains(id) {
-                    if draftEchoes?.isExpectedDeleted(id) != true {
+                    if !draftEchoes.isExpectedDeleted(id) {
                         resolution.needsDraftRefresh = true
                         break
                     }

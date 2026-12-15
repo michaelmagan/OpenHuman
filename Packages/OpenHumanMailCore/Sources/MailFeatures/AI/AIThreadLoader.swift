@@ -32,19 +32,28 @@ struct AIThreadLoader: Sendable {
         case all
     }
 
-    static func window(_ messages: [MessageSummary], upTo target: MessageKey?) -> [MessageSummary]? {
+    static func window(_ messages: [MessageSummary], upTo target: MessageKey?,
+                       limit: Int = maxMessages) -> [MessageSummary]? {
         var end = messages.endIndex
         if let target {
             guard let index = messages.firstIndex(where: { $0.id == target }) else { return nil }
             end = index + 1
         }
-        return Array(messages[..<end].suffix(maxMessages))
+        return Array(messages[..<end].suffix(limit))
     }
 
     func load(_ thread: ThreadKey, upTo target: MessageKey? = nil, account: Account?, accountKey: String?,
-              trigger: AITrigger, bodies policy: Bodies) async -> AIThreadContext? {
-        guard let detail = await Self.first(data.threadDetail(thread)) ?? nil, !detail.messages.isEmpty,
-              let messages = Self.window(detail.messages, upTo: target), !messages.isEmpty else { return nil }
+              trigger: AITrigger, bodies policy: Bodies, detail preloaded: ConversationDetail? = nil,
+              maxMessages: Int = AIThreadLoader.maxMessages) async -> AIThreadContext? {
+        let loadedDetail: ConversationDetail?
+        if let preloaded {
+            loadedDetail = preloaded
+        } else {
+            loadedDetail = await Self.first(data.threadDetail(thread)) ?? nil
+        }
+        guard let detail = loadedDetail, !detail.messages.isEmpty,
+              let messages = Self.window(detail.messages, upTo: target, limit: maxMessages),
+              !messages.isEmpty else { return nil }
         let newest = messages.last?.id
         let wanted: (MessageSummary) -> Bool = { summary in
             policy == .all || summary.isUnread || summary.id == newest

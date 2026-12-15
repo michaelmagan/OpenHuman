@@ -93,6 +93,7 @@ public final class AIComposerModel: Identifiable {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var voiceTask: Task<Void, Never>?
     @ObservationIgnored private var nextVersionID = 0
+    @ObservationIgnored private var cachedDiff: (text: String, segments: [AITextDiff.Segment])?
 
     init(session: ComposeSession, center: AICenter, preferQuickReplies: Bool) {
         self.session = session
@@ -207,7 +208,10 @@ public final class AIComposerModel: Identifiable {
 
     public var diff: [AITextDiff.Segment] {
         guard let version = currentVersion else { return [] }
-        return AITextDiff.segments(from: original, to: version.text)
+        if let cachedDiff, cachedDiff.text == version.text { return cachedDiff.segments }
+        let segments = AITextDiff.segments(from: original, to: version.text)
+        cachedDiff = (version.text, segments)
+        return segments
     }
 
     public func submit() {

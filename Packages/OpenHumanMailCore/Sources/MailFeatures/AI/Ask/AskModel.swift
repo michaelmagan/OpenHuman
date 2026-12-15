@@ -77,6 +77,7 @@ public final class AskModel {
     @ObservationIgnored public private(set) var isPresented = false
     @ObservationIgnored private var presentedAccount: AccountID?
     @ObservationIgnored private var switchingForSource = false
+    @ObservationIgnored private var observingAccount = false
 
     public init(center: AICenter, retriever: any AskRetrieving, planner: (any AskPlanning)? = nil,
                 clock: any OHClock = SystemClock()) {
@@ -723,7 +724,8 @@ public final class AskModel {
     }
 
     private func observeAccount() {
-        guard let router else { return }
+        guard !observingAccount, let router else { return }
+        observingAccount = true
         withObservationTracking {
             _ = router.activeAccountID
         } onChange: { [weak self] in
@@ -732,6 +734,7 @@ public final class AskModel {
     }
 
     private func activeAccountChanged() {
+        observingAccount = false
         guard isPresented, !switchingForSource else { return }
         guard let router, router.activeAccountID != presentedAccount else { return observeAccount() }
         forget()

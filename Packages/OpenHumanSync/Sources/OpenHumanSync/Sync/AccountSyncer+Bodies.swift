@@ -4,6 +4,8 @@ import OpenHumanGmail
 import OpenHumanStore
 
 extension AccountSyncer {
+    static let maxStuckBodies = 250
+
     public func bodySettingsChanged() {
         guard backfillTask == nil, backfillFinished else { return }
         backfillFinished = false
@@ -32,15 +34,25 @@ extension AccountSyncer {
         var tally = deep ? try countBodies() : BodyCounts()
         var stored = tally.stored
         if deep {
-            broadcaster.update { $0.stage = .searchBodies }
-            refreshBodyProgress(tally)
+            let total = Self.bodyTotal(tally, cap: bodyPolicy().maxMessages)
+            broadcaster.update {
+                $0.stage = .searchBodies
+                $0.bodiesDone = tally.stored
+                $0.bodiesTotal = total
+            }
         } else {
             broadcaster.update { $0.stage = .bodies }
         }
         passes: while true {
             try await yieldToRuns(generation: generation)
-            let wanted = try store.messagesNeedingBodies(account: account, newerThan: cutoff, limit: 100 + stuck.count)
-                .filter { !stuck.contains($0) }
+            if deep {
+                let policy = bodyPolicy()
+                guard policy.enabled else { break passes }
+                if let cap = policy.maxMessages, stored >= cap { break passes }
+            }
+            if stuck.count >= Self.maxStuckBodies { break passes }
+            let raw = try store.messagesNeedingBodies(account: account, newerThan: cutoff, limit: 100 + stuck.count)
+            let wanted = stuck.isEmpty ? raw : raw.filter { !stuck.contains($0) }
             if wanted.isEmpty { break }
             let size = max(settings.bodyChunk, 1)
             for start in stride(from: 0, to: min(wanted.count, 100), by: size) {
@@ -64,28 +76,38 @@ extension AccountSyncer {
                 stored += saved
                 var gone: [GmailMessageID] = []
                 var pauseError: Error?
+                var abortError: Error?
                 for item in results {
                     guard case .failure(let error) = item.result else { continue }
                     if case .notFound = error {
                         gone.append(GmailMessageID(item.id))
+                    } else if rateLimitPause(error) != nil {
+                        pauseError = pauseError ?? error
+                    } else if Self.retriesLater(error) {
+                        abortError = abortError ?? error
                     } else {
                         stuck.insert(GmailMessageID(item.id))
-                        if rateLimitPause(error) != nil { pauseError = pauseError ?? error }
                     }
                 }
                 if !gone.isEmpty {
                     counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
                 }
                 if deep {
-                    broadcaster.update { $0.bodiesFetched += saved }
                     tally.stored = stored
                     tally.pending = max(tally.pending - saved - gone.count, 0)
-                    refreshBodyProgress(tally)
-                } else {
+                    let total = Self.bodyTotal(tally, cap: bodyPolicy().maxMessages)
+                    broadcaster.update {
+                        $0.bodiesFetched += saved
+                        $0.bodiesDone = tally.stored
+                        $0.bodiesTotal = total
+                    }
+                } else if saved > 0 {
                     broadcaster.update { $0.bodiesFetched += saved }
                 }
                 if let pauseError { throw pauseError }
+                if let abortError { throw abortError }
                 noteBackfillProgress()
+                if stuck.count >= Self.maxStuckBodies { break passes }
             }
         }
         counts.changed = fetched
@@ -96,13 +118,9 @@ extension AccountSyncer {
         return (fetched, !stuck.isEmpty)
     }
 
-    private func refreshBodyProgress(_ counts: BodyCounts) {
-        var total = counts.stored + counts.pending
-        if let cap = bodyPolicy().maxMessages { total = min(total, cap) }
-        broadcaster.update {
-            $0.bodiesDone = counts.stored
-            $0.bodiesTotal = total
-        }
+    private static func bodyTotal(_ counts: BodyCounts, cap: Int?) -> Int {
+        let total = counts.stored + counts.pending
+        return cap.map { min(total, $0) } ?? total
     }
 
     private func countBodies() throws -> BodyCounts {

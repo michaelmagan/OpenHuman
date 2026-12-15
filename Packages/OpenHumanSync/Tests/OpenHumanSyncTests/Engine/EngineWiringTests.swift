@@ -48,6 +48,45 @@ import Testing
         #expect(await h.gmail.callLog == [.getMessage])
     }
 
+    @Test func concurrentSingleMessageAndThreadBodyAsksCoalesceAndSkipStoredBodies() async throws {
+        let h = try await EngineHarness(stack: false, threads: 0)
+        defer { h.cleanup() }
+        let solo = await h.gmail.deliver(subject: "Solo", body: "Solo body")
+        let first = await h.gmail.deliver(subject: "Pair", body: "First")
+        let second = await h.gmail.deliver(subject: "Re: Pair", body: "Second", threadID: first.threadID)
+        let engine = h.engine()
+        _ = try await engine.fetchThread(account: h.account, gmailThreadID: GmailThreadID(solo.threadID))
+        let fetchedPairRef = try await engine.fetchThread(account: h.account, gmailThreadID: GmailThreadID(first.threadID))
+        let pairRef = try #require(fetchedPairRef)
+
+        await h.gmail.resetAccounting()
+        let account = h.account
+        let soloID = GmailMessageID(solo.messageID)
+        let soloResults = try await withThrowingTaskGroup(of: Bool.self) { group in
+            for _ in 0..<4 { group.addTask { try await engine.ensureBody(account: account, gmailMessageID: soloID) } }
+            var all: [Bool] = []
+            for try await ok in group { all.append(ok) }
+            return all
+        }
+        #expect(soloResults == [true, true, true, true])
+        #expect(await h.gmail.callLog == [.getMessage])
+
+        await h.gmail.resetAccounting()
+        #expect(try await engine.ensureBody(account: account, gmailMessageID: soloID))
+        #expect(await h.gmail.callLog.isEmpty, "already-stored body skips network")
+
+        let secondID = GmailMessageID(second.messageID)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await engine.ensureBodies(thread: pairRef.rowID) }
+            group.addTask { try await engine.ensureBodies(thread: pairRef.rowID) }
+            group.addTask { _ = try await engine.ensureBody(account: account, gmailMessageID: secondID) }
+            for try await _ in group {}
+        }
+        #expect(await h.gmail.callLog == [.getThread])
+        #expect(try h.store.message(account: account, gmailMessageID: GmailMessageID(first.messageID))?.bodyState == .stored)
+        #expect(try h.store.message(account: account, gmailMessageID: secondID)?.bodyState == .stored)
+    }
+
     @Test func theRowIDFormsFetchABodyAndAnAttachmentWithGETsOnly() async throws {
         let h = try await EngineHarness(stack: true)
         defer { h.cleanup() }

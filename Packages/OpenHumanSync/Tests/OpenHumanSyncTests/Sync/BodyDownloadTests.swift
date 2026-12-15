@@ -276,6 +276,50 @@ private final class Flag: Sendable {
         #expect(await h.syncer.rateLimitStreak == 0)
     }
 
+    @Test func serverFailureStopsBodyPassWithoutHammeringRemainingMessages() async throws {
+        let clock = InstantClock(now: testNow)
+        let settings = backfillSettings(pageSize: 100)
+        let h = try SyncHarness(settings: settings, clock: clock, recording: true)
+        let recorder = try #require(h.recorder)
+        let seeded = await h.gmail.seedMailbox(count: 80, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        let gmail = h.gmail
+        recorder.setHook { call, _ in
+            if call.method == .getMessage, call.priority == .backfill {
+                await gmail.failNext(.getMessage, with: .server(status: 503, message: nil))
+            }
+        }
+        #expect(await h.syncer.runBackfill() == .stopped("server_503"))
+        let failedCalls = recorder.calls(.getMessage).filter { $0.priority == .backfill }.count
+        #expect(failedCalls == 1, "stops immediately on server failure instead of hammering the rest of the mailbox")
+
+        recorder.setHook(nil)
+        recorder.reset()
+        #expect(await h.syncer.runBackfill() == .complete)
+        #expect(try bodies(h) == BodyCounts(stored: seeded.messages, pending: 0, failed: 0))
+    }
+
+    @Test func deepBodyPassSkipsQueriesWhenCapIsAlreadyMet() async throws {
+        let policy = Mutex(BodyDownloadPolicy(enabled: false))
+        let clock = InstantClock(now: testNow)
+        let settings = backfillSettings(pageSize: 100)
+        let h = try SyncHarness(settings: settings, clock: clock, recording: true)
+        let recorder = try #require(h.recorder)
+        await h.gmail.seedMailbox(count: 60, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: recorder, clock: clock, settings: settings,
+                                   bodyPolicy: { policy.withLock { $0 } })
+        #expect(await syncer.runBackfill() == .complete)
+        let storedBefore = try bodies(h).stored
+        #expect(storedBefore > 0)
+
+        recorder.reset()
+        policy.withLock { $0 = BodyDownloadPolicy(enabled: true, maxMessages: storedBefore) }
+        await syncer.bodySettingsChanged()
+        #expect(await syncer.runBackfill() == .complete)
+        #expect(recorder.calls(.getMessage).isEmpty)
+    }
+
     @Test func theDownloadSendsOnlyGETsThroughTheLiveStack() async throws {
         let clock = InstantClock(now: testNow)
         let metrics = SyncMetricsCollector()

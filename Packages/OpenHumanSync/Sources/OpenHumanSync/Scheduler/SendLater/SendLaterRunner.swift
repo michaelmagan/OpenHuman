@@ -35,14 +35,23 @@ struct SendLaterRunner: ScheduleRunner {
         guard await guardian.historyCheck() else { return }
 
         var queued = false
+        var dueByID: [DraftID: DraftListItem]?
+        func currentDue(_ id: DraftID) throws -> DraftListItem? {
+            if dueByID == nil {
+                dueByID = Dictionary(
+                    try store.dueItems(account: account, now: cutoff).scheduledSendsDue.map { ($0.id, $0) },
+                    uniquingKeysWith: { first, _ in first })
+            }
+            return dueByID?[id]
+        }
         for id in candidates {
             attempts: for _ in 0..<Self.attemptsPerDraft {
-                guard let draft = try store.dueItems(account: account, now: cutoff).scheduledSendsDue
-                    .first(where: { $0.id == id }), Self.localVerdict(draft, now: now) == nil else { break }
+                guard let draft = try currentDue(id), Self.localVerdict(draft, now: now) == nil else { break }
                 switch try await guardian.confirmScheduledSend(draft) {
                 case .proceed:
                     break
                 case .stop:
+                    dueByID = nil
                     continue attempts
                 case .needsAttention(let reason):
                     try store.markScheduledSendNeedsAttention(id, reason: reason)

@@ -246,11 +246,13 @@ extension AccountSyncer {
     private func backfillAllMail(generation: Int, resync: Bool) async throws {
         let started = clock.now
         let (units0, calls0) = (pacer.units, pacer.calls)
-        broadcaster.update { $0.stage = .allMail }
         let status = try store.syncStatus(account: account)
         let tombstone = status.historyID ?? HistoryID(0)
         var cursor: Date? = status.backfillOldest.flatMap { $0 >= Self.walkTop ? nil : $0 }
-        broadcaster.update { $0.oldestSynced = cursor }
+        broadcaster.update {
+            $0.stage = .allMail
+            $0.oldestSynced = cursor
+        }
         try await pace(BackfillPacer.cost(.getProfile))
         let profile = try await api.getProfile(priority: .backfill)
         broadcaster.update { $0.mailTotal = profile.threadsTotal }
@@ -282,8 +284,11 @@ extension AccountSyncer {
                       queued.insert(thread).inserted else { continue }
                 targets.append(thread)
             }
-            var dates: [String: Date] = [:]
-            let pageIDs = Set(stubs.map(\.id))
+            let tail = stubs.suffix(20)
+            let tailIDs = Set(tail.map(\.id))
+            let pageIDs = targets.isEmpty ? Set<String>() : Set(stubs.map(\.id))
+            var oldest: Date?
+            var tailDated = Set<String>()
             let size = max(settings.fetchChunk, 1)
             for start in stride(from: 0, to: targets.count, by: size) {
                 let chunk = Array(targets[start..<min(start + size, targets.count)])
@@ -300,21 +305,30 @@ extension AccountSyncer {
                     fetchedThreads.formUnion(fetched.gone)
                 }
                 for thread in fetched.threads.values {
-                    for m in thread.messages ?? [] where pageIDs.contains(m.id) { dates[m.id] = m.internalDateValue }
+                    for m in thread.messages ?? [] where pageIDs.contains(m.id) {
+                        if let date = m.internalDateValue {
+                            oldest = oldest.map { min($0, date) } ?? date
+                            if tailIDs.contains(m.id) { tailDated.insert(m.id) }
+                        }
+                    }
                 }
                 refreshInboxProgress()
                 if let error = fetched.firstError { throw error }
             }
 
-            for stub in stubs.suffix(20) where dates[stub.id] == nil {
-                dates[stub.id] = try store.message(account: account, gmailMessageID: GmailMessageID(stub.id))?.date
-            }
-            if dates.isEmpty {
-                for stub in stubs where dates[stub.id] == nil {
-                    dates[stub.id] = try store.message(account: account, gmailMessageID: GmailMessageID(stub.id))?.date
+            for stub in tail where !tailDated.contains(stub.id) {
+                if let date = try store.message(account: account, gmailMessageID: GmailMessageID(stub.id))?.date {
+                    oldest = oldest.map { min($0, date) } ?? date
                 }
             }
-            guard let oldest = dates.values.min() else {
+            if oldest == nil {
+                for stub in stubs.dropLast(tail.count) {
+                    if let date = try store.message(account: account, gmailMessageID: GmailMessageID(stub.id))?.date {
+                        oldest = oldest.map { min($0, date) } ?? date
+                    }
+                }
+            }
+            guard let oldest else {
                 throw GmailError.decoding("backfill page without dates")
             }
             let next = min(oldest, cursor ?? oldest)

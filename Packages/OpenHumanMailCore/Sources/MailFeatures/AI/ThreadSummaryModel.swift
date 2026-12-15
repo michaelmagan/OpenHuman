@@ -93,7 +93,7 @@ public final class ThreadSummaryModel {
                         let shown = text + scaffolding.pendingWhitespace
                         guard !shown.isEmpty else { continue }
                         if self.text != shown { self.text = shown }
-                        self.phase = .streaming
+                        if self.phase != .streaming { self.phase = .streaming }
                     case .completed(let report):
                         self.isSuspicious = report.suspicious
                     }

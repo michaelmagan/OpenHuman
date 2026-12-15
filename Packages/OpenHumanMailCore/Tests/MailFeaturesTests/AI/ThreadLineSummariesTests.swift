@@ -3,6 +3,7 @@ import MailFakes
 import MailModel
 import OpenHumanAI
 import OpenHumanAITesting
+import OpenHumanCore
 import Testing
 @testable import MailFeatures
 
@@ -67,5 +68,32 @@ import Testing
         lines.request(thread)
         try await Task.sleep(for: .milliseconds(200))
         #expect(lines.line(for: thread) == nil && scripted.requests.isEmpty)
+    }
+
+    @Test func requestWhileRunningDoesNotEnqueueDuplicateRunAndCacheIsBounded() async throws {
+        let (f, scripted, lines) = fixture()
+        await f.loaded()
+        let thread = try await f.thread()
+        lines.request(thread)
+        lines.request(thread)
+        await eventually { lines.line(for: thread) != nil }
+        #expect(scripted.requests.count == 1)
+
+        let total = ThreadLineSummaries.capacity + 5
+        for index in 1...total {
+            let key = ThreadKey(account: AIFixture.work, rowID: Int64(10_000 + index),
+                                gmailThreadID: GmailThreadID("cap-\(index)"))
+            let message = MessageKey(account: AIFixture.work, rowID: Int64(20_000 + index),
+                                     gmailMessageID: GmailMessageID("cap-m-\(index)"))
+            let input = AIThreadInput(threadKey: AIThreadLoader.threadKey(key), subject: "Subject \(index)",
+                                      messages: [AIMessageInput(messageKey: AIThreadLoader.messageKey(message),
+                                                                from: "dana@example.com", date: fixedNow,
+                                                                bodyText: "Body \(index)", subject: "Subject \(index)",
+                                                                accountKey: nil)],
+                                      accountKey: nil, trigger: .automatic)
+            let context = AIThreadContext(input: input, lastIsFromMe: false, messageKeys: [message])
+            _ = await lines.prepare(key, context: context, newest: message)
+        }
+        #expect(lines.states.count == ThreadLineSummaries.capacity)
     }
 }
