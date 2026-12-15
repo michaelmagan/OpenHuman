@@ -47,7 +47,10 @@ public struct DenyListTransport: HTTPTransport {
         if ["empty", "emptytrash", "emptyspam"].contains(last) { return "emptying trash or spam is never allowed" }
         if method == "DELETE" {
             if rest.count == 2, rest[0] == "drafts" { return nil }
-            if rest.first == "labels" { return "deleting a label is never allowed" }
+            if rest.first == "labels" {
+                guard rest.count == 2 else { return "deleting a label is never allowed" }
+                return Self.protectedLabelReason(rest[1])
+            }
             return "permanent delete is never allowed"
         }
         if last == "batchdelete" || last == "delete" { return "permanent delete is never allowed" }
@@ -56,7 +59,10 @@ public struct DenyListTransport: HTTPTransport {
             return nil
         }
         if rest.first == "labels", method != "GET" {
-            guard method == "POST", rest.count == 1 else { return "changing or deleting a label is never allowed" }
+            if method == "POST", rest.count == 1 { return nil }
+            guard method == "PATCH", rest.count == 2 else { return "changing or deleting a label is never allowed" }
+            if let reason = Self.protectedLabelReason(rest[1]) { return reason }
+            guard Self.isNameOnlyBody(request.body) else { return "only the name of a label may be changed" }
             return nil
         }
         if rest.first == "messages", last == "import" { return "importing mail is not allowed" }
@@ -65,6 +71,21 @@ public struct DenyListTransport: HTTPTransport {
             return "method \(method.isEmpty ? "<empty>" : method) is not allowed"
         }
         return nil
+    }
+
+    static let systemLabelIDs: Set<String> = [
+        "inbox", "sent", "draft", "trash", "spam", "starred", "important", "unread", "chat", "snoozed", "scheduled",
+        "category_personal", "category_social", "category_promotions", "category_updates", "category_forums",
+    ]
+
+    /// System labels can never be renamed or deleted. The request path is lowercased before it reaches here.
+    static func protectedLabelReason(_ lowercasedID: String) -> String? {
+        systemLabelIDs.contains(lowercasedID) ? "system labels cannot be renamed or deleted" : nil
+    }
+
+    static func isNameOnlyBody(_ body: Data?) -> Bool {
+        guard let body, let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else { return false }
+        return object.keys.sorted() == ["name"] && (object["name"] as? String)?.isEmpty == false
     }
 
     static func resourcePath(_ decodedPath: String) -> [String]? {

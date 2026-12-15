@@ -58,6 +58,16 @@ public final class GmailClient: GmailAPI {
                                          messageListVisibility: messageListVisibility))
     }
 
+    public func patchLabel(id: String, name: String) async throws -> GmailLabel {
+        struct Body: Encodable { var name: String }
+        return try await send(.patchLabel, "PATCH", "labels/\(id)", json: Body(name: name))
+    }
+
+    public func deleteLabel(id: String) async throws {
+        _ = try await raw(.deleteLabel, "DELETE", Self.url(Self.apiPath + "labels/\(id)"), body: nil, contentType: nil,
+                          priority: .queue, resource: "labels/\(id)")
+    }
+
     public func listThreads(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListThreadsResponse {
         try await get(.listThreads, "threads", query: Self.listItems(query, max: 500), priority: priority)
     }

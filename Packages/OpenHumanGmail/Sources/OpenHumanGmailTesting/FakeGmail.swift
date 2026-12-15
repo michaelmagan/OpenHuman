@@ -199,6 +199,28 @@ public actor FakeGmail: GmailAPI {
         }
     }
 
+    public func patchLabel(id: String, name: String) async throws -> GmailLabel {
+        try await call(.patchLabel) {
+            guard var label = labels[id] else { throw GmailError.notFound("labels/\(id)") }
+            guard label.type == "user" else { throw GmailError.badRequest(reason: "invalidArgument", message: "Invalid label") }
+            if labels.values.contains(where: { $0.id != id && $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                throw GmailError.badRequest(reason: "conflict", message: "Label name exists or conflicts")
+            }
+            label.name = name
+            labels[id] = label
+            return label
+        }
+    }
+
+    public func deleteLabel(id: String) async throws {
+        try await call(.deleteLabel) {
+            guard let label = labels[id] else { throw GmailError.notFound("labels/\(id)") }
+            guard label.type == "user" else { throw GmailError.badRequest(reason: "invalidArgument", message: "Invalid label") }
+            labels.removeValue(forKey: id)
+            for key in messages.keys.sorted() { change(key, add: [], remove: [id]) }
+        }
+    }
+
     public func listThreads(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListThreadsResponse {
         try await call(.listThreads) {
             let matching = try matchingMessages(query)

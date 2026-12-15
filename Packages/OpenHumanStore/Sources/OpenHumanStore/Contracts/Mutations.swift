@@ -17,6 +17,35 @@ public enum MailAction: Hashable, Codable, Sendable {
     case setReminder(ThreadRef, dueAt: Date, condition: ReminderCondition)
     case cancelReminder(ThreadRef)
     case createLabel(AccountID, name: String, applyTo: [ThreadRef])
+    /// Only labels of kind `user` outside the app's own `OpenHuman/` labels can be renamed; the undo renames back.
+    case renameLabel(AccountID, labelID: GmailLabelID, to: String)
+    /// Gmail cannot restore a deleted label, so this has no undo.
+    case deleteLabel(AccountID, labelID: GmailLabelID)
+}
+
+/// What a label edit did, for the interface to show.
+public struct LabelEditReceipt: Hashable, Codable, Sendable {
+    public var receipt: ActionReceipt
+    /// The label's name before the edit.
+    public var name: String
+    /// The name after a rename; nil for a delete.
+    public var newName: String?
+    /// Conversations that carried the label when it was deleted; 0 for a rename.
+    public var affectedThreads: Int
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        receipt: ActionReceipt,
+        name: String,
+        newName: String? = nil,
+        affectedThreads: Int = 0
+    ) {
+        self.receipt = receipt
+        self.name = name
+        self.newName = newName
+        self.affectedThreads = affectedThreads
+    }
+    // end generated-init
 }
 
 public struct ActionReceipt: Hashable, Codable, Sendable {

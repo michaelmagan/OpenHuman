@@ -92,14 +92,14 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try store.addAccount(email: "keep@example.com", displayName: nil, scopes: [])
         try store.write { db in
-            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v3')")
+            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v4')")
             try db.execute(sql: "CREATE TABLE from_the_future (x INTEGER)")
         }
         try store.close()
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.accounts().map(\.email) == ["keep@example.com"])
         #expect(try again.read { try $0.tableExists("from_the_future") })
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3"])
+        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4"])
     }
 
     @Test func doctorReportsVersionsAndConfiguration() throws {
@@ -113,7 +113,7 @@ import Testing
         #expect(report.foreignKeysEnabled)
         #expect(report.compatLevel == 1)
         #expect(report.createdByVersion == "0.0.0-test")
-        #expect(report.appliedMigrations == ["v1", "v2"])
+        #expect(report.appliedMigrations == ["v1", "v2", "v3"])
         #expect(report.pageCount > 0)
         #expect(!report.isReadOnly && !report.isCorrupt)
         try store.close()

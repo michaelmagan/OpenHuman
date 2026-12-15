@@ -69,6 +69,10 @@ public protocol MailCommanding: MailUndoing {
     func fetchThreadNow(_ account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadKey?
 
     func createLabel(_ account: AccountID, name: String, applyTo: [ThreadKey]) async throws -> UndoToken
+    /// Renames one of the user's own labels. The result's undo renames it back.
+    func renameLabel(_ account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditResult
+    /// Deletes one of the user's own labels in Gmail. It cannot be undone; ask first (`LabelEditText`).
+    func deleteLabel(_ account: AccountID, labelID: GmailLabelID) async throws -> LabelEditResult
     func upsertSnippet(_ snippet: SnippetInfo) async throws -> SnippetInfo
     func deleteSnippet(_ id: SnippetInfo.ID) async throws
     func recordSnippetUse(_ id: SnippetInfo.ID) async throws
@@ -106,5 +110,15 @@ extension MailCommanding {
     public func scheduleSend(_ key: DraftKey, at: Date, condition: SendLaterCondition) async throws {
         guard condition == .always else { throw MailPortError.unsupported("send later only if no reply") }
         try await scheduleSend(key, at: at)
+    }
+}
+
+extension MailCommanding {
+    public func renameLabel(_ account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditResult {
+        throw MailPortError.unsupported("renaming labels")
+    }
+
+    public func deleteLabel(_ account: AccountID, labelID: GmailLabelID) async throws -> LabelEditResult {
+        throw MailPortError.unsupported("deleting labels")
     }
 }

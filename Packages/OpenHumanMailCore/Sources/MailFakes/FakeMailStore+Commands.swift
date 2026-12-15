@@ -16,6 +16,9 @@ extension FakeMailStore {
     }
 
     public func undo(_ token: UndoToken) async throws -> UndoToken? {
+        if let rename = try? JSONDecoder().decode(FakeLabelRename.self, from: token.payload) {
+            return try await renameLabel(rename.account, labelID: rename.labelID, to: rename.name).undo
+        }
         let receipt = try FakeReceipt.decode(token)
         let now = self.now
         let result = try mutate { s -> FakeReceipt? in
@@ -263,6 +266,45 @@ extension FakeMailStore {
         }
         scheduleAcknowledgement(receipt.operations)
         return receipt.token
+    }
+
+    public func renameLabel(_ account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditResult {
+        try mutate { s in
+            try checkWritable(&s)
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw MailPortError.invalidQuery("a label needs a name") }
+            guard ScheduleLabel.parse(trimmed) == .notOurs, !trimmed.lowercased().hasPrefix("openhuman/") else {
+                throw MailPortError.reservedLabel(trimmed)
+            }
+            guard let state = s.accounts[account], let label = state.label(labelID) else { throw MailPortError.notFound("label") }
+            guard label.isUserEditable else { throw MailPortError.reservedLabel(label.name) }
+            if label.name == trimmed { return LabelEditResult(undo: nil, name: label.name, newName: trimmed) }
+            guard !state.labels.contains(where: { $0.labelID != labelID && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
+            else { throw MailPortError.conflict("a label named \(trimmed) exists") }
+            s.accounts[account]?.labels = state.labels.map { $0.labelID == labelID ? $0.renamed(to: trimmed) : $0 }
+            let back = FakeLabelRename(account: account, labelID: labelID, name: label.name)
+            return LabelEditResult(undo: UndoToken(payload: (try? JSONEncoder().encode(back)) ?? Data()), name: label.name,
+                                   newName: trimmed)
+        }
+    }
+
+    public func deleteLabel(_ account: AccountID, labelID: GmailLabelID) async throws -> LabelEditResult {
+        try mutate { s in
+            try checkWritable(&s)
+            guard let state = s.accounts[account], let label = state.label(labelID) else { throw MailPortError.notFound("label") }
+            guard label.isUserEditable else { throw MailPortError.reservedLabel(label.name) }
+            var affected = 0
+            for key in s.threads.keys where key.account == account {
+                var carried = false
+                for index in s.threads[key]!.messages.indices where s.threads[key]!.messages[index].labels.contains(labelID) {
+                    s.threads[key]!.messages[index].labels.remove(labelID)
+                    carried = true
+                }
+                if carried { affected += 1 }
+            }
+            s.accounts[account]?.labels.removeAll { $0.labelID == labelID }
+            return LabelEditResult(undo: nil, name: label.name, affectedThreads: affected)
+        }
     }
 
     public func upsertSnippet(_ snippet: SnippetInfo) async throws -> SnippetInfo {

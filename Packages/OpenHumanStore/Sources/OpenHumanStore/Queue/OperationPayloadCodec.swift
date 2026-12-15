@@ -12,6 +12,7 @@ enum OperationPayloadCodec {
         var version: Int?
         var gmailDraftID: String?
         var name: String?
+        var labelID: String?
     }
 
     static func kind(of payload: OperationPayload) -> OperationKind {
@@ -23,6 +24,8 @@ enum OperationPayloadCodec {
         case .deleteDraft: return .deleteDraft
         case .sendDraft: return .sendDraft
         case .createLabel: return .createLabel
+        case .renameLabel: return .renameLabel
+        case .deleteLabel: return .deleteLabel
         }
     }
 
@@ -42,6 +45,10 @@ enum OperationPayloadCodec {
             w.draftID = draftID.rawValue
         case let .createLabel(name):
             w.name = name
+        case let .renameLabel(labelID, name):
+            w.labelID = labelID.rawValue; w.name = name
+        case let .deleteLabel(labelID):
+            w.labelID = labelID.rawValue
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
@@ -69,6 +76,12 @@ enum OperationPayloadCodec {
         case .createLabel:
             guard let name = w.name else { throw StoreError.integrity("create_label payload without name") }
             return .createLabel(name: name)
+        case .renameLabel:
+            guard let id = w.labelID, let name = w.name else { throw StoreError.integrity("rename_label payload without label") }
+            return .renameLabel(labelID: GmailLabelID(id), name: name)
+        case .deleteLabel:
+            guard let id = w.labelID else { throw StoreError.integrity("delete_label payload without label") }
+            return .deleteLabel(labelID: GmailLabelID(id))
         }
     }
 

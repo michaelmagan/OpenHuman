@@ -84,7 +84,7 @@ import Testing
 
     @Test func quotaCostTable() {
         let google: [GmailMethod: Int] = [
-            .getProfile: 1, .listSendAs: 1, .listLabels: 1, .getLabel: 1, .createLabel: 5,
+            .getProfile: 1, .listSendAs: 1, .listLabels: 1, .getLabel: 1, .createLabel: 5, .patchLabel: 5, .deleteLabel: 5,
             .listThreads: 10, .getThread: 40, .trashThread: 20, .untrashThread: 10,
             .listMessages: 5, .getMessage: 20, .getAttachment: 20, .batchModify: 50, .modifyMessage: 5,
             .trashMessage: 20, .untrashMessage: 5, .sendMessage: 100, .insertMessage: 25,

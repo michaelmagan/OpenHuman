@@ -80,6 +80,8 @@ public final class FailedOperationNotices {
         case "saveDraft": return String(localized: "Couldn't save a draft to Gmail")
         case "deleteDraft": return String(localized: "Couldn't delete a draft in Gmail")
         case "createLabel": return String(localized: "Couldn't create a label in Gmail")
+        case "renameLabel": return String(localized: "Couldn't rename a label in Gmail")
+        case "deleteLabel": return String(localized: "Couldn't delete a label in Gmail")
         default:
             if n == 0 { return String(localized: "Gmail refused a change") }
             return n == 1 ? String(localized: "Couldn't change labels on 1 conversation")

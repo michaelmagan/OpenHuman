@@ -231,6 +231,12 @@ struct FakeReceipt: Codable, Sendable {
     }
 }
 
+struct FakeLabelRename: Codable, Sendable {
+    var account: AccountID
+    var labelID: GmailLabelID
+    var name: String
+}
+
 struct HeldSend: Codable, Sendable {
     var id: Int64
     var draft: DraftKey

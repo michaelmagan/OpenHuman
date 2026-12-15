@@ -273,6 +273,9 @@ public final class MailStore: Sendable {
         migrator.registerMigration("v2") { db in
             try db.execute(sql: SchemaV2.sql)
         }
+        migrator.registerMigration("v3") { db in
+            try db.execute(sql: SchemaV3.sql)
+        }
         return migrator
     }
 }

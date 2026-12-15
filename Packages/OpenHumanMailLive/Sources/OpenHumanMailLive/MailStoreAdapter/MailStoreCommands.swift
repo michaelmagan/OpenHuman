@@ -36,6 +36,16 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         return try Self.token(receipt)
     }
 
+    public func renameLabel(_ account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditResult {
+        let edit = try await Self.mapping("the label") { try await engine().renameLabel(account: account, labelID: labelID, to: name) }
+        return LabelEditResult(undo: try Self.undoToken(edit.receipt), name: edit.name, newName: edit.newName)
+    }
+
+    public func deleteLabel(_ account: AccountID, labelID: GmailLabelID) async throws -> LabelEditResult {
+        let edit = try await Self.mapping("the label") { try await engine().deleteLabel(account: account, labelID: labelID) }
+        return LabelEditResult(undo: nil, name: edit.name, affectedThreads: edit.affectedThreads)
+    }
+
     public func createDraft(_ input: DraftInput) async throws -> (key: DraftKey, version: Int) {
         let mode = MailStoreAdapter.composeMode(input.mode)
         let initial = input.content.map(MailStoreAdapter.content)
@@ -198,6 +208,11 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         }
     }
 
+    // A rename that changed nothing has no undo
+    static func undoToken(_ receipt: ActionReceipt) throws -> UndoToken? {
+        receipt.undo == nil ? nil : try token(receipt)
+    }
+
     static func token(_ receipt: ActionReceipt) throws -> UndoToken {
         UndoToken(payload: try JSONEncoder().encode(receipt),
                   changesNothing: receipt.operationIDs.isEmpty && receipt.undo == nil)
@@ -248,6 +263,8 @@ public protocol MailEngineWriting: Sendable {
     func perform(_ action: MailAction, origin: OperationOrigin) async throws -> ActionReceipt
     func undo(_ receipt: ActionReceipt) async throws -> ActionReceipt?
     func createLabel(account: AccountID, name: String, applyTo: [ThreadRef]) async throws -> ActionReceipt
+    func renameLabel(account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditReceipt
+    func deleteLabel(account: AccountID, labelID: GmailLabelID) async throws -> LabelEditReceipt
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
                   initial: DraftContent?) async throws -> NewDraft
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int

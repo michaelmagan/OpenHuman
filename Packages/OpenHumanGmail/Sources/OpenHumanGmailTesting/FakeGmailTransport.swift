@@ -97,6 +97,12 @@ public final class FakeGmailTransport: HTTPTransport {
             let b = try Self.body(B.self, request)
             return try Self.ok(await gmail.createLabel(name: b.name, labelListVisibility: b.labelListVisibility,
                                                        messageListVisibility: b.messageListVisibility))
+        case ("PATCH", false, 2, "labels"):
+            struct B: Decodable { var name: String }
+            return try Self.ok(await gmail.patchLabel(id: segments[1], name: try Self.body(B.self, request).name))
+        case ("DELETE", false, 2, "labels"):
+            try await gmail.deleteLabel(id: segments[1])
+            return HTTPResponse(status: 204, headers: [:], body: Data())
         case ("GET", false, 1, "threads"):
             return try Self.ok(await gmail.listThreads(Self.listQuery(values, value), priority: priority))
         case ("GET", false, 2, "threads"):

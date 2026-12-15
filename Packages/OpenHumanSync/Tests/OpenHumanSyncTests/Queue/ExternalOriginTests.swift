@@ -167,6 +167,8 @@ import Testing
         case .deleteDraft: kind = .deleteDraft
         case .sendDraft: kind = .sendDraft
         case .createLabel: kind = .createLabel
+        case .renameLabel: kind = .renameLabel
+        case .deleteLabel: kind = .deleteLabel
         }
         return OperationItem(id: OperationID(rawValue: 1), accountID: account, kind: kind, payload: payload, status: .inFlight,
                              attempts: 0, notBefore: date, nextRetryAt: date, origin: origin, createdAt: date, updatedAt: date)

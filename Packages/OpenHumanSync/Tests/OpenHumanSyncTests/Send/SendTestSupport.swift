@@ -124,6 +124,14 @@ final class ProbeGmail: GmailAPI {
         return try await inner.createLabel(name: name, labelListVisibility: labelListVisibility,
                                            messageListVisibility: messageListVisibility)
     }
+    func patchLabel(id: String, name: String) async throws -> GmailLabel {
+        note(.patchLabel)
+        return try await inner.patchLabel(id: id, name: name)
+    }
+    func deleteLabel(id: String) async throws {
+        note(.deleteLabel)
+        try await inner.deleteLabel(id: id)
+    }
     func listThreads(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListThreadsResponse {
         try await inner.listThreads(query, priority: priority)
     }

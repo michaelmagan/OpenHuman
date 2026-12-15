@@ -7,6 +7,8 @@ struct MailboxesSheet: View {
     @State private var collapsed: Set<MailLocation> = []
     @State private var namingLabel = false
     @State private var newLabelName = ""
+    @State private var renaming: LabelInfo?
+    @State private var deleting: LabelInfo?
     @Environment(\.touch) private var theme
 
     var body: some View {
@@ -45,6 +47,11 @@ struct MailboxesSheet: View {
                             .buttonStyle(.borderless)
                             if entry.isParent { foldButton(item) }
                         }
+                        .contextMenu {
+                            if let label = editableLabel(for: item) {
+                                LabelEditMenu(label: label, renaming: $renaming, deleting: $deleting)
+                            }
+                        }
                         .listRowBackground(theme.sidebar)
                     }
                     if phone.active != nil, phone.environment.actions.threadActions != nil {
@@ -75,6 +82,7 @@ struct MailboxesSheet: View {
                 Button("Create") { createLabel() }
                 Button("Cancel", role: .cancel) { newLabelName = "" }
             }
+            .labelEditPrompts(renaming: $renaming, deleting: $deleting, handler: phone.environment.actions.threadActions)
             .navigationTitle("Mailboxes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -115,6 +123,13 @@ struct MailboxesSheet: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(folded ? "Show labels in \(item.title)" : "Hide labels in \(item.title)")
+    }
+
+    /// The label behind a sidebar row, when it is one of the user's own.
+    private func editableLabel(for item: SidebarItem) -> LabelInfo? {
+        guard phone.environment.actions.threadActions != nil, case let .label(id) = item.location,
+              let label = phone.active?.labels.first(where: { $0.labelID == id }), label.isUserEditable else { return nil }
+        return label
     }
 
     private func createLabel() {

@@ -82,6 +82,12 @@ final class RecordingCommands: MailCommanding {
     func createLabel(_ account: AccountID, name: String, applyTo: [ThreadKey]) async throws -> UndoToken {
         record("createLabel"); return try await store.createLabel(account, name: name, applyTo: applyTo)
     }
+    func renameLabel(_ account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditResult {
+        record("renameLabel"); return try await store.renameLabel(account, labelID: labelID, to: name)
+    }
+    func deleteLabel(_ account: AccountID, labelID: GmailLabelID) async throws -> LabelEditResult {
+        record("deleteLabel"); return try await store.deleteLabel(account, labelID: labelID)
+    }
     func upsertSnippet(_ snippet: SnippetInfo) async throws -> SnippetInfo {
         record("upsertSnippet"); return try await store.upsertSnippet(snippet)
     }

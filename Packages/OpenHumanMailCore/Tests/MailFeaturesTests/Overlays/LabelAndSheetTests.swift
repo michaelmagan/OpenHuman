@@ -168,6 +168,46 @@ import Testing
 }
 
 @MainActor
+@Suite(.timeLimit(.minutes(2))) struct LabelEditHandlerTests {
+    private func fixture() async throws -> (OverlayFixture, AccountState, LabelInfo) {
+        let f = OverlayFixture(corpus: .rich(threadCount: 60, now: fixedNow))
+        await f.loaded()
+        let state = try #require(f.router.active)
+        await untilObserved { state.labels.contains { $0.displayName == "Clients" } }
+        return (f, state, try #require(state.labels.first { $0.displayName == "Clients" }))
+    }
+
+    @Test func renameUpdatesTheLabelListAndUndoRenamesBack() async throws {
+        let (f, state, clients) = try await fixture()
+        let handler = try #require(f.registry.threadActions)
+        await handler.renameLabel(clients, to: "  Customers ")?.value
+        await untilObserved { state.labels.contains { $0.labelID == clients.labelID && $0.name == "Customers" } }
+        #expect(f.hasToast("Renamed label to Customers"))
+        #expect(await f.run(.undo))
+        await untilObserved { state.labels.contains { $0.labelID == clients.labelID && $0.name == clients.name } }
+    }
+
+    @Test func renameIgnoresAnEmptyOrUnchangedNameAndSystemLabels() async throws {
+        let (f, state, clients) = try await fixture()
+        let handler = try #require(f.registry.threadActions)
+        #expect(handler.renameLabel(clients, to: "   ") == nil)
+        #expect(handler.renameLabel(clients, to: clients.name) == nil)
+        let system = try #require(state.labels.first { $0.kind == .system })
+        #expect(handler.renameLabel(system, to: "Elsewhere") == nil)
+        #expect(handler.deleteLabel(system) == nil)
+    }
+
+    @Test func deleteRemovesTheLabelWithoutAnUndoEntry() async throws {
+        let (f, state, clients) = try await fixture()
+        let handler = try #require(f.registry.threadActions)
+        await handler.deleteLabel(clients)?.value
+        await untilObserved { !state.labels.contains { $0.labelID == clients.labelID } }
+        #expect(f.hasToast("Deleted label “\(clients.name)”"))
+        #expect(f.env.undo?.stack.isEmpty == true)
+    }
+}
+
+@MainActor
 @Suite struct ShortcutSheetAndPresenterTests {
     @Test func questionMarkListsEveryBoundActionIncludingOverrides() async throws {
         let f = OverlayFixture()

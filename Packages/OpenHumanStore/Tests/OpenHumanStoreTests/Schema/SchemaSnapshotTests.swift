@@ -46,7 +46,9 @@ func schemaDump(_ db: Database) throws -> String {
                       "threads", "thread_labels", "messages", "message_bodies", "attachments", "message_search_docs",
                       "deleted_messages", "contacts", "drafts", "snippets", "pending_operations", "snoozes",
                       "reminders", "sync_lease", "splits", "sync_state", "sync_log", "settings"] {
-            #expect(committed.contains("CREATE TABLE \(table) ") || committed.contains("CREATE TABLE \(table)("), "snapshot lacks \(table)")
+            // SQLite writes a table that was rebuilt and renamed (the queue, schema v3) with a quoted name
+            #expect(committed.contains("CREATE TABLE \(table) ") || committed.contains("CREATE TABLE \(table)(")
+                    || committed.contains("CREATE TABLE \"\(table)\" "), "snapshot lacks \(table)")
         }
         #expect(committed.contains("CREATE VIRTUAL TABLE messages_fts"))
         #expect(committed.contains("CREATE TRIGGER thread_labels_ad"))

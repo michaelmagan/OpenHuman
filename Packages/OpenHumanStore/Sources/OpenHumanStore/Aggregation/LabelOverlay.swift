@@ -55,7 +55,7 @@ enum LabelOverlay {
             set.subtract(["INBOX", "SPAM"])
         case .untrash:
             set.remove("TRASH")
-        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel:
+        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel, .renameLabel, .deleteLabel:
             break
         }
     }

@@ -194,6 +194,7 @@ import Testing
             .trash(ids: [GmailMessageID("a")]), .untrash(ids: []), .createLabel(name: "X"),
             .upsertDraft(draftID: DraftID("d"), version: 3), .deleteDraft(draftID: DraftID("d"), gmailDraftID: nil),
             .sendDraft(draftID: DraftID("d")),
+            .renameLabel(labelID: GmailLabelID("Label_1"), name: "A/B"), .deleteLabel(labelID: GmailLabelID("Label_1")),
             .modifyLabels(ids: [], add: [GmailLabelID("L")], remove: [], addNames: ["OpenHuman/Snoozed"]),
         ] {
             let kind = OperationPayloadCodec.kind(of: payload)

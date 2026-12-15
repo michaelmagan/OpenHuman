@@ -66,6 +66,10 @@ extension MailStore {
             return try ReminderMutations.cancel(ref, in: db)
         case let .createLabel(account, name, applyTo):
             return try LabelCreation.create(account: account, name: name, applyTo: applyTo, origin: origin, in: db)
+        case let .renameLabel(account, labelID, name):
+            return try LabelEdits.rename(account: account, labelID: labelID, to: name, origin: origin, in: db)
+        case let .deleteLabel(account, labelID):
+            return try LabelEdits.delete(account: account, labelID: labelID, origin: origin, in: db)
         }
     }
 
@@ -84,13 +88,15 @@ extension MailStore {
         case let .modifyLabels(refs, add, remove): return .modifyLabels(refs, add: remove, remove: add)
         case let .modifyMessageLabels(account, ids, add, remove):
             return .modifyMessageLabels(account, ids, add: remove, remove: add)
-        case .snooze, .unsnooze, .clearSnooze, .setReminder, .cancelReminder, .createLabel:
+        case .snooze, .unsnooze, .clearSnooze, .setReminder, .cancelReminder, .createLabel, .renameLabel, .deleteLabel:
             return nil
         }
     }
 
     static func undo(_ receipt: ActionReceipt, origin: OperationOrigin, in db: Database) throws -> ActionReceipt? {
         guard let inverse = receipt.undo else { return nil }
+        // A rename was already applied locally: undoing it queues the rename back, in order after the first
+        if case .renameLabel = inverse { return try apply(inverse, origin: origin, in: db) }
         if receipt.operationIDs.isEmpty { return try apply(inverse, origin: origin, in: db) }
         if try ruleMutedSince(receipt, undo: inverse, in: db) { return try apply(inverse, origin: origin, in: db) }
 

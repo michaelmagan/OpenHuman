@@ -346,6 +346,19 @@ public actor MailEngine {
         try await perform(.createLabel(account, name: name, applyTo: applyTo), origin: roleOrigin)
     }
 
+    public func renameLabel(account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditReceipt {
+        let before = try store.label(account: account, key: labelID.rawValue)
+        let receipt = try await perform(.renameLabel(account, labelID: labelID, to: name), origin: roleOrigin)
+        return LabelEditReceipt(receipt: receipt, name: before?.name ?? "",
+                                newName: name.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    public func deleteLabel(account: AccountID, labelID: GmailLabelID) async throws -> LabelEditReceipt {
+        let before = try store.label(account: account, key: labelID.rawValue)
+        let receipt = try await perform(.deleteLabel(account, labelID: labelID), origin: roleOrigin)
+        return LabelEditReceipt(receipt: receipt, name: before?.name ?? "", affectedThreads: before?.totalThreads ?? 0)
+    }
+
     public func upsertSnippet(_ snippet: SnippetItem) async throws -> SnippetItem {
         try EnginePolicy.checkLocalWrite(role: configuration.role, what: "upsertSnippet")
         try store.upsertSnippet(snippet)

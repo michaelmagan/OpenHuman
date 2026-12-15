@@ -45,7 +45,8 @@ public struct OperationItem: Identifiable, Hashable, Sendable {
     }
     // end generated-init
 }
-public enum OperationKind: String, Codable, Sendable { case modifyLabels = "modify_labels", trash, untrash, upsertDraft = "upsert_draft", deleteDraft = "delete_draft", sendDraft = "send_draft", createLabel = "create_label" }
+public enum OperationKind: String, Codable, Sendable { case modifyLabels = "modify_labels", trash, untrash, upsertDraft = "upsert_draft", deleteDraft = "delete_draft", sendDraft = "send_draft", createLabel = "create_label"
+    case renameLabel = "rename_label", deleteLabel = "delete_label" }
 public enum OperationStatus: String, Codable, Sendable { case pending, inFlight = "in_flight", succeeded, failed, cancelled }
 
 public enum OperationPayload: Hashable, Codable, Sendable {
@@ -56,6 +57,8 @@ public enum OperationPayload: Hashable, Codable, Sendable {
     case deleteDraft(draftID: DraftID, gmailDraftID: GmailDraftID?)
     case sendDraft(draftID: DraftID)
     case createLabel(name: String)
+    case renameLabel(labelID: GmailLabelID, name: String)
+    case deleteLabel(labelID: GmailLabelID)
 }
 
 public enum OperationOutcome: Sendable {
@@ -66,6 +69,8 @@ public enum OperationOutcome: Sendable {
     case draftDeleted
     case sent(MessageUpsert)
     case labelCreated(LabelUpsert)
+    case labelRenamed(LabelUpsert)
+    case labelDeleted
 }
 
 public protocol OperationQueueStoring: Sendable {

@@ -45,6 +45,14 @@ extension MailStore: OperationQueueStoring {
         case let .labelCreated(label):
             guard op.kind == .createLabel else { throw Self.mismatch(op, outcome) }
             try upsertLabels([label], account: op.accountID, removeMissing: false)
+        case let .labelRenamed(label):
+            guard case let .renameLabel(labelID, _) = op.payload, labelID == label.gmailLabelID else {
+                throw Self.mismatch(op, outcome)
+            }
+            try applyRenamedLabel(label, account: op.accountID, finishing: op.id)
+        case .labelDeleted:
+            guard case let .deleteLabel(labelID) = op.payload else { throw Self.mismatch(op, outcome) }
+            try removeLabelLocally(key: labelID.rawValue, account: op.accountID)
         case let .sent(message):
             guard op.kind == .sendDraft else { throw Self.mismatch(op, outcome) }
             _ = try upsertSentCopy(message, account: op.accountID)
@@ -88,7 +96,7 @@ extension MailStore: OperationQueueStoring {
                     """, arguments: [tid, message.gmailThreadID.rawValue, nowMillis(), draftID.rawValue])
                 for t in [tid, old].compactMap({ $0 }) { tids.insert(t) }
                 finished = draftID.rawValue
-            case .labelCreated:
+            case .labelCreated, .labelRenamed, .labelDeleted:
                 break
             }
             for r in try Self.linkedMessages(op: id.rawValue, in: db) { mids.insert(r.mid); tids.insert(r.tid) }

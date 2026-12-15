@@ -237,7 +237,7 @@ public actor OperationDrainer {
         let id: DraftID
         switch op.payload {
         case let .upsertDraft(draft, _), let .deleteDraft(draft, _): id = draft
-        case .sendDraft, .modifyLabels, .trash, .untrash, .createLabel: return false
+        case .sendDraft, .modifyLabels, .trash, .untrash, .createLabel, .renameLabel, .deleteLabel: return false
         }
         guard let draft = (try? store.draft(id)) ?? nil else { return false }
         return draft.origin != .user
@@ -267,6 +267,10 @@ public actor OperationDrainer {
             decision = await perMessage(ids, untrash: true, report: &report)
         case let .createLabel(name):
             decision = await createLabel(name, report: &report)
+        case let .renameLabel(labelID, name):
+            decision = await renameLabel(labelID, to: name, report: &report)
+        case let .deleteLabel(labelID):
+            decision = await deleteLabel(labelID, report: &report)
         case let .upsertDraft(draft, _):
             decision = await DraftUpload(context: context).run(first, draftID: draft, report: &report)
         case let .deleteDraft(draft, gmailDraftID):
@@ -339,6 +343,42 @@ public actor OperationDrainer {
         do {
             let label = try await context.labels.create(name, report: &report)
             return Decision(.complete(.labelCreated(GmailMapper.labelUpsert(label))))
+        } catch {
+            return Self.classify(error, now: clock.now)
+        }
+    }
+
+    // Why: re-checked here, not only when queued, so a stale or hand-made op cannot touch a system or app label
+    private func isEditableLabel(_ key: String) -> Bool {
+        guard let label = (try? store.label(account: account, key: key)) ?? nil else { return true }
+        return label.kind == .user && !label.name.lowercased().hasPrefix(ScheduleLabel.prefix.lowercased())
+    }
+
+    private func renameLabel(_ labelID: GmailLabelID, to name: String, report: inout PassReport) async -> Decision {
+        guard isEditableLabel(labelID.rawValue) else {
+            return Decision(.fail(code: "label_not_editable", message: "only your own labels can be renamed"))
+        }
+        do {
+            report.gmailCalls += 1
+            let label = try await api.patchLabel(id: labelID.rawValue, name: name)
+            return Decision(.complete(.labelRenamed(GmailMapper.labelUpsert(label))))
+        } catch GmailError.notFound {
+            // The label is gone in Gmail; the next label sync drops it here
+            return Decision(.fail(code: "label_missing", message: "the label no longer exists in Gmail"))
+        } catch {
+            return Self.classify(error, now: clock.now)
+        }
+    }
+
+    // A label already gone in Gmail is the state a delete wants, so a 404 completes the op
+    private func deleteLabel(_ labelID: GmailLabelID, report: inout PassReport) async -> Decision {
+        guard isEditableLabel(labelID.rawValue) else {
+            return Decision(.fail(code: "label_not_editable", message: "only your own labels can be deleted"))
+        }
+        do {
+            report.gmailCalls += 1
+            do { try await api.deleteLabel(id: labelID.rawValue) } catch GmailError.notFound {}
+            return Decision(.complete(.labelDeleted))
         } catch {
             return Self.classify(error, now: clock.now)
         }

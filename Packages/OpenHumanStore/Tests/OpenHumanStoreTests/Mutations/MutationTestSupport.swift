@@ -121,6 +121,8 @@ struct MutationFixture {
             let gmailDraft = (row["gmail_draft_id"] as String?) ?? "r-\(id.rawValue.prefix(8))"
             return .draftSaved(gmailDraftID: GmailDraftID(gmailDraft), gmailMessageID: GmailMessageID("dm-\(op.id.rawValue)"),
                                version: version)
+        case let .renameLabel(id, name): return .labelRenamed(LabelUpsert(gmailLabelID: id, name: name, type: "user"))
+        case .deleteLabel: return .labelDeleted
         case .deleteDraft: return .draftDeleted
         case .sendDraft: throw StoreError.conflict("the test drainer never sends")
         }

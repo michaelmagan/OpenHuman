@@ -208,6 +208,54 @@ public final class ThreadActionHandler: ActionHandler {
         return task
     }
 
+    /// Renames one of the user's own labels. Undo renames it back.
+    @discardableResult
+    public func renameLabel(_ label: LabelInfo, to name: String) -> Task<Void, Never>? {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard label.isUserEditable, !clean.isEmpty, clean != label.name,
+              let commands = environment?.commands, let undo = environment?.undo else { return nil }
+        let feedback = self.feedback
+        let task = Task {
+            do {
+                try await undo.perform(Titles.renamedLabel(clean)) {
+                    let result = try await commands.renameLabel(label.account, labelID: label.labelID, to: clean)
+                    return result.undo ?? UndoToken(payload: Data(), changesNothing: true)
+                }
+            } catch {
+                feedback.failed(Self.labelEditFailure(error, "rename", label.displayName))
+            }
+        }
+        lastTask = task
+        return task
+    }
+
+    /// Deletes one of the user's own labels in Gmail. There is no undo: the caller asks first with `LabelEditText`.
+    @discardableResult
+    public func deleteLabel(_ label: LabelInfo) -> Task<Void, Never>? {
+        guard label.isUserEditable, let commands = environment?.commands else { return nil }
+        let feedback = self.feedback
+        let notices = environment?.notices
+        let task = Task {
+            do {
+                let result = try await commands.deleteLabel(label.account, labelID: label.labelID)
+                notices?.post(result.summary, style: .info, duration: NoticeCenter.infoDuration)
+            } catch {
+                feedback.failed(Self.labelEditFailure(error, "delete", label.displayName))
+            }
+        }
+        lastTask = task
+        return task
+    }
+
+    static func labelEditFailure(_ error: Error, _ verb: String, _ name: String) -> String {
+        switch error as? MailPortError {
+        case .conflict: "Couldn't \(verb) label \(name): that name is taken"
+        case .reservedLabel: "Mail manages the label \(name); it can't be changed here"
+        case .notFound: "The label \(name) is gone"
+        default: "Couldn't \(verb) label \(name)"
+        }
+    }
+
     @discardableResult
     public func markDone(_ targets: [ThreadKey], host: (any ActionHost)?) -> Task<Void, Never>? {
         guard !targets.isEmpty else { return nil }
@@ -612,6 +660,7 @@ enum Titles {
     static func removedLabelAndDone(_ name: String) -> LocalizedStringResource { "Removed label \(name) and marked done" }
     static func moved(_ name: String) -> LocalizedStringResource { "Moved to \(name)" }
     static func createdLabel(_ name: String) -> LocalizedStringResource { "Created label \(name)" }
+    static func renamedLabel(_ name: String) -> LocalizedStringResource { "Renamed label to \(name)" }
     static func snoozed(_ time: String) -> LocalizedStringResource { "Snoozed until \(time)" }
     static func reminderSet(_ time: String, ifNoReply: Bool) -> LocalizedStringResource {
         ifNoReply ? "Reminder set for \(time) if no reply" : "Reminder set for \(time)"

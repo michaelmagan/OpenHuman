@@ -242,27 +242,29 @@ CREATE TABLE pending_op_messages (
 ) WITHOUT ROWID;
 
 -- table pending_operations
-CREATE TABLE pending_operations (
+CREATE TABLE "pending_operations" (
   op_id            INTEGER PRIMARY KEY,
   account_id       INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
   kind             TEXT NOT NULL CHECK (kind IN (
-                     'modify_labels',   -- messages.batchModify (archive, read, star, label, spam, snooze labels)
-                     'trash',           -- messages.trash per id / threads.trash
+                     'modify_labels',
+                     'trash',
                      'untrash',
-                     'upsert_draft',    -- drafts.create / drafts.update
-                     'delete_draft',    -- drafts.delete
-                     'send_draft',      -- drafts.send (undo-send window via not_before)
-                     'create_label')),
-  payload_json     TEXT NOT NULL,       -- kind-specific, section 7.3
+                     'upsert_draft',
+                     'delete_draft',
+                     'send_draft',
+                     'create_label',
+                     'rename_label',
+                     'delete_label')),
+  payload_json     TEXT NOT NULL,
   status           TEXT NOT NULL DEFAULT 'pending'
                    CHECK (status IN ('pending','in_flight','succeeded','failed','cancelled')),
   attempts         INTEGER NOT NULL DEFAULT 0,
-  not_before       INTEGER NOT NULL DEFAULT 0,   -- earliest execution (undo window, send-later)
+  not_before       INTEGER NOT NULL DEFAULT 0,
   next_retry_at    INTEGER NOT NULL DEFAULT 0,
   depends_on       INTEGER REFERENCES pending_operations(op_id) ON DELETE SET NULL,
-  coalesce_key     TEXT,                         -- ops with equal key may be merged by the drainer
+  coalesce_key     TEXT,
   origin           TEXT NOT NULL DEFAULT 'app' CHECK (origin IN ('app','cli','scheduler','agent')),
-  claimed_by       TEXT,                         -- writer_id of the owner that set in_flight
+  claimed_by       TEXT,
   claimed_at       INTEGER,
   last_error_code  TEXT,
   last_error_message TEXT,

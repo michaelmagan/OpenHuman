@@ -169,3 +169,50 @@ import Testing
     }
     #expect(store.pendingOperationCount == 0)
 }
+
+@Test func renamingALabelUpdatesTheListAndUndoRenamesBack() async throws {
+    let store = makeStore()
+    let target = special(0).row.id
+    _ = try await store.createLabel(work, name: "Follow-up", applyTo: [target])
+    let label = try #require(try await first(store.labels(work)).first { $0.name == "Follow-up" })
+    let result = try await store.renameLabel(work, labelID: label.labelID, to: " Follow-up/Soon ")
+    #expect(result.name == "Follow-up" && result.newName == "Follow-up/Soon")
+    let renamed = try #require(try await first(store.labels(work)).first { $0.labelID == label.labelID })
+    #expect(renamed.name == "Follow-up/Soon" && renamed.displayName == "Soon" && renamed.totalThreads == 1)
+    _ = try await store.undo(try #require(result.undo))
+    #expect(try await first(store.labels(work)).first { $0.labelID == label.labelID }?.name == "Follow-up")
+}
+
+@Test func systemAndAppLabelsCannotBeRenamedOrDeleted() async throws {
+    let store = makeStore()
+    let target = special(0).row.id
+    _ = try await store.createLabel(work, name: "Plain", applyTo: [target])
+    let all = try await first(store.labels(work))
+    let plain = try #require(all.first { $0.name == "Plain" })
+    let system = try #require(all.first { $0.kind == .system })
+    await #expect(throws: MailPortError.reservedLabel(system.name)) {
+        _ = try await store.renameLabel(work, labelID: system.labelID, to: "Elsewhere")
+    }
+    await #expect(throws: MailPortError.reservedLabel(system.name)) {
+        _ = try await store.deleteLabel(work, labelID: system.labelID)
+    }
+    await #expect(throws: MailPortError.reservedLabel("OpenHuman/Mine")) {
+        _ = try await store.renameLabel(work, labelID: plain.labelID, to: "OpenHuman/Mine")
+    }
+    await #expect(throws: MailPortError.notFound("label")) {
+        _ = try await store.deleteLabel(work, labelID: GmailLabelID("Label_404404"))
+    }
+}
+
+@Test func deletingALabelTakesItOffEveryConversationAndOffersNoUndo() async throws {
+    let store = makeStore()
+    let target = special(0).row.id
+    _ = try await store.createLabel(work, name: "Gone", applyTo: [target])
+    store.acknowledgeRemote()
+    let label = try #require(try await first(store.labels(work)).first { $0.name == "Gone" })
+    let result = try await store.deleteLabel(work, labelID: label.labelID)
+    #expect(result.undo == nil && result.name == "Gone" && result.affectedThreads == 1)
+    #expect(try await first(store.labels(work)).contains { $0.name == "Gone" } == false)
+    #expect(store.labelNames(of: target).contains("Gone") == false)
+    #expect(LabelEditText.deletePrompt("Gone") == "Delete label “Gone”? Conversations keep their other labels. This can't be undone.")
+}

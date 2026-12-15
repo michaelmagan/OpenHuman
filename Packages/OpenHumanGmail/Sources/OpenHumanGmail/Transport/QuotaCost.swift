@@ -6,6 +6,8 @@ public enum GmailMethod: String, Sendable, CaseIterable, Hashable {
     case listLabels = "labels.list"
     case getLabel = "labels.get"
     case createLabel = "labels.create"
+    case patchLabel = "labels.patch"
+    case deleteLabel = "labels.delete"
     case listThreads = "threads.list"
     case getThread = "threads.get"
     case trashThread = "threads.trash"
@@ -39,7 +41,8 @@ public enum QuotaCost {
     public static func units(_ method: GmailMethod) -> Int {
         switch method {
         case .getProfile, .listSendAs, .listLabels, .getLabel: return 1
-        case .createLabel: return 5
+        case .createLabel, .patchLabel: return 5
+        case .deleteLabel: return 5
         case .listThreads, .untrashThread: return 10
         case .getThread: return 40
         case .trashThread: return 20

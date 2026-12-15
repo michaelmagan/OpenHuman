@@ -126,3 +126,48 @@ public struct MailboxCountsInfo: Sendable, Hashable {
 
     public static let otherLabelID = GmailLabelID("oh:split:other")
 }
+
+extension LabelInfo {
+    /// Only the user's own labels can be renamed or deleted; system labels and the app's own `OpenHuman/` labels cannot.
+    public var isUserEditable: Bool {
+        kind == .user && !name.lowercased().hasPrefix("openhuman/") && name.caseInsensitiveCompare("OpenHuman") != .orderedSame
+    }
+
+    public func renamed(to newName: String) -> LabelInfo {
+        LabelInfo(id: id, account: account, labelID: labelID, kind: kind, name: newName,
+                  displayName: String(newName.split(separator: "/").last ?? Substring(newName)),
+                  colorBackground: colorBackground, colorText: colorText, isHidden: isHidden, position: position,
+                  totalThreads: totalThreads, unreadThreads: unreadThreads)
+    }
+}
+
+/// What renaming or deleting a label did, for the interface to show.
+public struct LabelEditResult: Sendable, Hashable {
+    /// Renaming back; nil when nothing can be undone (a delete, or no change).
+    public var undo: UndoToken?
+    /// The label's name before the edit.
+    public var name: String
+    /// The name after a rename; nil for a delete.
+    public var newName: String?
+    /// Conversations that carried the label when it was deleted.
+    public var affectedThreads: Int
+
+    public init(undo: UndoToken?, name: String, newName: String? = nil, affectedThreads: Int = 0) {
+        self.undo = undo
+        self.name = name
+        self.newName = newName
+        self.affectedThreads = affectedThreads
+    }
+
+    /// The line for a confirmation toast.
+    public var summary: String {
+        if let newName { return "Renamed “\(name)” to “\(newName)”" }
+        return "Deleted label “\(name)”"
+    }
+}
+
+public enum LabelEditText {
+    public static func deleteTitle(_ name: String) -> String { "Delete label “\(name)”?" }
+    public static let deleteMessage = "Conversations keep their other labels. This can't be undone."
+    public static func deletePrompt(_ name: String) -> String { deleteTitle(name) + " " + deleteMessage }
+}

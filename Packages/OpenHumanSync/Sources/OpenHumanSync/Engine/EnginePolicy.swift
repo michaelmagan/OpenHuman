@@ -46,7 +46,8 @@ enum EnginePolicy {
              let .markUnread(refs), let .star(refs), let .unstar(refs), let .markSpam(refs), let .markNotSpam(refs),
              let .modifyLabels(refs, _, _), let .snooze(refs, _), let .unsnooze(refs), let .clearSnooze(refs):
             return Set(refs.map(\.accountID))
-        case let .modifyMessageLabels(account, _, _, _), let .createLabel(account, _, _):
+        case let .modifyMessageLabels(account, _, _, _), let .createLabel(account, _, _),
+             let .renameLabel(account, _, _), let .deleteLabel(account, _):
             return [account]
         case let .setReminder(ref, _, _), let .cancelReminder(ref):
             return [ref.accountID]

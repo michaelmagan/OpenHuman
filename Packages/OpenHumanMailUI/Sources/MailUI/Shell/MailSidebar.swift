@@ -11,6 +11,9 @@ public struct MailSidebar: View {
     @Environment(\.theme) private var theme
     @State private var collapsedAccounts: Set<AccountID> = []
     @State private var labelsExpanded = true
+    @State private var renaming: LabelInfo?
+    @State private var deleting: LabelInfo?
+    @State private var newName = ""
 
     public init(router: AppRouter) {
         self.router = router
@@ -30,6 +33,32 @@ public struct MailSidebar: View {
                                         max: NativeMetrics.Sidebar.maxWidth)
         .accessibilityIdentifier("sidebar")
         .accessibilityLabel("Sidebar")
+        .alert("Rename label", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Name", text: $newName)
+            Button("Rename") {
+                if let label = renaming { router.environment.actions.threadActions?.renameLabel(label, to: newName) }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        }
+        .onChange(of: renaming) { _, label in newName = label?.name ?? "" }
+        .alert(deleting.map { LabelEditText.deleteTitle($0.name) } ?? "Delete label?",
+               isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
+            Button("Delete", role: .destructive) {
+                if let label = deleting { router.environment.actions.threadActions?.deleteLabel(label) }
+                deleting = nil
+            }
+            Button("Cancel", role: .cancel) { deleting = nil }
+        } message: {
+            Text(LabelEditText.deleteMessage)
+        }
+    }
+
+    /// The label behind a sidebar row, when it is one of the user's own.
+    private func editableLabel(_ item: SidebarItem, in state: AccountState) -> LabelInfo? {
+        guard router.environment.actions.threadActions != nil, case let .label(id) = item.location,
+              let label = state.labels.first(where: { $0.labelID == id }), label.isUserEditable else { return nil }
+        return label
     }
 
     private var selection: Binding<MailSidebarSelection?> {
@@ -107,6 +136,12 @@ public struct MailSidebar: View {
         }
         .badge(label.item.count ?? 0)
         .tag(MailSidebarSelection.location(state.id, label.item.location))
+        .contextMenu {
+            if let editable = editableLabel(label.item, in: state) {
+                Button("Rename…") { renaming = editable }
+                Button("Delete…", role: .destructive) { deleting = editable }
+            }
+        }
         .accessibilityLabel(label.item.title)
         .accessibilityValue(label.item.count.map { "\($0)" } ?? "")
     }

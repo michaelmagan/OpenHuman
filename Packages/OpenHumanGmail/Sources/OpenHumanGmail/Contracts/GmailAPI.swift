@@ -56,6 +56,8 @@ public protocol GmailAPI: Sendable {
     func listLabels() async throws -> [GmailLabel]
     func getLabel(id: String) async throws -> GmailLabel
     func createLabel(name: String, labelListVisibility: String?, messageListVisibility: String?) async throws -> GmailLabel
+    func patchLabel(id: String, name: String) async throws -> GmailLabel
+    func deleteLabel(id: String) async throws
 
     func listThreads(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListThreadsResponse
     func getThread(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailThread

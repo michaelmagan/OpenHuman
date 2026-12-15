@@ -43,7 +43,7 @@ enum EchoGuard {
             return (added, Set(remove.map(\.rawValue)))
         case .trash: return (["TRASH"], ["INBOX", "SPAM"])
         case .untrash: return ([], ["TRASH"])
-        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel: return ([], [])
+        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel, .renameLabel, .deleteLabel: return ([], [])
         }
     }
 

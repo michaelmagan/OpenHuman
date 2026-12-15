@@ -82,6 +82,8 @@ struct InboxLabelsSettingsPage: View {
     @State private var model: InboxLabelsModel
     @State private var account: AccountID?
     @State private var newName = ""
+    @State private var renaming: LabelInfo?
+    @State private var deleting: LabelInfo?
     @Environment(\.touch) private var theme
 
     init(phone: PhoneMail) {
@@ -123,11 +125,22 @@ struct InboxLabelsSettingsPage: View {
                         Text("\(label.totalThreads)").font(theme.date).foregroundStyle(theme.textTertiary)
                     }
                     .accessibilityElement(children: .combine)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        if canEdit(label) { LabelEditMenu(label: label, renaming: $renaming, deleting: $deleting) }
+                    }
+                    .swipeActions(edge: .trailing) {
+                        if canEdit(label) {
+                            Button(role: .destructive) { deleting = label } label: { Label("Delete", systemImage: "trash") }
+                            Button { renaming = label } label: { Label("Rename", systemImage: "pencil") }
+                                .tint(theme.accent)
+                        }
+                    }
                 }
             } header: {
                 Text("Labels")
             } footer: {
-                Text("Rename, recolor or delete labels in Gmail.")
+                Text("Swipe a label to rename or delete it. Recolor labels in Gmail.")
             }
             Section {
                 Toggle("Hide Superhuman labels",
@@ -140,11 +153,16 @@ struct InboxLabelsSettingsPage: View {
             if let error = model.hideSuperhuman.errorMessage { Section { InboxErrorLine(text: error) } }
         }
         .inboxSettingsPage("Labels", theme: theme)
+        .labelEditPrompts(renaming: $renaming, deleting: $deleting, handler: phone.environment.actions.threadActions)
         .task {
             model.start()
             model.follow(account)
         }
         .onChange(of: account) { _, next in model.follow(next) }
+    }
+
+    private func canEdit(_ label: LabelInfo) -> Bool {
+        label.isUserEditable && phone.environment.actions.threadActions != nil
     }
 
     private func create() {

@@ -139,6 +139,31 @@ import Testing
         }
     }
 
+    @Test func renamingAndDeletingUserLabels() async throws {
+        let gmail = FakeGmail()
+        let id = await gmail.addUserLabel("Projects/Alpha")
+        let (message, _) = await gmail.deliver(subject: "Synthetic")
+        await gmail.modifyLabels(messageID: message, add: [id])
+        let renamed = try await gmail.patchLabel(id: id, name: "Projects/Beta")
+        #expect(renamed.name == "Projects/Beta")
+        #expect(try await gmail.listLabels().first { $0.id == id }?.name == "Projects/Beta")
+        await #expect(throws: GmailError.badRequest(reason: "conflict", message: "Label name exists or conflicts")) {
+            _ = try await gmail.patchLabel(id: id, name: "inbox")
+        }
+        await #expect(throws: GmailError.badRequest(reason: "invalidArgument", message: "Invalid label")) {
+            _ = try await gmail.patchLabel(id: "SENT", name: "Elsewhere")
+        }
+        try await gmail.deleteLabel(id: id)
+        #expect(try await gmail.listLabels().contains { $0.id == id } == false)
+        #expect(try await gmail.getMessage(id: message, format: .minimal, metadataHeaders: [], priority: .sync)
+            .labelIds?.contains(id) == false)
+        await #expect(throws: GmailError.notFound("labels/\(id)")) { try await gmail.deleteLabel(id: id) }
+        await #expect(throws: GmailError.notFound("labels/\(id)")) { _ = try await gmail.patchLabel(id: id, name: "x") }
+        await #expect(throws: GmailError.badRequest(reason: "invalidArgument", message: "Invalid label")) {
+            try await gmail.deleteLabel(id: "INBOX")
+        }
+    }
+
     @Test func metricsSinkGetsOneMetricPerCall() async throws {
         let sink = RecordingMetricsSink()
         let gmail = FakeGmail(metrics: sink)

@@ -39,6 +39,8 @@ extension MailStoreAdapter {
         case .deleteDraft: return "deleteDraft"
         case .sendDraft: return "sendDraft"
         case .createLabel: return "createLabel"
+        case .renameLabel: return "renameLabel"
+        case .deleteLabel: return "deleteLabel"
         }
     }
 
@@ -46,7 +48,7 @@ extension MailStoreAdapter {
         let messages: [GmailMessageID]
         switch payload {
         case let .modifyLabels(ids, _, _, _), let .trash(ids), let .untrash(ids): messages = ids
-        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel: return []
+        case .upsertDraft, .deleteDraft, .sendDraft, .createLabel, .renameLabel, .deleteLabel: return []
         }
         guard let keyed = store as? MailStore else { return [] }
         var seen: Set<Int64> = []

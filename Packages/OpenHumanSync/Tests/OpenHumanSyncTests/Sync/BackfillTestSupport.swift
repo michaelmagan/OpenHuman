@@ -119,6 +119,14 @@ final class RecordingGmail: GmailAPI {
         return try await inner.createLabel(name: name, labelListVisibility: labelListVisibility,
                                            messageListVisibility: messageListVisibility)
     }
+    func patchLabel(id: String, name: String) async throws -> GmailLabel {
+        await record(.patchLabel, nil)
+        return try await inner.patchLabel(id: id, name: name)
+    }
+    func deleteLabel(id: String) async throws {
+        await record(.deleteLabel, nil)
+        try await inner.deleteLabel(id: id)
+    }
     func listThreads(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListThreadsResponse {
         await record(.listThreads, priority, query: query.q ?? query.labelIDs.joined(separator: ","))
         return try await inner.listThreads(query, priority: priority)

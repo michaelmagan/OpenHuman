@@ -24,6 +24,8 @@ enum GmailEndpoints {
         case .listLabels: return GmailEndpoint(httpMethod: "GET", template: api + "labels")
         case .getLabel: return GmailEndpoint(httpMethod: "GET", template: api + "labels/{id}")
         case .createLabel: return GmailEndpoint(httpMethod: "POST", template: api + "labels")
+        case .patchLabel: return GmailEndpoint(httpMethod: "PATCH", template: api + "labels/{id}")
+        case .deleteLabel: return GmailEndpoint(httpMethod: "DELETE", template: api + "labels/{id}")
         case .listThreads: return GmailEndpoint(httpMethod: "GET", template: api + "threads")
         case .getThread: return GmailEndpoint(httpMethod: "GET", template: api + "threads/{id}")
         case .trashThread: return GmailEndpoint(httpMethod: "POST", template: api + "threads/{id}/trash")
@@ -52,9 +54,14 @@ enum GmailEndpoints {
         if parts.contains("settings"), !(method == "GET" && parts.suffix(2) == ["settings", "sendAs"]) { return true }
         if parts.contains(where: { ["filters", "forwardingAddresses", "autoForwarding", "delegates", "vacation",
                                     "imap", "pop", "language", "cse", "import"].contains($0) }) { return true }
-        if method == "DELETE", !(parts.suffix(2).first == "drafts") { return true }
+        let isLabelItem = parts.count == 6 && parts[3] == "me" && parts[4] == "labels"
+        if method == "DELETE", !(parts.suffix(2).first == "drafts"), !isLabelItem { return true }
         if parts.last == "batchDelete" || parts.last == "delete" { return true }
-        if parts.contains("labels"), method != "GET", !(method == "POST" && parts.last == "labels") { return true }
+        if parts.contains("labels"), method != "GET" {
+            let createsLabel = method == "POST" && parts.last == "labels"
+            let editsOneLabel = ["PATCH", "DELETE"].contains(method) && isLabelItem
+            if !createsLabel, !editsOneLabel { return true }
+        }
         if let me = parts.firstIndex(of: "me"), parts.count > me + 1, ["trash", "spam"].contains(parts[me + 1]) { return true }
         if parts.last == "empty" || parts.last == "emptyTrash" || parts.last == "emptySpam" { return true }
         if parts.contains("watch") || parts.last == "stop" { return true }
