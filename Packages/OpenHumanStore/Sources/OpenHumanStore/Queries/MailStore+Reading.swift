@@ -439,7 +439,8 @@ extension MailStore {
         AttachmentItem(id: r["aid"], messageRowID: MessageRowID(rawValue: r["mid"]), partID: r["part_id"],
                               filename: r["filename"], mimeType: r["mime_type"], size: r["size"],
                               contentID: r["content_id"], isInline: r["is_inline"],
-                              localFileURL: localURL(r["local_path"], directory: directory))
+                              localFileURL: localURL(r["local_path"], directory: directory),
+                              gmailAttachmentID: r["gmail_attachment_id"])
     }
 
     static func messageItem(_ r: Row, attachments: [AttachmentItem]) -> MessageItem {
