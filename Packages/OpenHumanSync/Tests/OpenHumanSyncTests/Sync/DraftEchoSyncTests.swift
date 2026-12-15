@@ -89,7 +89,7 @@ import Testing
     }
 
     @Test func scheduledDraftUploadSeedsDraftCacheForPreflightConfirmationWithoutEchoFetch() async throws {
-        let h = try await EchoHarness()
+        let h = try await EchoHarness(clock: sendClock())
         let sendAt = h.write.clock.now.addingTimeInterval(600)
         let draftID = try h.write.newDraft(subject: "Scheduled note", html: "<p>Send later.</p>")
         try h.write.store.scheduleSend(draftID, at: sendAt)
