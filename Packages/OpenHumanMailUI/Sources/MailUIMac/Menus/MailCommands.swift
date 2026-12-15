@@ -78,12 +78,12 @@ public struct MailCommands: Commands {
     static let messageMenuComposeDescriptors: [ActionDescriptor] =
         menuDescriptors(.compose).filter { !fileMenuIDs.contains($0.id) && !isComposerItem($0) }
 
-    static let formatMenuDescriptors: [ActionDescriptor] = menuDescriptors(.compose).filter(isComposerItem)
+    static let formatMenuDescriptors: [ActionDescriptor] = menuDescriptors(.compose).filter { isComposerItem($0) }
 
     static func isMessageItem(_ descriptor: ActionDescriptor) -> Bool { descriptor.scopes == [.reader] }
 
     static let viewNonMessageDescriptors: [ActionDescriptor] = menuDescriptors(.view).filter { !isMessageItem($0) }
-    static let viewMessageDescriptors: [ActionDescriptor] = menuDescriptors(.view).filter(isMessageItem)
+    static let viewMessageDescriptors: [ActionDescriptor] = menuDescriptors(.view).filter { isMessageItem($0) }
 
     public static func keyboardShortcut(for descriptor: ActionDescriptor) -> KeyboardShortcut? {
         guard let binding = descriptor.menuKeyEquivalent, case .character = binding.chords[0].key else { return nil }
