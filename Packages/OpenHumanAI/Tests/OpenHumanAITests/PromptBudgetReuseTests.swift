@@ -52,13 +52,12 @@ import Testing
 
         let task = Task {
             defer { pause.finish() }
-            return try await collect(features.askInbox("budget", candidates: candidates))
+            try await features.produceAskInbox("budget", candidates: candidates)
         }
         #expect(await pause.waitUntilPaused())
         task.cancel()
         await pause.resume()
-        let error = await aiError { _ = try await task.value }
-        #expect(error == .cancelled)
+        await #expect(throws: CancellationError.self) { try await task.value }
         #expect(provider.countedUntrusted.count == 1)
         #expect(provider.requests.isEmpty)
     }
