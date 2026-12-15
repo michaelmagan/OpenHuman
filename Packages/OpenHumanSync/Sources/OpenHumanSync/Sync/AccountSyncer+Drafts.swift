@@ -33,6 +33,15 @@ extension AccountSyncer {
                 cache[stub.id] = known
                 continue
             }
+            if let echo = draftEchoes?.entry(forDraftID: stub.id, messageID: messageID),
+               try localDraftMatchesEcho(echo) {
+                drafts.append(echo.remoteDraft)
+                cache[stub.id] = echo.remoteDraft
+                if (try store.message(account: account, gmailMessageID: echo.gmailMessageID)) == nil {
+                    messages.append(echo.messageUpsert)
+                }
+                continue
+            }
             let full: GmailDraft
             do {
                 full = try await api.getDraft(id: stub.id, format: .full)

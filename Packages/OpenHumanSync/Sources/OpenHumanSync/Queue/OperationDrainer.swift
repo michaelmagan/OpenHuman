@@ -40,6 +40,7 @@ public actor OperationDrainer {
     private let onApplied: @Sendable (Date) -> Void
     private let context: DrainContext
     private let gate: BackfillGate?
+    private let draftEchoes: DraftEchoCache?
     private let log = Log(.queue)
 
     private var loopTask: Task<Void, Never>?
@@ -56,6 +57,25 @@ public actor OperationDrainer {
                 emit: @escaping @Sendable (EngineEvent) -> Void = { _ in },
                 onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil) {
         self.gate = gate
+        self.draftEchoes = nil
+        self.account = account
+        self.store = store
+        self.api = api
+        self.clock = clock
+        self.storeClock = storeClock
+        self.ownerID = ownerID ?? store.writerID
+        self.emit = emit
+        self.onApplied = onApplied
+        context = DrainContext(account: account, store: store, api: api, clock: clock)
+    }
+
+    init(account: AccountID, store: MailStore, api: any GmailAPI, clock: any OHClock,
+         storeClock: any OHClock = SystemClock(), ownerID: String? = nil,
+         emit: @escaping @Sendable (EngineEvent) -> Void = { _ in },
+         onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil,
+         draftEchoes: DraftEchoCache?) {
+        self.gate = gate
+        self.draftEchoes = draftEchoes
         self.account = account
         self.store = store
         self.api = api
@@ -346,19 +366,24 @@ public actor OperationDrainer {
 
     private func deleteDraft(_ draft: DraftID, gmailDraftID: GmailDraftID?, report: inout PassReport) async -> Decision {
         let local = (try? store.draft(draft)) ?? nil
+        let target: String?
         do {
-            var target = gmailDraftID?.rawValue ?? local?.gmailDraftID?.rawValue
-            if target == nil, let message = local?.gmailMessageID?.rawValue {
-                target = try await gmailDraft(withMessage: message, report: &report)
+            var resolved = gmailDraftID?.rawValue ?? local?.gmailDraftID?.rawValue
+            if resolved == nil, let message = local?.gmailMessageID?.rawValue {
+                resolved = try await gmailDraft(withMessage: message, report: &report)
             }
-            if let target {
+            if let resolved {
                 report.gmailCalls += 1
-                do { try await api.deleteDraft(id: target) } catch GmailError.notFound {}
+                do { try await api.deleteDraft(id: resolved) } catch GmailError.notFound {}
             }
+            target = resolved
         } catch {
             return Self.classify(error, now: clock.now)
         }
-        return Decision(.complete(.draftDeleted))
+        let messageIDs = [local?.gmailMessageID].compactMap { $0 }
+        let echo: DraftEcho? = (target != nil || !messageIDs.isEmpty)
+            ? .deleted(gmailDraftID: target.map(GmailDraftID.init), gmailMessageIDs: messageIDs) : nil
+        return Decision(.complete(.draftDeleted), draftEcho: echo)
     }
 
     // A Gmail draft known only by its message: drafts.list names each draft's current message
@@ -448,11 +473,25 @@ public actor OperationDrainer {
         }
         if case .complete = decision.disposition {
             guard completed > 0 else { return }
+            if let echo = decision.draftEcho { recordDraftEcho(echo) }
             if let event = decision.event { emit(event) }
             onApplied(now)
         } else {
             if let event = decision.event { emit(event) }
             if case .sent? = decision.event { onApplied(now) }
+        }
+    }
+
+    private func recordDraftEcho(_ echo: DraftEcho) {
+        guard let draftEchoes else { return }
+        switch echo {
+        case let .uploaded(draftID, entry, replacedMessageID):
+            // Why: if the draft was discarded while the upload was in flight, completion queued a delete instead
+            guard let row = try? store.draft(draftID), [.editing, .scheduled, .failed].contains(row.state),
+                  row.gmailDraftID == entry.gmailDraftID, row.gmailMessageID == entry.gmailMessageID else { return }
+            draftEchoes.recordUpload(entry, replacedMessageID: replacedMessageID)
+        case let .deleted(gmailDraftID, gmailMessageIDs):
+            draftEchoes.recordDeleted(gmailDraftID: gmailDraftID, gmailMessageIDs: gmailMessageIDs)
         }
     }
 

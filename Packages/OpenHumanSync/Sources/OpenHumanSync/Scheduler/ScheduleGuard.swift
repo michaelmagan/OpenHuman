@@ -48,11 +48,7 @@ struct ScheduleGuard: Sendable {
     func historyCheck(reason: String = "schedule-preflight") async -> Bool {
         guard context.isReachable() else { return false }
         do {
-            let now = context.clock.now
-            if context.labelsFreshness.isStale(now: now, maxAge: Self.labelsMaxAge) {
-                try await context.syncer.refreshLabels()
-                context.labelsFreshness.mark(now)
-            }
+            try await context.syncer.refreshLabelsIfStale(maxAge: Self.labelsMaxAge)
             try await context.syncer.sync(reason: reason)
             return true
         } catch {
