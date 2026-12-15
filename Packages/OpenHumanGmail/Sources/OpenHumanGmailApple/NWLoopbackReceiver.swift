@@ -30,7 +30,19 @@ public final class NWLoopbackReceiver: LoopbackRedirectReceiver, @unchecked Send
         var openConnections = Set<ObjectIdentifier>()
     }
 
-    public init() {}
+    private let completionRedirect: URL?
+
+    // Why: an in-app browser sheet closes when the page moves to the app's own scheme
+    public init(completionRedirect: URL? = nil) {
+        self.completionRedirect = Self.safeRedirect(completionRedirect)
+    }
+
+    // Why: the receiver must never bounce the browser to a web page or split a header line
+    static func safeRedirect(_ url: URL?) -> URL? {
+        guard let url, let scheme = url.scheme?.lowercased(), scheme != "http", scheme != "https",
+              !url.absoluteString.contains("\r"), !url.absoluteString.contains("\n") else { return nil }
+        return url
+    }
 
     public func start() async throws -> URL {
         let first = state.withLock { s -> Bool in
@@ -245,7 +257,9 @@ public final class NWLoopbackReceiver: LoopbackRedirectReceiver, @unchecked Send
             Log(.oauth).notice("loopback receiver ignored a callback without the expected state; still waiting")
             Self.respond(connection, status: "400 Bad Request", html: "")
         case .deliver(let html):
-            Self.respond(connection, status: "200 OK", html: html) { [weak self] in
+            let location = completionRedirect?.absoluteString
+            Self.respond(connection, status: location == nil ? "200 OK" : "302 Found", html: html,
+                         location: location) { [weak self] in
                 self?.deliver(components)
             }
         }
@@ -276,11 +290,12 @@ public final class NWLoopbackReceiver: LoopbackRedirectReceiver, @unchecked Send
         return waiter != nil
     }
 
-    private static func respond(_ connection: NWConnection, status: String, html: String,
+    private static func respond(_ connection: NWConnection, status: String, html: String, location: String? = nil,
                                 then completion: (@Sendable () -> Void)? = nil) {
         let body = Data(html.utf8)
         let head = "HTTP/1.1 \(status)\r\n"
             + "Content-Type: text/html; charset=utf-8\r\n"
+            + (location.map { "Location: \($0)\r\n" } ?? "")
             + "Content-Length: \(body.count)\r\n"
             + "Cache-Control: no-store\r\n"
             + "Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\n"

@@ -9,9 +9,9 @@ usage() {
 Usage: Tools/ci/build-ios-app.sh [options]
 
 Builds the iPhone app for the iOS Simulator. Runs Tools/bootstrap.sh --no-generate for the
-pinned XcodeGen, then generates Apps/MailiOS/MailiOS.xcodeproj. The iPhone app shows sample mail
-only: Debug and DevTools builds open it with -UseFakeData, -UseFixtureStore or -UseFakeGmail, and a
-Release build says that Gmail on iPhone comes later.
+pinned XcodeGen, then generates Apps/MailiOS/MailiOS.xcodeproj. Debug and DevTools builds open
+sample mail with -UseFakeData, -UseFixtureStore or -UseFakeGmail, and a Release build signs in to
+Gmail.
 
   --configuration <Debug|DevTools|Release>  default Debug
   --derived-data <dir>        default <repo>/build/ios-dd (ignored by git)

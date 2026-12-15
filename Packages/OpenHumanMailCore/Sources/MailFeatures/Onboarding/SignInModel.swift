@@ -60,6 +60,8 @@ public final class SignInModel {
     public private(set) var phase: Phase = .checking
     public private(set) var clientStatus: OAuthClientStatus?
     public private(set) var clients: [OAuthClientSummary] = []
+    public private(set) var sharedSignIns: [String] = []
+    public private(set) var usingSharedSignIn: String?
     public private(set) var errorMessage: String?
     public private(set) var clientNote: String?
     public let notice: String?
@@ -236,6 +238,7 @@ public final class SignInModel {
     private func reloadClients() async {
         clients = await accounts.oauthClients()
         syncsThroughICloudKeychain = await accounts.signInsSyncThroughICloudKeychain()
+        sharedSignIns = await accounts.sharedSignIns()
     }
 
     public func copyRemoteAddress() {
@@ -295,9 +298,26 @@ public final class SignInModel {
         }
     }
 
+    public func useSharedSignIn(_ email: String) {
+        guard phase == .ready, sharedSignIns.contains(email) else { return }
+        phase = .signingIn
+        usingSharedSignIn = email
+        errorMessage = nil
+        let accounts = self.accounts
+        signInTask = Task { [weak self] in
+            do {
+                let id = try await accounts.useSharedSignIn(email: email)
+                self?.finish(id)
+            } catch {
+                self?.fail(error)
+            }
+        }
+    }
+
     public func cancel() {
         signInTask?.cancel()
         signInTask = nil
+        usingSharedSignIn = nil
         if phase == .signingIn { phase = clientStatus == .missing ? .needsClient : .ready }
     }
 
@@ -420,12 +440,14 @@ public final class SignInModel {
 
     private func finish(_ id: AccountID) {
         signInTask = nil
+        usingSharedSignIn = nil
         phase = .signedIn(id)
         onSignedIn?(id)
     }
 
     private func fail(_ error: Error) {
         signInTask = nil
+        usingSharedSignIn = nil
         guard phase == .signingIn else { return }
         phase = clientStatus == .missing ? .needsClient : .ready
         if let setup = error as? AccountSetupError, setup.kind == .cancelled {

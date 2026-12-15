@@ -40,9 +40,9 @@ struct PhoneRootView: View {
         case .mail(let environment):
             PhoneShell(environment: environment)
                 .id(ObjectIdentifier(environment))
-        case .signIn:
-            PhoneNoticeView(title: CompositionRoot.signInLaterTitle, message: CompositionRoot.signInLaterMessage,
-                            details: nil, action: nil)
+        case .signIn(let model):
+            PhoneSignInView(model: model)
+                .id(ObjectIdentifier(model))
         case .notice(let problem):
             PhoneNoticeView(title: problem.title, message: problem.message, details: problem.details,
                             action: problem.action)

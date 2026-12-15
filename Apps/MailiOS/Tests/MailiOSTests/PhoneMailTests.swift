@@ -26,13 +26,14 @@ struct PhoneMailTests {
         #expect(phone.path.isEmpty)
     }
 
-    @Test func withoutASampleModeThePhoneSaysSignInComesLater() {
+    @Test func aTestRunNeverOpensRealAccounts() {
         #expect(CompositionRoot.dataMode(arguments: [], environment: [:]) == .live)
-        guard case .notice(let problem) = CompositionRoot.live().screen else {
+        guard case .notice(let problem) = CompositionRoot.live(
+            environment: ["XCTestConfigurationFilePath": "x"]).screen else {
             Issue.record("expected a notice")
             return
         }
-        #expect(problem.title == CompositionRoot.signInLaterTitle)
+        #expect(problem.title == CompositionRoot.testHostTitle)
     }
 
     @Test func opensAConversationAndGoesBack() async throws {

@@ -3,6 +3,11 @@ import OpenHumanGmail
 import Testing
 @testable import OpenHumanGmailApple
 
+private final class RefusesRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+}
+
 @Suite(.serialized) struct NWLoopbackReceiverTests {
     private static let html = "<!doctype html><p>done</p>"
 
@@ -108,6 +113,35 @@ import Testing
         waiter.cancel()
         await #expect(throws: OAuthError.cancelled) { _ = try await waiter.value }
         await receiver.stop()
+    }
+
+    @Test func redirectsToTheAppSchemeAfterDelivering() async throws {
+        let target = URL(string: "dev.example.app://signed-in")!
+        let receiver = NWLoopbackReceiver(completionRedirect: target)
+        let redirect = try await receiver.start()
+        await receiver.expectState("s")
+        let waiter = Task { try await receiver.waitForCallback(timeout: .seconds(10), successHTML: Self.html) }
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 3
+        let session = URLSession(configuration: configuration, delegate: RefusesRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.data(from: callbackURL(redirect, query: "code=c&state=s"))
+        let http = try #require(response as? HTTPURLResponse)
+        #expect(http.statusCode == 302)
+        #expect(http.value(forHTTPHeaderField: "Location") == target.absoluteString)
+
+        let components = try await waiter.value
+        #expect(components.queryItems?.first { $0.name == "code" }?.value == "c")
+        await receiver.stop()
+    }
+
+    @Test func ignoresAWebRedirect() {
+        #expect(NWLoopbackReceiver.safeRedirect(URL(string: "https://example.com")) == nil)
+        #expect(NWLoopbackReceiver.safeRedirect(URL(string: "http://example.com")) == nil)
+        #expect(NWLoopbackReceiver.safeRedirect(nil) == nil)
+        let custom = URL(string: "dev.example.app://signed-in")
+        #expect(NWLoopbackReceiver.safeRedirect(custom) == custom)
     }
 
     @Test func headerEndDetection() {

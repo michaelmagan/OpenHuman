@@ -1,8 +1,8 @@
 # Build for iOS
 
 The shared packages in `Packages/` also compile for iOS 27, and `Apps/MailiOS` is the
-iPhone app built on them. The iPhone app shows sample mail only for now: signing in to
-Gmail on the phone comes later.
+iPhone app built on them. A Release build signs in to Gmail; Debug and DevTools builds
+can open sample mail instead.
 
 ## The iPhone app
 
@@ -18,8 +18,8 @@ with the pinned XcodeGen and builds for the iOS Simulator (iPhone only, iOS 27).
 three configurations as the Mac app. Debug and DevTools builds open sample mail with
 `-UseFakeData` (the fake mail store), `-UseFixtureStore` (the real mail store, seeded) or
 `-UseFakeGmail` (the sync engine against an in-process fake Gmail); under tests the app
-opens sample mail too. A Release build contains none of these and says that Gmail on
-iPhone comes later. `--check-flavour` fails a Release build that still carries a
+opens sample mail too. A Release build contains none of these and opens Gmail after
+sign-in. `--check-flavour` fails a Release build that still carries a
 sample-data launch argument or developer switch.
 
 `Tools/render-ios.sh --app <OpenHumanMail.app> --out <folder>` saves screenshots of the
@@ -28,6 +28,39 @@ main screens in light and dark from a Debug build, for a visual check.
 A booted simulator keeps its data on the startup disk and grows to about 3 GB within
 minutes, mostly system data it downloads after it boots. Check the free space before a
 test or render run, and erase the simulator afterwards (`xcrun simctl erase <id>`).
+
+## Install on your iPhone
+
+1. Copy `Apps/MailiOS/Config/Local.xcconfig.example` to `Apps/MailiOS/Config/Local.xcconfig`
+   (ignored by git). Set `DEVELOPMENT_TEAM`, `CODE_SIGN_IDENTITY = Apple Development` and
+   an `OH_BUNDLE_ID_PREFIX` that is unique to your team.
+2. Generate the project with `Tools/ci/build-ios-app.sh` (once), or run XcodeGen on
+   `Apps/MailiOS/project.yml`. Open `Apps/MailiOS/MailiOS.xcodeproj`, pick your phone and Run.
+   From the command line:
+
+   ```sh
+   xcrun devicectl list devices
+   xcodebuild -project Apps/MailiOS/MailiOS.xcodeproj -scheme MailiOS -configuration Release \
+     -destination 'id=<UDID>' -allowProvisioningUpdates build
+   xcrun devicectl device install app --device <UDID> <path to OpenHumanMail.app>
+   ```
+
+   The scheme's Run action uses Debug with `-UseFakeData`. To try real Gmail from Xcode,
+   change the Run configuration of the scheme to Release, or untick `-UseFakeData`.
+3. Turn on Developer Mode on the phone (Settings > Privacy & Security). With a free
+   personal team, trust the developer app under Settings > General > VPN & Device Management.
+
+### Sign in
+
+The phone uses the same Desktop-type Google OAuth client as the Mac. Download the client
+JSON (with its secret) from Google Cloud Console, APIs & Services > Credentials, and save
+it in Files (iCloud Drive or On My iPhone). In the app, tap Set up Google or Import client
+file, and pick it. Then tap Sign in with Google: Google's page opens in a sheet and closes
+itself when done.
+
+If the sheet can't finish, use "Sign in from another device": open the address on any
+computer, sign in, copy the address the browser ends on (it fails to load; that is
+expected) and paste it in the app.
 
 ## Compile the packages for iOS
 

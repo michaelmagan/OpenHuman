@@ -4,6 +4,8 @@ import MailFeatures
 import MailModel
 import MailUI
 import OpenHumanCore
+import OpenHumanGmail
+import OpenHumanGmailApple
 import OpenHumanMailLive
 import OpenHumanStore
 import UIKit
@@ -29,14 +31,72 @@ extension CompositionRoot {
         #if DEBUG || OH_DEV_TOOLS
         if let app = fakeApp(arguments: arguments, environment: environment) { return app }
         #endif
-        return live()
+        return live(environment: environment)
     }
 
-    static let signInLaterTitle = "Gmail isn't on this iPhone yet"
-    static let signInLaterMessage = "Signing in on iPhone comes with a later update. Nothing was read or changed."
+    static let testHostTitle = "Mail didn't start"
+    static let testHostMessage = "Real accounts don't open inside a test run. Nothing was read or changed."
 
-    static func live() -> AppModel {
-        AppModel(screen: .notice(StartupProblem(title: signInLaterTitle, message: signInLaterMessage)))
+    static func live(environment: [String: String]) -> AppModel {
+        // Why: a test host must never reach the Keychain, the mail store or Gmail of the person running the tests
+        if environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return AppModel(screen: .notice(StartupProblem(title: testHostTitle, message: testHostMessage)))
+        }
+        do {
+            let location = try StoreLocation.resolve(home: BuildFlavor.home(environment))
+            if showsStoreRebuildNotice(location) {
+                return AppModel(screen: .notice(StartupProblem(title: storeRebuildTitle, message: storeRebuildMessage)))
+            }
+            AIServices.cacheDirectory = location.directory
+            let store = try MailStore.open(StoreOptions(location: location, processKind: .app, observeExternalChanges: true,
+                                                        appVersion: appVersion,
+                                                        pollOnly: BuildFlavor.storePollOnly(environment)))
+            let userAgent = "OpenHumanMail/\(appVersion)"
+            let tokenTransport = URLSessionTransport(userAgent: userAgent)
+            let signIn = PhoneWebSignIn()
+            let keychain = keychainStores(environment: environment, directory: location.directory)
+            let backend = LiveBackend(
+                store: store,
+                accountDependencies: LiveAccountManager.Dependencies(
+                    environment: environment, storeDirectory: location.directory,
+                    clientStore: keychain.client, tokenStore: keychain.tokens,
+                    transport: tokenTransport, makeReceiver: { signIn.makeReceiver() },
+                    browser: signIn,
+                    clock: SystemClock(), calendarTokenStore: nil,
+                    developerClientFile: BuildFlavor.oauthClientFile,
+                    credentialAccess: nil),
+                transports: LiveBackend.Transports(api: URLSessionTransport(userAgent: userAgent), token: tokenTransport,
+                                                   unsubscribe: OneClickTransport(userAgent: userAgent)),
+                userAgent: userAgent, makeSystemEvents: { AppSystemEvents() })
+            return AppModel(live: backend, platform: nil)
+        } catch {
+            return AppModel(screen: .notice(storeProblem(error)))
+        }
+    }
+
+    // Why: a test home gets its own service so its sign-in can never replace or sign out the real install's token
+    static func keychainService(environment: [String: String], directory: URL) -> String {
+        guard BuildFlavor.home(environment) != nil else { return OHIdentifiers.keychainService }
+        return OHIdentifiers.keychainService + ".home." + stableID(directory.standardizedFileURL.path)
+    }
+
+    static func clientKeychainService(environment: [String: String], directory: URL) -> String {
+        guard BuildFlavor.home(environment) != nil else { return KeychainClientStore.service }
+        return KeychainClientStore.service + ".home." + stableID(directory.standardizedFileURL.path)
+    }
+
+    static func syncedTokenStore(service: String, accessGroup: String?) -> SyncedTokenStore {
+        SyncedTokenStore(local: KeychainTokenStore(service: service),
+                         shared: KeychainSharedGrantStore(service: service, accessGroup: accessGroup),
+                         device: KeychainTokenDeviceStore(tokenService: service))
+    }
+
+    static func keychainStores(environment: [String: String], directory: URL,
+                               accessGroup: String? = nil) -> (client: KeychainClientStore, tokens: SyncedTokenStore) {
+        (KeychainClientStore(service: clientKeychainService(environment: environment, directory: directory),
+                             accessGroup: accessGroup),
+         syncedTokenStore(service: keychainService(environment: environment, directory: directory), accessGroup: accessGroup))
     }
 }
 

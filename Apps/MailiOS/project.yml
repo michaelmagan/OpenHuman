@@ -56,6 +56,7 @@ targets:
       - { package: OpenHumanMailCore, product: MailFakes }
       - { package: OpenHumanStore, product: OpenHumanStore }
       - { package: OpenHumanGmail, product: OpenHumanGmail }
+      - { package: OpenHumanGmail, product: OpenHumanGmailApple }
       # Linked in every flavour; only Debug and DevTools builds compile the -UseFakeGmail entry point that uses it
       - { package: OpenHumanGmail, product: OpenHumanGmailTesting }
       - { package: OpenHumanSync, product: OpenHumanSync }

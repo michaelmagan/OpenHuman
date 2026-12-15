@@ -10,6 +10,9 @@ struct InboxScreen: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
+                if let banner = phone.router.banner() {
+                    PhoneStatusBanner(phone: phone, banner: banner)
+                }
                 if phone.isSearching {
                     SearchResultsHeader(phone: phone)
                 } else if let title = phone.locationTitle {
