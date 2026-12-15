@@ -65,11 +65,15 @@ extension DefaultAIFeatures {
             var prepared = try await prepare(.summarizeLine, engine: engine, nonce: nonce, trusted: [],
                                              untrusted: [subjectPart(thread)] + messages, output: output, shrink: shrink)
             var kept = messages
-            while kept.count > 2, await engine.tokens(of: prepared.request.untrusted, nonce: nonce) > prepared.budget {
+            var used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
+            while kept.count > 2, used > prepared.budget {
                 kept.removeFirst(2)
                 prepared.request.untrusted = [subjectPart(thread)] + kept
+                used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
             }
-            let used = try await requireFits(prepared, engine: engine)
+            guard used <= prepared.budget else {
+                throw AIError.contextOverflow(counted: used, limit: prepared.budget)
+            }
             var capper = StreamCapper(maxTokens: output.maxTokens)
             let outcome = try await run(prepared, engine: engine, untrustedTokens: used) { delta in
                 _ = capper.accept(delta)
