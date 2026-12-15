@@ -214,7 +214,7 @@ struct ThreadListRenderingCacheTests {
 
         weak var weakHints: MenuShortcutHints?
         autoreleasepool {
-            func installTemporary() {
+            @MainActor func installTemporary() {
                 let temporary = MenuShortcutHints(descriptors: descriptors)
                 temporary.install(center: center)
                 weakHints = temporary
@@ -263,7 +263,7 @@ struct ThreadListRenderingCacheTests {
 
         weak var weakController: ThreadListViewController?
         autoreleasepool {
-            func bindTemporaryController() {
+            @MainActor func bindTemporaryController() {
                 let store = FakeMailStore(corpus: .make(threadCount: 5, now: Self.now))
                 let model = ThreadListModel(data: store, location: .system(.inbox), account: AccountID(1))
                 let controller = ThreadListViewController(theme: .light, zoom: ReaderPreferences(defaults: nil))
