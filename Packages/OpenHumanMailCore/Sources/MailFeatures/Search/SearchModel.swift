@@ -471,6 +471,20 @@ public final class SearchModel {
             contacts: { prefix in (try? await data.contactSuggestions(account, prefix: prefix, limit: 5)) ?? [] })
     }
 
+    /// Forgets every recent search, here and in the store.
+    public func clearRecents() {
+        guard !recents.isEmpty else { return }
+        recents = []
+        store.save(recents)
+    }
+
+    /// Adds a query that ran outside this model, such as a search over every account, to the recents.
+    public func remember(_ query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        record(trimmed)
+    }
+
     private func record(_ query: String) {
         recents.removeAll { $0 == query }
         recents.insert(query, at: 0)

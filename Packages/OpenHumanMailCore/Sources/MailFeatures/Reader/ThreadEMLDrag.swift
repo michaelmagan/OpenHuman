@@ -39,6 +39,21 @@ public final class ThreadEMLDragWriter: Sendable {
         return (subject, files)
     }
 
+    /// One message of `thread` as an .eml file named by the subject.
+    public func file(for message: MessageKey, in thread: ThreadKey) async throws -> (name: String, data: Data) {
+        var detail: ConversationDetail?
+        for try await value in data.threadDetail(thread) {
+            detail = value
+            break
+        }
+        guard let detail, let found = detail.messages.first(where: { $0.id == message }) else {
+            throw MailPortError.notFound("message")
+        }
+        let content = try await data.storedBody(found.id)
+        let bytes = EMLBuilder.eml(subject: detail.subject, message: found, content: content)
+        return (Self.promisedName(subject: detail.subject, messageCount: 1), bytes)
+    }
+
     @discardableResult
     public func write(_ thread: ThreadKey, to destination: URL) async throws -> URL {
         do {

@@ -8,10 +8,16 @@ import UIKit
 enum ConversationOutput {
     enum Failure: Error { case unavailable }
 
-    /// One .eml per message, in a new temporary folder.
-    static func emlFiles(for thread: ThreadKey, phone: PhoneMail) async throws -> (folder: URL, files: [URL]) {
+    /// One .eml per message, or just `message` when it is given, in a new temporary folder.
+    static func emlFiles(for thread: ThreadKey, message: MessageKey? = nil,
+                         phone: PhoneMail) async throws -> (folder: URL, files: [URL]) {
         let writer = ThreadEMLDragWriter(data: phone.environment.data)
-        let (_, files) = try await writer.files(for: thread)
+        let files: [(name: String, data: Data)]
+        if let message {
+            files = [try await writer.file(for: message, in: thread)]
+        } else {
+            files = try await writer.files(for: thread).files
+        }
         guard !files.isEmpty else { throw Failure.unavailable }
         let folder = temporaryFolder()
         var urls: [URL] = []
@@ -142,7 +148,7 @@ struct ShareSheet: View {
         do {
             switch request.kind {
             case .eml:
-                let result = try await ConversationOutput.emlFiles(for: request.thread, phone: phone)
+                let result = try await ConversationOutput.emlFiles(for: request.thread, message: request.message, phone: phone)
                 folder = result.folder
                 phase = .ready(result.files)
             case .pdf:

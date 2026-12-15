@@ -8,6 +8,7 @@ import SwiftUI
 struct InboxVIPSettingsPage: View {
     let phone: PhoneMail
     @State private var model: VIPSettingsModel
+    @State private var newVIP = ""
     @Environment(\.touch) private var theme
 
     init(phone: PhoneMail) {
@@ -21,15 +22,32 @@ struct InboxVIPSettingsPage: View {
                                footer: "Each account has its own VIPs.")
             Section {
                 if model.vips.isEmpty {
-                    InboxFootnote("No VIPs yet. Mark one from a conversation, or accept a suggestion below.")
+                    InboxFootnote("No VIPs yet.")
                 }
                 ForEach(model.vips, id: \.self) { email in
                     Text(email).font(theme.body).foregroundStyle(theme.textPrimary)
+                        .swipeActions(edge: .trailing) {
+                            Button("Remove", role: .destructive) { Task { await model.remove(email) } }
+                        }
+                        .accessibilityAction(named: "Remove VIP") { Task { await model.remove(email) } }
+                }
+                HStack {
+                    TextField("name@example.com", text: $newVIP)
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.emailAddress)
+                        .autocorrectionDisabled()
+                        .submitLabel(.done)
+                        .onSubmit(addVIP)
+                        .accessibilityIdentifier("settings.vip.add.field")
+                    Button("Add", action: addVIP)
+                        .disabled(newVIP.trimmingCharacters(in: .whitespaces).isEmpty || model.isWorking
+                                  || !model.canMarkVIPs)
+                        .accessibilityIdentifier("settings.vip.add")
                 }
             } header: {
                 Text("VIPs")
             } footer: {
-                Text("A VIP's mail is always important. To remove one, delete its rule under Importance.")
+                Text("A VIP's mail is always important. Swipe to remove one.")
             }
             Section {
                 Toggle(VIPSettingsModel.suggestTitle,
@@ -54,6 +72,11 @@ struct InboxVIPSettingsPage: View {
         }
         .inboxSettingsPage("VIPs", theme: theme)
         .task { model.start() }
+    }
+
+    private func addVIP() {
+        let address = newVIP
+        Task { if await model.add(address) { newVIP = "" } }
     }
 
     private var suggestionsFooter: String {

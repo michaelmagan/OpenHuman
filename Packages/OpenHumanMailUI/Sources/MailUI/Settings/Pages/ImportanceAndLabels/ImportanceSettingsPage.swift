@@ -20,6 +20,7 @@ struct ImportanceSettingsPage: View {
     @State private var model: ImportanceSettingsModel
     private let learning: LearnedBehaviourCenter?
     @State private var vip: VIPSettingsModel?
+    @State private var newVIP = ""
     private let environment: AppEnvironment?
     @State private var ruleSet: ClassificationRuleSet
     @State private var tracking: ClassificationTrackingModel
@@ -150,8 +151,23 @@ struct ImportanceSettingsPage: View {
                     }
                 }
             }
-            if !vip.vips.isEmpty {
-                SettingsRow("VIPs", detail: vip.vips.joined(separator: ", "))
+            ForEach(vip.vips, id: \.self) { email in
+                SettingsRow(email) {
+                    Button("Remove") { Task { await vip.remove(email) } }
+                        .ohLinkButtonStyle()
+                        .disabled(vip.isWorking)
+                        .accessibilityLabel("Remove \(email) as VIP")
+                }
+            }
+            SettingsRow("Add a VIP", detail: "An email address. Their mail is always important.") {
+                HStack(spacing: theme.space3) {
+                    TextField("name@example.com", text: $newVIP)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 220)
+                        .onSubmit { addVIP(vip) }
+                    Button("Add") { addVIP(vip) }
+                        .disabled(newVIP.trimmingCharacters(in: .whitespaces).isEmpty || vip.isWorking || !vip.canMarkVIPs)
+                }
             }
             SettingsRow("Reset suggestions", detail: VIPSettingsModel.resetDetail) {
                 Button("Reset") { Task { await vip.resetSuggestions() } }
@@ -168,6 +184,11 @@ struct ImportanceSettingsPage: View {
             }
         }
         SettingsErrorLine(text: vip.errorMessage)
+    }
+
+    private func addVIP(_ vip: VIPSettingsModel) {
+        let address = newVIP
+        Task { if await vip.add(address) { newVIP = "" } }
     }
 
     private func ruleRow(_ row: ImportanceSettingsModel.RuleRow) -> some View {

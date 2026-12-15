@@ -144,6 +144,57 @@ private func startedCenter(_ importance: CountingImportance, undo: UndoCoordinat
 }
 
 @MainActor
+@Test func addingAndRemovingAVIPByAddressMakesAndDeletesTheRuleAndUndoRestoresBoth() async throws {
+    let importance = CountingImportance()
+    let (center, f) = await startedCenter(importance)
+    try await center.add(" Dana@Example.com ", name: "Dana Ruiz", account: f.work)
+    let rule = try #require(importance.fake.allRules.first)
+    #expect(rule.kind == .alwaysSender && rule.value == "dana@example.com")
+    #expect(try await f.env.settings!.get(VIPSettings.marked(f.work)) == ["dana@example.com"])
+    await eventually { center.isVIP("dana@example.com", account: f.work) }
+    #expect(center.lastChange?.title == "Marked Dana Ruiz as VIP")
+
+    try await center.add("dana@example.com", account: f.work)
+    #expect(importance.fake.allRules.count == 1, "a VIP added again changes nothing")
+
+    try await center.remove("DANA@example.com", account: f.work)
+    #expect(importance.fake.allRules.isEmpty)
+    #expect(try await f.env.settings!.get(VIPSettings.marked(f.work)) == [])
+    await eventually { !center.isVIP("dana@example.com", account: f.work) }
+    #expect(center.vips(for: f.work).isEmpty)
+
+    try await center.undoLastChange()
+    #expect(importance.fake.allRules.map(\.value) == ["dana@example.com"])
+    await eventually { center.isVIP("dana@example.com", account: f.work) }
+}
+
+@MainActor
+@Test func aVIPAddressMustLookLikeOneAndRemovingAnUnknownOneChangesNothing() async throws {
+    let importance = CountingImportance()
+    let (center, f) = await startedCenter(importance)
+    for bad in ["", "dana", "dana@", "@example.com", "dana@example", "da na@example.com", "a@b@example.com"] {
+        await #expect(throws: MailPortError.self) { try await center.add(bad, account: f.work) }
+    }
+    #expect(importance.fake.allRules.isEmpty)
+    try await center.remove("nobody@example.com", account: f.work)
+    #expect(importance.fake.allRules.isEmpty && center.lastChange == nil)
+}
+
+@MainActor
+@Test func addAndRemoveOnTheUndoStackAreOneEntryEach() async throws {
+    let importance = CountingImportance()
+    let undo = UndoCoordinator(commands: importance, notices: nil)
+    let (center, f) = await startedCenter(importance, undo: undo)
+    try await center.add("dana@example.com", account: f.work)
+    await eventually { center.isVIP("dana@example.com", account: f.work) }
+    try await center.remove("dana@example.com", account: f.work)
+    #expect(undo.stack.count == 2)
+    await undo.undoLast()
+    #expect(importance.fake.allRules.map(\.value) == ["dana@example.com"])
+    #expect(try await f.env.settings!.get(VIPSettings.marked(f.work)) == ["dana@example.com"])
+}
+
+@MainActor
 @Test func acceptOnTheWindowUndoStackIsOneEntry() async throws {
     let importance = CountingImportance()
     let undo = UndoCoordinator(commands: importance, notices: nil)

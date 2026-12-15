@@ -95,7 +95,7 @@ private struct GetMeToZeroContent: View {
                     .buttonStyle(.plain)
                     .disabled(model.isLoading || model.matchCount == 0)
                     .opacity(model.isLoading || model.matchCount == 0 ? 0.4 : 1)
-                    Text("Archived mail stays in Done and search. You can undo this for 7 days.")
+                    Text("Archived mail stays in Done and search. Undo for 7 days.")
                         .font(theme.date)
                         .foregroundStyle(theme.textTertiary)
                 }
@@ -113,11 +113,12 @@ private struct GetMeToZeroContent: View {
         } else if model.isLoading {
             HStack(spacing: theme.tokens.space2) {
                 ProgressView()
-                Text("Counting").font(theme.date).foregroundStyle(theme.textSecondary)
+                Text("Counting…").font(theme.date).foregroundStyle(theme.textSecondary)
             }
+        } else if model.matchCount == 0 {
+            Text("Nothing to archive with these choices").font(theme.date).foregroundStyle(theme.textSecondary)
         } else if model.isPartial {
-            Text("The inbox is large. Only the first \(GetMeToZeroModel.maxConversations.formatted()) are counted.")
-                .font(theme.date).foregroundStyle(theme.textSecondary)
+            Text("The newest part of a large inbox").font(theme.date).foregroundStyle(theme.textSecondary)
         }
     }
 }

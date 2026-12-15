@@ -116,13 +116,12 @@ extension PhoneMail {
     func markVIP(_ key: ThreadKey) {
         guard let row = threadRow(key), let sender = row.participants.first(where: { !$0.isMe }) else { return }
         triage.lastThread = key
-        let suggestion = VIPSuggestion(account: key.account, email: sender.email.lowercased(), name: sender.name,
-                                       recentReplies: 0, score: 0)
         let center = environment.vips
         let notices = self.notices
+        let account = key.account, email = sender.email, name = sender.name
         Task { @MainActor in
-            do { try await center.accept(suggestion) } catch {
-                notices.post("Couldn't mark \(suggestion.displayName) as VIP", style: .error)
+            do { try await center.add(email, name: name, account: account) } catch {
+                notices.post("Couldn't mark \(name ?? email) as VIP", style: .error)
             }
         }
     }

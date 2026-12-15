@@ -5,6 +5,8 @@ import SwiftUI
 /// Pills that add or remove a filter of the query: a place, a state, or a label.
 struct SearchScopeBar: View {
     let phone: PhoneMail
+    /// Set when the search can cover every account; the pill switches it.
+    var everywhere: Binding<Bool>?
     @Environment(\.touch) private var theme
 
     private var search: SearchModel { phone.search }
@@ -16,6 +18,14 @@ struct SearchScopeBar: View {
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: theme.tokens.space2) {
+                if let everywhere {
+                    Button { everywhere.wrappedValue.toggle() } label: {
+                        pill("All accounts", symbol: "tray.2", on: everywhere.wrappedValue)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(everywhere.wrappedValue ? .isSelected : [])
+                    .accessibilityIdentifier("search.allAccounts")
+                }
                 ForEach(SearchScope.all) { scope in
                     let on = SearchQueryEditing.isOn(scope.op, scope.value, in: search.text)
                     Button {

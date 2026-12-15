@@ -31,6 +31,9 @@ struct MessageMenu: View {
                     UIPasteboard.general.string = ReaderFormatting.copyText(from, includingName: false)
                 }
             }
+            Button("Share as .eml", systemImage: "envelope") {
+                phone.present(.share(PhoneShareRequest(thread: thread, kind: .eml, message: key)))
+            }
             Toggle(isOn: $showsDetails) { Label("Details", systemImage: "info.circle") }
             if case .rendered(.html(let rendered)) = message.body {
                 Divider()

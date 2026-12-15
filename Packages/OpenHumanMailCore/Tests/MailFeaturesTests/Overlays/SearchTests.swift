@@ -207,6 +207,20 @@ import Testing
         #expect(store.load() == ["invoice", "from:dana"])
     }
 
+    @Test func clearingTheRecentsEmptiesThemAndTheirStore() async throws {
+        let store = InMemoryRecentSearchesStore()
+        store.save(["from:dana", "invoice"])
+        let f = OverlayFixture()
+        await f.loaded()
+        let model = SearchModel(router: f.router, store: store)
+        model.clearRecents()
+        #expect(model.recents.isEmpty && store.load().isEmpty)
+        model.remember("  receipts ")
+        #expect(model.recents == ["receipts"] && store.load() == ["receipts"])
+        model.remember("   ")
+        #expect(model.recents == ["receipts"])
+    }
+
     @Test func acceptingASuggestionCompletesOrRuns() async throws {
         let f = OverlayFixture()
         await f.loaded()

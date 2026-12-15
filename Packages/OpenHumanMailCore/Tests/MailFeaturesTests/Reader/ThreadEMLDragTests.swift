@@ -123,6 +123,25 @@ struct EMLBuilderTests {
         #expect(again != written, "the folder is never merged into or replaced")
     }
 
+    @Test func oneMessageOfAConversationIsOneEMLFile() async throws {
+        let store = store()
+        let (_, multi) = try await threads(store)
+        var detail: ConversationDetail?
+        for try await value in store.threadDetail(multi.id) { detail = value; break }
+        let messages = try #require(detail?.messages)
+        #expect(messages.count >= 2)
+        let writer = ThreadEMLDragWriter(data: store)
+        let second = try await writer.file(for: messages[1].id, in: multi.id)
+        #expect(second.name.hasSuffix(".eml"))
+        let text = String(decoding: second.data, as: UTF8.self)
+        #expect(text.contains("MIME-Version: 1.0") && text.contains("\r\nDate: "))
+        let whole = try await writer.files(for: multi.id)
+        #expect(whole.files.count == messages.count && whole.files[1].data == second.data,
+                "the same bytes as that message's file in the whole conversation")
+        let stranger = MessageKey(account: multi.id.account, rowID: 9_999_999, gmailMessageID: GmailMessageID("nope"))
+        await #expect(throws: (any Error).self) { try await writer.file(for: stranger, in: multi.id) }
+    }
+
     @Test func promisedNamesAreSafeAndMatchTheMessageCount() {
         #expect(ThreadEMLDragWriter.promisedName(subject: "Re: a/b\\c", messageCount: 1) == "Re- a-b-c.eml")
         #expect(ThreadEMLDragWriter.promisedName(subject: "Re: a/b", messageCount: 3) == "Re- a-b")

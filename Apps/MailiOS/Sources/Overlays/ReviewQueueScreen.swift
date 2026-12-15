@@ -106,7 +106,7 @@ struct ReviewQueueScreen: View {
             VStack(spacing: theme.tokens.space4) {
                 Text(model.summary).font(theme.title).foregroundStyle(theme.textPrimary)
                     .multilineTextAlignment(.center)
-                Button("Back to inbox") { dismiss() }.font(theme.bodyStrong)
+                Button("Back to Inbox") { dismiss() }.font(theme.bodyStrong)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let row = model.current {

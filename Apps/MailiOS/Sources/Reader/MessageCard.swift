@@ -2,6 +2,7 @@ import MailFeatures
 import MailModel
 import MailRender
 import SwiftUI
+import UIKit
 
 struct MessageCard: View {
     let phone: PhoneMail
@@ -143,7 +144,8 @@ struct MessageBody: View {
                 .font(theme.body)
                 .foregroundStyle(theme.textSecondary)
         case .rendered(.plain(let document)):
-            PlainMessageText(layout: PlainTextLayout(document), showsFolded: message.quotesExpanded) {
+            PlainMessageText(layout: PlainTextLayout(document), showsFolded: message.quotesExpanded,
+                             register: { find.register($0, for: key) }, unregister: { find.unregister($0, for: key) }) {
                 reader.toggleQuotedText(key)
             }
         case .rendered(.html(let rendered)):
@@ -170,17 +172,15 @@ struct MessageBody: View {
 struct PlainMessageText: View {
     let layout: PlainTextLayout
     let showsFolded: Bool
+    var register: (UITextView) -> Void = { _ in }
+    var unregister: (UITextView) -> Void = { _ in }
     let toggleFolded: () -> Void
     @Environment(\.touch) private var theme
 
     var body: some View {
         let end = showsFolded ? layout.lines.count : (layout.foldStart ?? layout.lines.count)
         VStack(alignment: .leading, spacing: theme.tokens.space2) {
-            Text(text(layout.lines[0..<end]))
-                .font(theme.body)
-                .foregroundStyle(theme.textPrimary)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
+            PlainTextView(text: text(layout.lines[0..<end]), register: register, unregister: unregister)
             if layout.foldStart != nil, !showsFolded {
                 Button(action: toggleFolded) {
                     Image(systemName: "ellipsis")
@@ -195,16 +195,17 @@ struct PlainMessageText: View {
         }
     }
 
-    private func text(_ lines: ArraySlice<PlainTextLayout.Line>) -> AttributedString {
-        var out = AttributedString()
+    private func text(_ lines: ArraySlice<PlainTextLayout.Line>) -> NSAttributedString {
+        let font = theme.tokens.typeBody.scaledUIFont
+        let out = NSMutableAttributedString()
         for (index, line) in lines.enumerated() {
-            var piece = AttributedString((index == 0 ? "" : "\n") + line.text)
-            switch line.role {
-            case .body: break
-            case .quote: piece.foregroundColor = theme.textSecondary
-            case .signature: piece.foregroundColor = theme.textTertiary
+            let color: Color = switch line.role {
+            case .body: theme.textPrimary
+            case .quote: theme.textSecondary
+            case .signature: theme.textTertiary
             }
-            out += piece
+            out.append(NSAttributedString(string: (index == 0 ? "" : "\n") + line.text,
+                                          attributes: [.font: font, .foregroundColor: UIColor(color)]))
         }
         return out
     }

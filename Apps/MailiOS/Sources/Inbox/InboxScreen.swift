@@ -18,6 +18,7 @@ struct InboxScreen: View {
                 SuggestionBanners(phone: phone)
                 if let unified = phone.router.unifiedInbox {
                     LocationHeader(title: "All inboxes") { phone.goToFirstTab() }
+                    AllAccountsSearchHeader(model: unified)
                     UnifiedInboxRows(phone: phone, model: unified)
                 } else {
                     if phone.isSearching {

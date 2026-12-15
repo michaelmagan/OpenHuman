@@ -145,6 +145,18 @@ import Testing
         #expect(try f.op(receipt.operationIDs[0]).coalesceKey == nil)
     }
 
+    @Test func aNewLabelForNoThreadsQueuesOnlyTheCreateAndAskingAgainReusesIt() throws {
+        let f = try MutationFixture()
+        _ = try f.seed(1)
+        let receipt = try f.store.apply(.createLabel(f.account, name: " Receipts ", applyTo: []), origin: .app)
+        #expect(receipt.operationIDs.count == 1 && receipt.undo == nil)
+        let create = try f.op(receipt.operationIDs[0])
+        #expect(create.payload == .createLabel(name: "Receipts") && create.dependsOn == nil)
+        let again = try f.store.apply(.createLabel(f.account, name: "Receipts", applyTo: []), origin: .app)
+        #expect(again.operationIDs.isEmpty && again.undo == nil, "the pending create is reused")
+        #expect(try f.claim().map(\.id) == [create.id])
+    }
+
     @Test func createLabelWorksOfflineAndShowsWhenTheLabelRowArrives() throws {
         let f = try MutationFixture()
         let refs = try f.seed(2)

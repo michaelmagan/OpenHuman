@@ -88,6 +88,32 @@ public final class VIPSettingsModel {
         }
     }
 
+    public static let badAddressText = "That isn't an email address."
+
+    /// Makes `email` a VIP of the chosen account. Returns whether it was saved.
+    @discardableResult
+    public func add(_ email: String) async -> Bool {
+        guard let account else { return false }
+        guard canMarkVIPs else {
+            errorMessage = Self.cantMarkText
+            return false
+        }
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard VIPCenter.isAddress(address) else {
+            errorMessage = Self.badAddressText
+            return false
+        }
+        await change("\(address) is a VIP. Their mail is always important.") {
+            try await self.center.add(address, account: account)
+        }
+        return errorMessage == nil
+    }
+
+    public func remove(_ email: String) async {
+        guard let account else { return }
+        await change("\(email) is no longer a VIP.") { try await self.center.remove(email, account: account) }
+    }
+
     public func decline(_ suggestion: VIPSuggestion) async {
         await change("Mail won't suggest \(suggestion.displayName) again.") { try await self.center.decline(suggestion) }
     }

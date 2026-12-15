@@ -159,6 +159,43 @@ public final class VIPCenter {
         revision += 1
     }
 
+    /// Makes `email` a VIP of `account`: the same rule and mark as accepting a suggestion, for someone not suggested.
+    /// An address that is a VIP already changes nothing.
+    public func add(_ email: String, name: String? = nil, account: AccountID) async throws {
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard Self.isAddress(address) else { throw MailPortError.notAllowed("that isn't an email address") }
+        guard !isVIP(address, account: account) else { return }
+        try await accept(VIPSuggestion(account: account, email: address, name: name, recentReplies: 0, score: 0))
+    }
+
+    /// Takes `email` off the VIPs of `account`: removes its always-important rule and the mark. Undo puts both back.
+    public func remove(_ email: String, account: AccountID) async throws {
+        guard let importance, let settings else { throw MailPortError.unsupported("VIPs") }
+        let address = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let ids = (rules[account] ?? [])
+            .filter { $0.kind == .alwaysSender && $0.value.lowercased() == address }.map(\.id)
+        guard !ids.isEmpty || marked[account]?.contains(address) == true else { return }
+        try await perform("Removed \(address) as VIP") {
+            var restore: UndoToken?
+            if !ids.isEmpty { restore = try await importance.delete(ids) }
+            do {
+                try await VIPUndoer.update(settings, VIPSettings.marked(account)) { $0.remove(address) }
+            } catch {
+                if let restore { _ = try? await importance.undo(restore) }
+                throw error
+            }
+            return VIPUndoer.token(.unaccept, account: account, email: address, rule: restore)
+        }
+        marked[account]?.remove(address)
+        revision += 1
+    }
+
+    public nonisolated static func isAddress(_ text: String) -> Bool {
+        let parts = text.split(separator: "@", omittingEmptySubsequences: false)
+        return parts.count == 2 && !parts[0].isEmpty && parts[1].contains(".") && !parts[1].hasPrefix(".")
+            && !parts[1].hasSuffix(".") && !text.contains(where: \.isWhitespace)
+    }
+
     public func decline(_ suggestion: VIPSuggestion) async throws {
         guard let settings, undoer != nil else { throw MailPortError.unsupported("VIPs") }
         try await perform("Won't suggest \(suggestion.displayName) again") {

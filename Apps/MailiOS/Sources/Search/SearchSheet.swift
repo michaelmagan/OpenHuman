@@ -6,6 +6,7 @@ struct SearchSheet: View {
     let phone: PhoneMail
     @FocusState private var focused: Bool
     @State private var explained: ExplainedResult?
+    @State private var everywhere = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.touch) private var theme
 
@@ -15,7 +16,7 @@ struct SearchSheet: View {
         VStack(spacing: 0) {
             field
             SearchTokenChips(search: search)
-            SearchScopeBar(phone: phone)
+            SearchScopeBar(phone: phone, everywhere: phone.router.showsAllInboxes ? $everywhere : nil)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     let suggestions = search.suggestions.filter { $0.group != .saved }
@@ -25,6 +26,13 @@ struct SearchSheet: View {
                             Button { accept(suggestion) } label: { SuggestionRow(suggestion: suggestion) }
                                 .buttonStyle(.plain)
                         }
+                    }
+                    if search.text.isEmpty, !search.recents.isEmpty {
+                        Button("Clear recent searches", role: .destructive) { search.clearRecents() }
+                            .font(theme.body)
+                            .padding(.horizontal, theme.gutter)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("search.clearRecents")
                     }
                     if phone.isSearching, let list = phone.list {
                         Rectangle().fill(theme.hairline).frame(height: theme.tokens.borderWidthHairline)
@@ -83,8 +91,27 @@ struct SearchSheet: View {
 
     private func open(_ saved: SavedSearch) {
         search.text = saved.query
+        run()
+    }
+
+    private var searchesEverywhere: Bool { everywhere && phone.router.showsAllInboxes }
+
+    /// Runs the field's query: in the account, or over every account when the pill is on.
+    private func run() {
+        if searchesEverywhere, runEverywhere() { dismiss(); return }
         search.submit()
         if phone.isSearching { dismiss() }
+    }
+
+    private func runEverywhere() -> Bool {
+        let query = search.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return false }
+        search.remember(query)
+        search.close()
+        guard phone.router.goToAllInboxes(), let unified = phone.router.unifiedInbox else { return false }
+        unified.setSearchAllAccounts(true)
+        unified.setQuery(query)
+        return true
     }
 
     private var field: some View {
@@ -125,12 +152,14 @@ struct SearchSheet: View {
         .padding(.vertical, theme.tokens.space3)
     }
 
-    private func submit() {
-        search.submit()
-        if phone.isSearching { dismiss() }
-    }
+    private func submit() { run() }
 
     private func accept(_ suggestion: SearchSuggestion) {
+        if searchesEverywhere, suggestion.kind == .recent || suggestion.kind == .saved {
+            search.text = suggestion.replacement
+            run()
+            return
+        }
         search.accept(suggestion)
         if phone.isSearching, search.text == phone.search.shownQuery { dismiss() }
         focused = true
