@@ -179,16 +179,25 @@ func sampleRequest() -> AIRequest {
         let (manifest, body) = makeManifest()
         let store = await installed(manifest, body, root: root)
         let runtime = FakeRuntime()
+        let sleeper = Hold<Void>()
         let provider = LocalModelProvider(
-            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true }, idleTimeout: .milliseconds(150))
+            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true }, idleTimeout: .milliseconds(150),
+            sleep: { _ in await sleeper.park() })
         _ = try await collectText(provider.run(sampleRequest()))
-        var unloaded = false
-        for _ in 0..<500 {
-            if runtime.unloads == 1 { unloaded = true; break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        #expect(unloaded)
+        await sleeper.waitForArrivals(1)
+        #expect(runtime.unloads == 0)
+        sleeper.release(())
+        #expect(await eventually { runtime.unloads == 1 })
         #expect(await !provider.isLoaded)
+    }
+
+    @Test func theDefaultIdleTimeoutIsOneMinute() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (manifest, body) = makeManifest()
+        let store = await installed(manifest, body, root: root)
+        let provider = LocalModelProvider(manifest: manifest, store: store)
+        #expect(await provider.holder.idleTimeout == .seconds(60))
     }
 
     @Test func theMemoryPressureSourceCanBeStartedAndDropped() async throws {
@@ -199,6 +208,360 @@ func sampleRequest() -> AIRequest {
         let provider = LocalModelProvider(manifest: manifest, store: store, runtime: FakeRuntime(), allowsModelLoading: { true })
         provider.startMonitoringMemoryPressure()
         provider.startMonitoringMemoryPressure()
+    }
+}
+
+struct ScriptedLoadFailure: Error, Equatable {}
+
+final class Hold<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var parked: [CheckedContinuation<Value, Never>] = []
+    private var buffered: [Value] = []
+    private var arrived = 0
+    private var watchers: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+    func park() async -> Value {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Value, Never>) in
+            let (ready, value): ([CheckedContinuation<Void, Never>], Value?) = lock.withLock {
+                arrived += 1
+                let count = arrived
+                let ready = watchers.filter { $0.count <= count }.map(\.continuation)
+                watchers.removeAll { $0.count <= count }
+                if buffered.isEmpty {
+                    parked.append(continuation)
+                    return (ready, nil)
+                }
+                return (ready, buffered.removeFirst())
+            }
+            if let value { continuation.resume(returning: value) }
+            for watcher in ready { watcher.resume() }
+        }
+    }
+
+    func release(_ value: Value) {
+        let waiter: CheckedContinuation<Value, Never>? = lock.withLock {
+            if parked.isEmpty {
+                buffered.append(value)
+                return nil
+            }
+            return parked.removeFirst()
+        }
+        waiter?.resume(returning: value)
+    }
+
+    func waitForArrivals(_ count: Int) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let ready: Bool = lock.withLock {
+                if arrived >= count { return true }
+                watchers.append((count, continuation))
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+    }
+}
+
+final class ScriptedRuntime: LocalModelRuntime, @unchecked Sendable {
+    let loadGate = Hold<Bool>()
+    let streamGate = Hold<Void>()
+    let unloadGate = Hold<Void>()
+    private let lock = NSLock()
+    private var _loads = 0
+    private var _generations = 0
+    private var _unloads = 0
+    private var _holdLoads: Bool
+    private var _holdStreams: Bool
+    private var _holdUnloads: Bool
+
+    init(holdLoads: Bool = false, holdStreams: Bool = false, holdUnloads: Bool = false) {
+        _holdLoads = holdLoads
+        _holdStreams = holdStreams
+        _holdUnloads = holdUnloads
+    }
+
+    var loads: Int { lock.withLock { _loads } }
+    var generations: Int { lock.withLock { _generations } }
+    var unloads: Int { lock.withLock { _unloads } }
+    var holdStreams: Bool {
+        get { lock.withLock { _holdStreams } }
+        set { lock.withLock { _holdStreams = newValue } }
+    }
+
+    fileprivate func beginGeneration() -> Bool {
+        lock.withLock {
+            _generations += 1
+            return _holdStreams
+        }
+    }
+
+    fileprivate func beginUnload() -> Bool {
+        lock.withLock {
+            _unloads += 1
+            return _holdUnloads
+        }
+    }
+
+    func load(modelDirectory: URL, manifest: ModelManifest) async throws -> any LocalModelSession {
+        let held = lock.withLock {
+            _loads += 1
+            return _holdLoads
+        }
+        if held {
+            let succeeds = await loadGate.park()
+            guard succeeds else { throw ScriptedLoadFailure() }
+        }
+        return ScriptedSession(owner: self)
+    }
+}
+
+struct ScriptedSession: LocalModelSession {
+    let owner: ScriptedRuntime
+    var contextSize: Int? { 4_096 }
+    func countTokens(_ text: String) async -> Int? { text.split(separator: " ").count }
+    func generate(system: String, input: String, maxTokens: Int, temperature: Double?) -> AsyncThrowingStream<String, Error> {
+        let held = owner.beginGeneration()
+        let gate = owner.streamGate
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                if held { await gate.park() }
+                continuation.yield("scripted answer")
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+    func unload() async {
+        if owner.beginUnload() { await owner.unloadGate.park() }
+    }
+}
+
+let neverWakes: SessionHolder.Sleeper = { _ in throw CancellationError() }
+
+func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
+    for _ in 0..<100_000 {
+        if await condition() { return true }
+        await Task.yield()
+    }
+    return await condition()
+}
+
+func scriptedProvider(
+    _ runtime: ScriptedRuntime, root: URL, enabled: Flag = Flag(true), sleep: @escaping SessionHolder.Sleeper = neverWakes
+) async -> LocalModelProvider {
+    let (manifest, body) = makeManifest()
+    let store = await installed(manifest, body, root: root)
+    return LocalModelProvider(
+        manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { enabled.value }, idleTimeout: .seconds(60),
+        sleep: sleep)
+}
+
+func startRun(_ provider: LocalModelProvider) -> Task<String, Error> {
+    Task { try await collectText(provider.run(sampleRequest())) }
+}
+
+@Suite struct LocalModelEvictionTests {
+    @Test func coldRequestsJoinOneLoadAndACancelledJoinerLeavesItForTheOthers() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdLoads: true)
+        let provider = await scriptedProvider(runtime, root: root)
+        let first = startRun(provider)
+        await runtime.loadGate.waitForArrivals(1)
+        let second = startRun(provider)
+        #expect(await eventually { await provider.holder.acquirersWaitingForLoad == 2 })
+        first.cancel()
+        _ = await first.result
+        runtime.loadGate.release(true)
+        #expect(try await second.value == "scripted answer")
+        #expect(await eventually { await provider.holder.acquirersWaitingForLoad == 0 })
+        #expect(runtime.loads == 1)
+        #expect(runtime.generations == 1)
+        #expect(await provider.holder.activeLeases == 0)
+        #expect(await provider.isLoaded)
+    }
+
+    @Test func aFailedLoadIsClearedOnceAndTheNextRequestLoadsAgain() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdLoads: true)
+        let provider = await scriptedProvider(runtime, root: root)
+        let first = startRun(provider)
+        await runtime.loadGate.waitForArrivals(1)
+        let second = startRun(provider)
+        #expect(await eventually { await provider.holder.acquirersWaitingForLoad == 2 })
+        runtime.loadGate.release(false)
+        await #expect(throws: ScriptedLoadFailure.self) { try await first.value }
+        await #expect(throws: ScriptedLoadFailure.self) { try await second.value }
+        #expect(runtime.loads == 1)
+        #expect(await !provider.isLoaded)
+        runtime.loadGate.release(true)
+        #expect(try await collectText(provider.run(sampleRequest())) == "scripted answer")
+        #expect(runtime.loads == 2)
+    }
+
+    @Test func criticalPressureDuringALoadDisposesTheLateSessionAndBlocksNewLoads() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdLoads: true, holdUnloads: true)
+        let provider = await scriptedProvider(runtime, root: root)
+        let first = startRun(provider)
+        await runtime.loadGate.waitForArrivals(1)
+        let pressure = Task { await provider.handleMemoryPressure(critical: true) }
+        #expect(await eventually { await provider.holder.isEvicting })
+        runtime.loadGate.release(true)
+        await runtime.unloadGate.waitForArrivals(1)
+        await #expect(throws: SessionHolder.unloadingError) { try await collectText(provider.run(sampleRequest())) }
+        #expect(runtime.loads == 1)
+        runtime.unloadGate.release(())
+        await pressure.value
+        await #expect(throws: AIError.cancelled) { try await first.value }
+        #expect(runtime.generations == 0)
+        #expect(runtime.unloads == 1)
+        #expect(await !provider.isLoaded)
+        runtime.loadGate.release(true)
+        #expect(try await collectText(provider.run(sampleRequest())) == "scripted answer")
+        #expect(runtime.loads == 2)
+        #expect(runtime.unloads == 1)
+    }
+
+    @Test func aWarningLetsTheActiveRunFinishAndAdmitsNothingUntilTheModelIsUnloaded() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdStreams: true)
+        let provider = await scriptedProvider(runtime, root: root)
+        let first = startRun(provider)
+        await runtime.streamGate.waitForArrivals(1)
+        #expect(await provider.holder.activeLeases == 1)
+        let pressure = Task { await provider.handleMemoryPressure() }
+        #expect(await eventually { await provider.holder.isEvicting })
+        await #expect(throws: SessionHolder.unloadingError) { try await collectText(provider.run(sampleRequest())) }
+        #expect(runtime.loads == 1)
+        #expect(runtime.unloads == 0)
+        runtime.streamGate.release(())
+        #expect(try await first.value == "scripted answer")
+        await pressure.value
+        #expect(runtime.unloads == 1)
+        #expect(await !provider.isLoaded)
+        runtime.holdStreams = false
+        #expect(try await collectText(provider.run(sampleRequest())) == "scripted answer")
+        #expect(runtime.loads == 2)
+    }
+
+    @Test func criticalPressureCancelsTheActiveRunThenUnloadsOnceAndReloads() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdStreams: true)
+        let provider = await scriptedProvider(runtime, root: root)
+        let first = startRun(provider)
+        await runtime.streamGate.waitForArrivals(1)
+        let pressure = Task { await provider.handleMemoryPressure(critical: true) }
+        await #expect(throws: AIError.cancelled) { try await first.value }
+        await pressure.value
+        #expect(runtime.unloads == 1)
+        #expect(await provider.holder.activeLeases == 0)
+        #expect(await !provider.isLoaded)
+        runtime.streamGate.release(())
+        runtime.holdStreams = false
+        #expect(try await collectText(provider.run(sampleRequest())) == "scripted answer")
+        #expect(runtime.loads == 2)
+        #expect(runtime.unloads == 1)
+    }
+
+    @Test func theLeaseIsReleasedBeforeTheFinishedEvent() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime()
+        let provider = await scriptedProvider(runtime, root: root)
+        var leasesAtFinish: Int?
+        for try await event in provider.run(sampleRequest()) {
+            if case .finished = event { leasesAtFinish = await provider.holder.activeLeases }
+        }
+        #expect(leasesAtFinish == 0)
+    }
+
+    @Test func turningTheOptInOffDuringALoadStartsNoGeneration() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime(holdLoads: true)
+        let enabled = Flag(true)
+        let provider = await scriptedProvider(runtime, root: root, enabled: enabled)
+        let first = startRun(provider)
+        await runtime.loadGate.waitForArrivals(1)
+        enabled.value = false
+        runtime.loadGate.release(true)
+        await #expect(throws: AIError.unavailable(.disabledBySettings)) { try await first.value }
+        #expect(runtime.generations == 0)
+        #expect(await provider.holder.activeLeases == 0)
+    }
+
+    @Test func onlyTheCurrentIdleWakeUnloads() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime()
+        let sleeper = Hold<Void>()
+        let provider = await scriptedProvider(runtime, root: root, sleep: { _ in await sleeper.park() })
+        _ = try await collectText(provider.run(sampleRequest()))
+        await sleeper.waitForArrivals(1)
+        runtime.holdStreams = true
+        let second = startRun(provider)
+        await runtime.streamGate.waitForArrivals(1)
+        sleeper.release(())
+        #expect(await eventually { await provider.holder.ignoredIdleWakes == 1 })
+        #expect(runtime.unloads == 0)
+        #expect(await provider.isLoaded)
+        runtime.streamGate.release(())
+        #expect(try await second.value == "scripted answer")
+        await sleeper.waitForArrivals(2)
+        #expect(runtime.unloads == 0)
+        sleeper.release(())
+        #expect(await eventually { runtime.unloads == 1 })
+        #expect(await !provider.isLoaded)
+        #expect(runtime.loads == 1)
+    }
+
+    @Test func theDeleteBarrierBlocksNewRunsAndReopensWhenTheOperationThrows() async throws {
+        let root = makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runtime = ScriptedRuntime()
+        let provider = await scriptedProvider(runtime, root: root)
+        _ = try await collectText(provider.run(sampleRequest()))
+        let hold = Hold<Void>()
+        let barrier = Task {
+            try await provider.withEvictionBarrier { () async throws -> Void in
+                await hold.park()
+                throw ScriptedLoadFailure()
+            }
+        }
+        await hold.waitForArrivals(1)
+        #expect(runtime.unloads == 1)
+        await #expect(throws: SessionHolder.unloadingError) { try await collectText(provider.run(sampleRequest())) }
+        await provider.handleMemoryPressure(critical: true)
+        await #expect(throws: SessionHolder.unloadingError) { try await collectText(provider.run(sampleRequest())) }
+        #expect(runtime.loads == 1)
+        hold.release(())
+        await #expect(throws: ScriptedLoadFailure.self) { try await barrier.value }
+        #expect(await provider.holder.admissionIsOpen)
+        #expect(try await collectText(provider.run(sampleRequest())) == "scripted answer")
+        #expect(runtime.loads == 2)
+    }
+
+    @Test func aRequestAdmittedBeforeADeleteFailsAfterTheBarrierReopens() async throws {
+        let runtime = ScriptedRuntime()
+        let holder = SessionHolder(runtime: runtime, manifest: makeManifest().0, idleTimeout: .seconds(60), sleep: neverWakes)
+        let directory = FileManager.default.temporaryDirectory // temp-ok: only passed to a scripted runtime, nothing is written
+        let admitted = try await holder.admissionEpoch()
+        await holder.closeAdmission()
+        await #expect(throws: SessionHolder.unloadingError) { _ = try await holder.admissionEpoch() }
+        await holder.reopenAdmission()
+        await #expect(throws: SessionHolder.unloadingError) {
+            _ = try await holder.acquire(directory: directory, admitted: admitted, onCancel: {})
+        }
+        #expect(runtime.loads == 0)
+        let fresh = try await holder.admissionEpoch()
+        let lease = try await holder.acquire(directory: directory, admitted: fresh, onCancel: {})
+        #expect(runtime.loads == 1)
+        await holder.release(lease.id)
+        #expect(await holder.activeLeases == 0)
     }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OpenHumanAI
@@ -20,6 +21,57 @@ import Testing
         Engine(
             provider: provider, capabilities: capabilities, modelVersion: "v", settings: AISettings(), feature: .summarize,
             workload: .interactive, threadKey: "t")
+    }
+
+    @Test(arguments: [false, true])
+    func singlePassCountsTheRenderedInputOncePerAttempt(retry: Bool) async throws {
+        let answer = FakeResponse.text("The review is on Thursday.")
+        let responses: [FakeResponse] = retry ? [.fail(.contextOverflow(counted: 40_000, limit: 32_000)), answer] : [answer]
+        let provider = CountingSummaryProvider(responses: responses)
+        let sink = RecordingTraceSink()
+        let features = provider.makeFeatures(traces: sink)
+        let events = try await collect(features.summarize(SyntheticThreads.short()))
+
+        let request = try #require(provider.requests.last)
+        let attempts = retry ? 2 : 1
+        #expect(provider.requests.map(\.task) == Array(repeating: .summarize, count: attempts))
+        #expect(provider.countedInputs == Array(repeating: request.renderedInput(), count: attempts))
+        #expect(summaryText(events) == "The review is on Thursday.")
+        let used = CountingSummaryProvider.exactCount(request.system)
+            + CountingSummaryProvider.exactCount(request.renderedInput())
+        let trace = try #require(await sink.traces.last)
+        #expect(trace.countedInputTokens == used)
+        #expect(summaryReport(events)?.countedInputTokens == used)
+        #expect(summaryReport(events)?.traceID == trace.id)
+    }
+
+    @Test func cancellationDuringMapPlanningStopsProbesAndInference() async throws {
+        var thread = SyntheticThreads.short()
+        thread.messages[0].bodyText = String(repeating: "x", count: 2_000)
+        let input = thread
+        let message = try #require(input.messages.first)
+        let firstChunk = Untrusted.render(
+            [UntrustedPart(kind: .sender, id: message.messageKey, text: message.from),
+             UntrustedPart(kind: .emailBody, id: message.messageKey, text: message.bodyText, date: message.date)],
+            nonce: CountingSummaryProvider.nonce)
+        let pause = BudgetProbePause()
+        let provider = CountingSummaryProvider(inputCap: 1_000) { text in
+            if text == firstChunk { await pause.suspend() }
+        }
+        let features = provider.makeFeatures()
+        let engine = Self.engine(features, provider, await provider.capabilities())
+        let fullThread = Untrusted.render(features.threadParts(input), nonce: CountingSummaryProvider.nonce)
+
+        let task = Task {
+            defer { pause.finish() }
+            return try await features.produceSummary(input, engine: engine)
+        }
+        #expect(await pause.waitUntilPaused())
+        task.cancel()
+        await pause.resume()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(provider.countedInputs == [fullThread, firstChunk])
+        #expect(provider.requests.isEmpty)
     }
 
     @Test(arguments: contextSizes.map { Optional($0) } + [nil])
@@ -151,5 +203,48 @@ import Testing
         _ = try await collect(features.summarize(next))
         #expect(provider.requests.filter { $0.task == .summarizeChunk }.count == 1)
         #expect(provider.requests.last?.task == .reduce)
+    }
+}
+
+final class CountingSummaryProvider: AIProvider {
+    static let nonce = "Nq7Rk2Vt9Wx4"
+    let id: AIProviderID = .fake
+    let displayName = "Counting summary model"
+    private let scripted: ScriptedProvider
+    private let inputs = Mutex<[String]>([])
+    private let beforeCounting: @Sendable (String) async -> Void
+
+    init(
+        inputCap: Int = 32_000, responses: [FakeResponse] = [.text("The review is on Thursday.")],
+        beforeCounting: @escaping @Sendable (String) async -> Void = { _ in }
+    ) {
+        var capabilities = AICapabilities.fake(contextTokens: nil, policyInputCap: inputCap)
+        capabilities.tokenCounting = .exact
+        scripted = ScriptedProvider(capabilities: capabilities, responses: responses)
+        self.beforeCounting = beforeCounting
+    }
+
+    var requests: [AIRequest] { scripted.requests }
+    var countedInputs: [String] { inputs.withLock { $0 } }
+
+    static func exactCount(_ text: String) -> Int { text.utf8.count }
+
+    func capabilities() async -> AICapabilities { await scripted.capabilities() }
+    func availability() async -> AIAvailability { .available }
+    func modelVersion() async -> String? { await scripted.modelVersion() }
+
+    func countTokens(_ text: String) async -> Int {
+        if text.hasPrefix("<email_data nonce=") { inputs.withLock { $0.append(text) } }
+        await beforeCounting(text)
+        return Self.exactCount(text)
+    }
+
+    func run(_ request: AIRequest) -> AsyncThrowingStream<AIEvent, Error> { scripted.run(request) }
+
+    func makeFeatures(traces: (any AITraceSink)? = nil) -> DefaultAIFeatures {
+        let ids = SequentialTraceIDs()
+        return DefaultAIFeatures(
+            registry: ProviderRegistry(providers: [self]), settings: { AISettings() }, prompts: PromptLibrary.standard,
+            traces: traces, now: { fixedNow }, makeNonce: { Self.nonce }, makeTraceID: { ids.make() })
     }
 }

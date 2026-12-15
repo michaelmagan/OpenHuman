@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import OpenHumanAI
@@ -67,7 +68,7 @@ import Testing
         #expect(pieces.allSatisfy { $0.hasPrefix("Paragraph") })
     }
 
-    @Test func fallsBackToSentencesWordsAndCharacters() async throws {
+    @Test func fallsBackToSentencesAndWords() async throws {
         let sentences = String(repeating: "This is one sentence. ", count: 40)
         let bySentence = try await Chunker.split(sentences, fits: Self.fitsChars(100))
         #expect(bySentence.allSatisfy { $0.count <= 100 && $0.hasPrefix("This") })
@@ -77,11 +78,29 @@ import Testing
         let byWord = try await Chunker.split(words, fits: Self.fitsChars(50))
         #expect(byWord.allSatisfy { $0.count <= 50 })
         #expect(byWord.joined() == words)
+    }
 
+    @Test(arguments: [64, 999])
+    func hardSplitsAnUnbrokenBodyAfterOneWholeBodyProbe(limit: Int) async throws {
         let giant = String(repeating: "x", count: 1_000)
-        let byCharacter = try await Chunker.split(giant, fits: Self.fitsChars(64))
-        #expect(byCharacter.allSatisfy { $0.count <= 64 })
-        #expect(byCharacter.joined() == giant)
+        let probes = Mutex<[String]>([])
+        let pieces = try await Chunker.split(giant) { candidate in
+            probes.withLock { $0.append(candidate) }
+            return candidate.count <= limit
+        }
+        #expect(probes.withLock { $0.filter { $0 == giant }.count } == 1)
+        let boundaries = stride(from: 0, to: giant.count, by: limit).map { min(limit, giant.count - $0) }
+        #expect(pieces.map(\.count) == boundaries)
+        #expect(pieces.joined() == giant)
+    }
+
+    @Test func multilingualChunksPreserveGraphemesAndBytes() async throws {
+        let text = "Cafe\u{301} 👩🏽‍💻。 日本語の文。次の文。"
+        let pieces = try await Chunker.split(text, fits: Self.fitsChars(6))
+        #expect(pieces.count > 1)
+        #expect(pieces.allSatisfy { $0.count <= 6 })
+        #expect(pieces.flatMap { Array($0) } == Array(text))
+        #expect(pieces.joined().utf8.elementsEqual(text.utf8))
     }
 
     @Test func impossibleBudgetThrows() async {
@@ -89,11 +108,62 @@ import Testing
         #expect(error == .contextOverflow(counted: 1, limit: 0))
     }
 
+    @Test(arguments: [false, true])
+    func cancellationDuringAProbeStopsChunkPlanning(initialProbeFits: Bool) async throws {
+        let text = String(repeating: "x", count: 1_000)
+        let midpoint = String(text.prefix(text.count / 2))
+        let suspendedCandidate = initialProbeFits ? text : midpoint
+        let probes = Mutex<[String]>([])
+        let pause = BudgetProbePause()
+        let task = Task {
+            defer { pause.finish() }
+            return try await Chunker.split(text) { candidate in
+                probes.withLock { $0.append(candidate) }
+                if candidate == suspendedCandidate { await pause.suspend() }
+                return initialProbeFits || candidate.count <= 64
+            }
+        }
+        #expect(await pause.waitUntilPaused())
+        task.cancel()
+        await pause.resume()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let expected = initialProbeFits ? [text] : [text, midpoint]
+        #expect(probes.withLock { $0 } == expected)
+    }
+
     @Test func truncateCutsAtSentenceWithMarker() async throws {
         let text = "First sentence here. Second sentence here. Third sentence here."
         let cut = try await Chunker.truncate(text, fits: Self.fitsChars(60))
         #expect(cut == "First sentence here. Second sentence here.\n[truncated]")
         #expect(try await Chunker.truncate("short", fits: Self.fitsChars(50)) == "short")
+    }
+}
+
+actor BudgetProbePause {
+    private let arrival = AsyncStream<Void>.makeStream()
+    private var paused: CheckedContinuation<Void, Never>?
+    private var didPause = false
+
+    func suspend() async {
+        guard !didPause else { return }
+        didPause = true
+        await withCheckedContinuation { continuation in
+            paused = continuation
+            arrival.continuation.yield(())
+        }
+    }
+
+    nonisolated func waitUntilPaused() async -> Bool {
+        var iterator = arrival.stream.makeAsyncIterator()
+        return await iterator.next() != nil
+    }
+
+    nonisolated func finish() { arrival.continuation.finish() }
+
+    func resume() {
+        let continuation = paused
+        paused = nil
+        continuation?.resume()
     }
 }
 
