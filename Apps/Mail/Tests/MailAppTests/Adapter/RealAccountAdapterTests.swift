@@ -340,7 +340,7 @@ struct RealAccountSystemTests {
                 history: 9_401)
         let adapter = MailStoreAdapter(store: store)
         let snapshot = try await adapter.diagnosticsSnapshot()
-        #expect(snapshot.schemaVersion == 2)
+        #expect(snapshot.schemaVersion == 3)
         let entry = try #require(snapshot.accounts.first)
         #expect(snapshot.accounts.count == 1 && entry.index == 1)
         #expect(entry.health == "active")

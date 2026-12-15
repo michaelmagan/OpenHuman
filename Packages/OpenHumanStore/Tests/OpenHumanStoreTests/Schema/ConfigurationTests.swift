@@ -43,13 +43,26 @@ import Testing
              try Int.fetchOne(db, sql: "PRAGMA cache_size")!, try Int.fetchOne(db, sql: "PRAGMA foreign_keys")!)
         }
         let writerBusy = try store.writeOutsideTransaction { try Int.fetchOne($0, sql: "PRAGMA busy_timeout")! }
+        let writerCache = try store.writeOutsideTransaction { try Int.fetchOne($0, sql: "PRAGMA cache_size")! }
         #expect(writerBusy == 5000)
         #expect(values.0 == 1)
         #expect(values.1 == 2)
-        #expect(values.2 == -16000)
+        #expect(values.2 == -4000, "pool readers keep a 4 MB page cache")
+        #expect(writerCache == -16000, "the writer keeps 16 MB")
         #expect(values.3 == 1)
         #expect(try store.read { try Int.fetchOne($0, sql: "PRAGMA secure_delete") } == 1)
         #expect(try store.writeOutsideTransaction { try Int.fetchOne($0, sql: "PRAGMA secure_delete") } == 1)
+    }
+
+    @Test func aReadOnlyStoreUsesTheReaderCacheOnEveryConnection() throws {
+        let (store, dir) = try openTemp()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try store.close()
+        let (readOnly, _) = try openTemp(readOnly: true, dir: dir)
+        defer { try? readOnly.close() }
+        #expect(try readOnly.read { try Int.fetchOne($0, sql: "PRAGMA cache_size") } == -4000)
+        let writerCache = try readOnly.writer.writeWithoutTransaction { try Int.fetchOne($0, sql: "PRAGMA cache_size") }
+        #expect(writerCache == -4000, "the writer connection of a read-only store is opened read-only too")
     }
 
     #if canImport(Darwin)
@@ -92,14 +105,14 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try store.addAccount(email: "keep@example.com", displayName: nil, scopes: [])
         try store.write { db in
-            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v3')")
+            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('v99')")
             try db.execute(sql: "CREATE TABLE from_the_future (x INTEGER)")
         }
         try store.close()
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.accounts().map(\.email) == ["keep@example.com"])
         #expect(try again.read { try $0.tableExists("from_the_future") })
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3"])
+        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v99"])
     }
 
     @Test func doctorReportsVersionsAndConfiguration() throws {
@@ -113,7 +126,7 @@ import Testing
         #expect(report.foreignKeysEnabled)
         #expect(report.compatLevel == 1)
         #expect(report.createdByVersion == "0.0.0-test")
-        #expect(report.appliedMigrations == ["v1", "v2"])
+        #expect(report.appliedMigrations == ["v1", "v2", "v3"])
         #expect(report.pageCount > 0)
         #expect(!report.isReadOnly && !report.isCorrupt)
         try store.close()
