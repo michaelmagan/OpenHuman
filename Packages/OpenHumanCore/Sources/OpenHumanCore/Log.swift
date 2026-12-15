@@ -71,8 +71,16 @@ public struct Log: Sendable {
         mirror.withLock { $0 = box }
     }
 
+    private static let tokenPrefixes = ["ya29.", "1//", "Bearer "]
+    private static let tokenPrefixBytes: [[UInt8]] = tokenPrefixes.map { Array($0.utf8) }
+
     public static func redact(_ text: String) -> String {
-        let prefixes = ["ya29.", "1//", "Bearer "]
+        guard containsTokenPrefix(text) else { return redactingAddresses(text) }
+        return redactingAddresses(redactingTokens(text))
+    }
+
+    static func redactingTokens(_ text: String) -> String {
+        let prefixes = tokenPrefixes
         var out = ""
         var index = text.startIndex
         outer: while index < text.endIndex {
@@ -88,7 +96,21 @@ public struct Log: Sendable {
             out.append(text[index])
             index = text.index(after: index)
         }
-        return redactingAddresses(out)
+        return out
+    }
+
+    /// True when the UTF-8 bytes of `text` contain any token prefix. The prefixes are ASCII, so every
+    /// match the per-character scan in `redactingTokens` can find is also a byte match here.
+    static func containsTokenPrefix(_ text: String) -> Bool {
+        var text = text
+        return text.withUTF8 { bytes in
+            for start in bytes.indices {
+                for prefix in Log.tokenPrefixBytes where bytes[start] == prefix[0] && bytes.count - start >= prefix.count {
+                    if bytes[start..<(start + prefix.count)].elementsEqual(prefix) { return true }
+                }
+            }
+            return false
+        }
     }
 
     static func redactingAddresses(_ text: String) -> String {

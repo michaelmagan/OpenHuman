@@ -81,9 +81,14 @@ public enum MailLinkParser {
         }
     }
 
+    private static let settingsIDCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+    private static let accountRefCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@-")
+    private static let idCharacters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+    private static let addressForbiddenCharacters = Set("<>()[],;:\"\\ ")
+
     static func settingsID(_ raw: String) throws -> String {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        guard (1...64).contains(raw.count), raw.allSatisfy(allowed.contains), raw.contains(where: \.isLetter) else {
+        guard (1...64).contains(raw.count), raw.allSatisfy(settingsIDCharacters.contains),
+              raw.contains(where: \.isLetter) else {
             throw MailLinkError.invalidID
         }
         return raw
@@ -113,16 +118,14 @@ public enum MailLinkParser {
     }
 
     static func accountRef(_ raw: String) throws -> AccountRef {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@-")
-        guard (1...254).contains(raw.count), raw.allSatisfy(allowed.contains),
+        guard (1...254).contains(raw.count), raw.allSatisfy(accountRefCharacters.contains),
               raw.contains(where: { $0.isLetter || $0.isNumber })
         else { throw MailLinkError.invalidID }
         return AccountRef(raw)
     }
 
     static func validatedID(_ raw: String) throws -> String {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
-        guard (1...64).contains(raw.count), raw.allSatisfy(allowed.contains) else { throw MailLinkError.invalidID }
+        guard (1...64).contains(raw.count), raw.allSatisfy(idCharacters.contains) else { throw MailLinkError.invalidID }
         return raw
     }
 
@@ -138,8 +141,7 @@ public enum MailLinkParser {
 
     static func isPlausibleAddress(_ a: String) -> Bool {
         guard a.utf8.count <= 254 else { return false }
-        let forbidden = Set("<>()[],;:\"\\ ")
-        guard !a.contains(where: { forbidden.contains($0) || $0.unicodeScalars.contains(where: isControl) })
+        guard !a.contains(where: { addressForbiddenCharacters.contains($0) || $0.unicodeScalars.contains(where: isControl) })
         else { return false }
         let parts = a.split(separator: "@", omittingEmptySubsequences: false)
         guard parts.count == 2, !parts[0].isEmpty else { return false }
