@@ -265,15 +265,22 @@ private func ftsMatches(_ store: MailStore, _ query: String) throws -> [String] 
         let f = try AggregationFixture()
         try f.upsert((0..<12).map { i in
             .fixture("d\(i)", thread: "dt\(i / 2)", minutes: i, labels: ["INBOX", "UNREAD"],
-                     subject: "Delete target deltok\(i)", history: 10)
+                     subject: "Delete target deltok\(i)z", history: 10)
         })
         let toDelete = [0, 1, 2, 4, 6, 8, 10].map { GmailMessageID("d\($0)") }
         let res = try f.store.deleteMessages(toDelete, account: f.account, historyID: HistoryID(50))
         #expect(res.updated == 7)
         #expect(try f.store.label(account: f.account, key: "INBOX")?.totalThreads == 5)
-        #expect(try ftsMatches(f.store, "\"deltok0\"").isEmpty)
-        #expect(try ftsMatches(f.store, "\"deltok1\"").isEmpty)
-        #expect(try ftsMatches(f.store, "\"deltok3\"") == ["d3"])
+        // The trigram tokenizer matches substrings, so each token ends in "z" to keep "deltok1" from matching "deltok11".
+        #expect(try ftsMatches(f.store, "\"deltok0z\"").isEmpty)
+        #expect(try ftsMatches(f.store, "\"deltok1z\"").isEmpty)
+        #expect(try ftsMatches(f.store, "\"deltok3z\"") == ["d3"])
+        #expect(try ftsMatches(f.store, "\"deltok\"") == ["d11", "d3", "d5", "d7", "d9"])
+        try f.store.write { db in
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM message_search_docs") == 5)
+            // Fails with SQLITE_CORRUPT if the index holds entries for rows no longer in message_search_docs.
+            try db.execute(sql: "INSERT INTO messages_fts (messages_fts, rank) VALUES ('integrity-check', 1)")
+        }
         let stale = try f.upsert([.fixture("d0", thread: "dt0", history: 40)])
         #expect(stale.skippedTombstoned == 1 && stale.inserted == 0)
     }
