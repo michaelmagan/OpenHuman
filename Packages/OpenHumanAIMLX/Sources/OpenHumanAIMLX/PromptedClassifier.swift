@@ -87,9 +87,10 @@ public struct PromptedClassifier: AIClassificationProvider {
     }
 
     private func collect(_ request: AIRequest) async throws -> (String, Data?) {
+        try Task.checkCancellation()
         var text = ""
         var structured: Data?
-        for try await event in provider.run(request) {
+        for try await event in Self.openStream(provider, request) {
             try Task.checkCancellation()
             switch event {
             case .textDelta(let delta): text += delta
@@ -99,5 +100,10 @@ public struct PromptedClassifier: AIClassificationProvider {
         }
         try Task.checkCancellation()
         return (text, structured)
+    }
+
+    /// Classification is always background work for local scheduling, whoever asked for it.
+    private static func openStream(_ provider: any AIProvider, _ request: AIRequest) -> AsyncThrowingStream<AIEvent, Error> {
+        AISchedulingHint.constructing(.background) { provider.run(request) }
     }
 }
