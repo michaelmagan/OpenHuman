@@ -89,31 +89,31 @@ extension MailStore {
     static func importanceRuleItems(account: AccountID?, in db: Database) throws -> [ImportanceRule] {
         let rows: [Row]
         if let account {
-            rows = try Row.fetchAll(db, sql: """
+            rows = try Row.fetchAll(db.cached("""
                 SELECT * FROM importance_rules WHERE account_id = ? OR account_id IS NULL
                 ORDER BY created_at DESC, rule_rid DESC
-                """, arguments: [account.rawValue])
+                """), arguments: [account.rawValue])
         } else {
-            rows = try Row.fetchAll(db, sql: "SELECT * FROM importance_rules ORDER BY created_at DESC, rule_rid DESC")
+            rows = try Row.fetchAll(db.cached("SELECT * FROM importance_rules ORDER BY created_at DESC, rule_rid DESC"))
         }
         return rows.compactMap(importanceRule)
     }
 
+    static let importanceCountsSQL = """
+        SELECT COALESCE(SUM(CASE WHEN importance = 'important' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN importance = 'important' AND unread_count > 0 THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN importance = 'normal' THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN importance = 'suppressed' THEN 1 ELSE 0 END), 0)
+        FROM threads
+        WHERE account_id = ? AND in_inbox = 1
+        """
+
     static func importanceCounts(account: AccountID, in db: Database) throws -> ImportanceCounts {
-        var counts = ImportanceCounts(accountID: account, important: 0, importantUnread: 0, normal: 0, suppressed: 0)
-        for r in try Row.fetchAll(db, sql: """
-            SELECT importance, count(*) AS n, sum(unread_count > 0) AS u FROM threads
-            WHERE account_id = ? AND in_inbox = 1 GROUP BY importance
-            """, arguments: [account.rawValue]) {
-            let n: Int = r["n"], u: Int = r["u"]
-            switch ThreadImportance(rawValue: r["importance"]) {
-            case .important: counts.important = n; counts.importantUnread = u
-            case .normal: counts.normal = n
-            case .suppressed: counts.suppressed = n
-            case nil: break
-            }
+        guard let row = try Row.fetchOne(db.cached(importanceCountsSQL), arguments: [account.rawValue]) else {
+            return ImportanceCounts(accountID: account, important: 0, importantUnread: 0, normal: 0, suppressed: 0)
         }
-        return counts
+        return ImportanceCounts(accountID: account, important: row[0], importantUnread: row[1], normal: row[2],
+                                suppressed: row[3])
     }
 
     static func importanceReason(_ ref: ThreadRef, in db: Database) throws -> ImportanceReason {
@@ -166,7 +166,7 @@ extension MailStore {
             basis = .importanceSplit
             splitRuleText = context.importanceSplit.flatMap { splits[$0.labelRid]?.ruleText }
         }
-        let exemptions = try live.exemptionRids.compactMap { try fetchImportanceRule($0, in: db) }
+        let exemptions = try fetchImportanceRules(live.exemptionRids, in: db)
         let sender = visible.last { !$0.isFromMe && $0.fromEmail != nil }?.fromEmail?.lowercased()
         return ImportanceReason(thread: ref, importance: importance, basis: basis, rule: rule,
                                 importanceSplitRuleText: splitRuleText, isInInbox: inInbox, placementSplitID: placementID,
@@ -175,7 +175,22 @@ extension MailStore {
     }
 
     static func fetchImportanceRule(_ rid: Int64, in db: Database) throws -> ImportanceRule? {
-        try Row.fetchOne(db, sql: "SELECT * FROM importance_rules WHERE rule_rid = ?", arguments: [rid]).flatMap(importanceRule)
+        try Row.fetchOne(db.cached("SELECT * FROM importance_rules WHERE rule_rid = ?"), arguments: [rid])
+            .flatMap(importanceRule)
+    }
+
+    static func fetchImportanceRules(_ rids: [Int64], in db: Database) throws -> [ImportanceRule] {
+        guard !rids.isEmpty else { return [] }
+        var byID: [Int64: ImportanceRule] = [:]
+        for start in stride(from: 0, to: rids.count, by: 500) {
+            let chunk = rids[start..<min(start + 500, rids.count)]
+            for row in try Row.fetchAll(db.cached("""
+                SELECT * FROM importance_rules WHERE rule_rid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                if let rule = importanceRule(row) { byID[rule.id.rawValue] = rule }
+            }
+        }
+        return rids.compactMap { byID[$0] }
     }
 
     static func exportedRules(account: AccountID?, in db: Database) throws -> ImportanceRulesDocument {
@@ -263,9 +278,10 @@ enum ImportanceRuleWriter {
 
     static func delete(_ ids: [ImportanceRuleID], in db: Database) throws -> ImportanceRuleReceipt {
         var seen = Set<ImportanceRuleID>()
-        let rows = try ids.filter { seen.insert($0).inserted }.compactMap { try MailStore.fetchImportanceRule($0.rawValue, in: db) }
+        let unique = ids.filter { seen.insert($0).inserted }.map(\.rawValue)
+        let rows = try MailStore.fetchImportanceRules(unique, in: db)
         guard !rows.isEmpty else { return ImportanceRuleReceipt(ruleIDs: [], undo: nil) }
-        for rule in rows { try deleteRow(rule.id, in: db) }
+        try deleteRows(rows.map(\.id.rawValue), in: db)
         try reevaluate(accounts: Set(rows.map(\.definition.accountID)), in: db)
         return ImportanceRuleReceipt(ruleIDs: [], undo: ImportanceRuleEdit(insert: rows, delete: []))
     }
@@ -362,7 +378,7 @@ enum ImportanceRuleWriter {
         }
         guard !inserted.isEmpty || !deletedOriginals.isEmpty else { return summary }
         try reevaluate(accounts: touched.union(deletedOriginals.map(\.definition.accountID)), in: db)
-        let insertedRows = try inserted.compactMap { try MailStore.fetchImportanceRule($0.rawValue, in: db) }
+        let insertedRows = try MailStore.fetchImportanceRules(inserted.map(\.rawValue), in: db)
         summary.receipt = ImportanceRuleReceipt(ruleIDs: inserted, undo: ImportanceRuleEdit(insert: deletedOriginals, delete: insertedRows))
         return summary
     }
@@ -403,6 +419,14 @@ enum ImportanceRuleWriter {
     }
 
     private static func deleteRow(_ id: ImportanceRuleID, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM importance_rules WHERE rule_rid = ?", arguments: [id.rawValue])
+        try db.cached("DELETE FROM importance_rules WHERE rule_rid = ?").execute(arguments: [id.rawValue])
+    }
+
+    private static func deleteRows(_ rids: [Int64], in db: Database) throws {
+        for start in stride(from: 0, to: rids.count, by: 500) {
+            let chunk = rids[start..<min(start + 500, rids.count)]
+            try db.cached("DELETE FROM importance_rules WHERE rule_rid IN (SELECT value FROM json_each(?))")
+                .execute(arguments: [SQLJSON.int64Array(chunk)])
+        }
     }
 }

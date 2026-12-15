@@ -50,7 +50,9 @@ private func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) 
 extension MailStore: MailReading {
     public func accounts() throws -> [AccountItem] {
         try read { db in
-            try Row.fetchAll(db, sql: "SELECT * FROM accounts ORDER BY position, account_id").map(Self.accountItem)
+            let decoder = JSONDecoder()
+            return try Row.fetchAll(db.cached("SELECT * FROM accounts ORDER BY position, account_id"))
+                .map { Self.accountItem($0, decoder: decoder) }
         }
     }
 
@@ -78,8 +80,8 @@ extension MailStore: MailReading {
 
     public func threadPage(view: MailboxView, after: ThreadCursor?, limit: Int) throws -> ThreadPage {
         try read { db in
-            try ReminderReturns.decorate(Self.withCategories(Self.page(view: view, after: after, limit: limit, in: db), in: db),
-                                         in: db)
+            let (raw, boosts) = try Self.pageWithBoosts(view: view, after: after, limit: limit, in: db)
+            return try ReminderReturns.decorate(Self.withCategories(raw, in: db), boosts: boosts, in: db)
         }
     }
 
@@ -169,48 +171,57 @@ extension MailStore {
                                 arguments: StatementArguments(args.map { $0.databaseValue })).map(operationItem)
     }
 
+    static let mailboxLabelsAndSplitsSQL = """
+        SELECT l.label_rid, l.key, l.total_threads, l.unread_threads, s.split_id
+        FROM labels l
+        LEFT JOIN splits s ON s.label_rid = l.label_rid AND s.account_id = l.account_id AND s.enabled = 1
+        WHERE l.account_id = ?
+        """
+
+    static let mailboxDraftAndOpCountsSQL = """
+        SELECT COALESCE(SUM(CASE WHEN state IN ('editing', 'failed') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN review_state = 'pending' THEN 1 ELSE 0 END), 0),
+               (SELECT count(*) FROM pending_operations WHERE account_id = ?1 AND status = 'failed')
+        FROM drafts
+        WHERE account_id = ?1 AND state IN ('editing', 'failed', 'scheduled')
+        """
+
     static func mailboxCounts(account: AccountID, in db: Database) throws -> MailboxCounts {
         var byLabel: [LabelRowID: LabelCount] = [:]
         var inboxUnread = 0
-        for r in try Row.fetchAll(db, sql: "SELECT label_rid, key, total_threads, unread_threads FROM labels WHERE account_id = ?",
-                                  arguments: [account.rawValue]) {
-            byLabel[LabelRowID(rawValue: r["label_rid"])] = LabelCount(total: r["total_threads"], unread: r["unread_threads"])
-            if (r["key"] as String) == "INBOX" { inboxUnread = r["unread_threads"] }
-        }
         var splitUnread: [SplitID: Int] = [:]
-        for r in try Row.fetchAll(db, sql: """
-            SELECT s.split_id, l.unread_threads FROM splits s JOIN labels l ON l.label_rid = s.label_rid
-            WHERE s.account_id = ? AND s.enabled = 1
-            """, arguments: [account.rawValue]) {
-            splitUnread[SplitID(r["split_id"] as String)] = r["unread_threads"]
+        for r in try Row.fetchAll(db.cached(mailboxLabelsAndSplitsSQL), arguments: [account.rawValue]) {
+            let unread: Int = r[3]
+            byLabel[LabelRowID(rawValue: r[0])] = LabelCount(total: r[2], unread: unread)
+            if (r[1] as String) == "INBOX" { inboxUnread = unread }
+            if let splitID: String = r[4] { splitUnread[SplitID(splitID)] = unread }
         }
-        let drafts = try Int.fetchOne(db, sql: """
-            SELECT count(*) FROM drafts WHERE account_id = ? AND state IN ('editing', 'failed')
-            """, arguments: [account.rawValue]) ?? 0
-        let review = try Int.fetchOne(db, sql: """
-            SELECT count(*) FROM drafts WHERE account_id = ? AND review_state = 'pending' AND state IN ('editing', 'failed', 'scheduled')
-            """, arguments: [account.rawValue]) ?? 0
-        let failed = try Int.fetchOne(db, sql: """
-            SELECT count(*) FROM pending_operations WHERE account_id = ? AND status = 'failed'
-            """, arguments: [account.rawValue]) ?? 0
+        let countsRow = try Row.fetchOne(db.cached(mailboxDraftAndOpCountsSQL), arguments: [account.rawValue])
+        let drafts: Int = countsRow?[0] ?? 0
+        let review: Int = countsRow?[1] ?? 0
+        let failed: Int = countsRow?[2] ?? 0
         return MailboxCounts(accountID: account, byLabel: byLabel, inboxUnread: inboxUnread, splitUnread: splitUnread,
                              draftsCount: drafts, pendingReviewCount: review, failedOperationCount: failed)
     }
 
+    static let syncStatusOpCountsSQL = """
+        SELECT COALESCE(SUM(CASE WHEN status IN ('pending', 'in_flight') THEN 1 ELSE 0 END), 0),
+               COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)
+        FROM pending_operations
+        WHERE account_id = ? AND status IN ('pending', 'in_flight', 'failed')
+        """
+
     static func syncStatus(account: AccountID, lease: LeaseInfo?, in db: Database) throws -> SyncStatus {
-        guard let r = try Row.fetchOne(db, sql: "SELECT * FROM sync_state WHERE account_id = ?",
+        guard let r = try Row.fetchOne(db.cached("SELECT * FROM sync_state WHERE account_id = ?"),
                                        arguments: [account.rawValue]) else {
             throw StoreError.notFound("sync_state \(account.rawValue)")
         }
         let history: Int64? = r["history_id"]
         let lastSuccess: Int64? = r["last_success_at"], lastAttempt: Int64? = r["last_attempt_at"]
         let oldest: Int64? = r["backfill_oldest_at"]
-        let pending = try Int.fetchOne(db, sql: """
-            SELECT count(*) FROM pending_operations WHERE account_id = ? AND status IN ('pending', 'in_flight')
-            """, arguments: [account.rawValue]) ?? 0
-        let failed = try Int.fetchOne(db, sql: """
-            SELECT count(*) FROM pending_operations WHERE account_id = ? AND status = 'failed'
-            """, arguments: [account.rawValue]) ?? 0
+        let opsRow = try Row.fetchOne(db.cached(syncStatusOpCountsSQL), arguments: [account.rawValue])
+        let pending: Int = opsRow?[0] ?? 0
+        let failed: Int = opsRow?[1] ?? 0
         return SyncStatus(
             accountID: account, phase: SyncPhase(rawValue: r["phase"]) ?? .new,
             historyID: history.map { HistoryID(UInt64($0)) }, lastSuccessAt: lastSuccess.map(date),
@@ -221,11 +232,12 @@ extension MailStore {
     }
 
     static func splitItems(account: Int64, in db: Database) throws -> [SplitItem] {
-        try Row.fetchAll(db, sql: """
+        let decoder = JSONDecoder()
+        return try Row.fetchAll(db.cached("""
             SELECT s.*, l.unread_threads, l.total_threads FROM splits s JOIN labels l ON l.label_rid = s.label_rid
             WHERE s.account_id = ? ORDER BY s.position, s.created_at, s.split_id
-            """, arguments: [account]).compactMap { r in
-            guard let rule = try? JSONDecoder().decode(SplitRule.self, from: Data((r["rule_json"] as String).utf8)) else { return nil }
+            """), arguments: [account]).compactMap { r in
+            guard let rule = try? decoder.decode(SplitRule.self, from: Data((r["rule_json"] as String).utf8)) else { return nil }
             let role: String? = r["role"]
             return SplitItem(id: SplitID(r["split_id"] as String), accountID: AccountID(r["account_id"]),
                              labelRowID: LabelRowID(rawValue: r["label_rid"]), name: r["name"], position: r["position"],
@@ -234,9 +246,14 @@ extension MailStore {
                              isImportanceSplit: role == "important")
         }
     }
+
     static func accountItem(_ r: Row) -> AccountItem {
+        accountItem(r, decoder: JSONDecoder())
+    }
+
+    static func accountItem(_ r: Row, decoder: JSONDecoder) -> AccountItem {
         let sendAs = ((r["send_as_json"] as String).data(using: .utf8))
-            .flatMap { try? JSONDecoder().decode([SendAsIdentity].self, from: $0) } ?? []
+            .flatMap { try? decoder.decode([SendAsIdentity].self, from: $0) } ?? []
         return AccountItem(id: AccountID(r["account_id"]), email: r["email"], displayName: r["display_name"],
                            alias: r["alias"], color: r["color"], position: r["position"],
                            status: AccountStatus(rawValue: r["status"]) ?? .active, sendAs: sendAs,
@@ -251,12 +268,12 @@ extension MailStore {
     }
 
     static func labelItems(account: Int64, in db: Database) throws -> [LabelItem] {
-        try Row.fetchAll(db, sql: """
+        try Row.fetchAll(db.cached("""
             SELECT * FROM labels WHERE account_id = ?
             ORDER BY CASE kind WHEN 'system' THEN 0 WHEN 'category' THEN 1 WHEN 'user' THEN 2
                                WHEN 'virtual' THEN 3 ELSE 4 END,
                      CASE WHEN kind = 'user' THEN name END COLLATE NOCASE, position, label_rid
-            """, arguments: [account]).map(labelItem)
+            """), arguments: [account]).map(labelItem)
     }
 
     static let systemKeys: [SystemMailbox: String] = [
@@ -273,32 +290,36 @@ extension MailStore {
         return ""
     }
 
-    static func resolve(_ view: MailboxView, in db: Database) throws -> (account: Int64, rid: Int64, direction: Int)? {
+    static func resolve(_ view: MailboxView, in db: Database) throws
+        -> (account: Int64, rid: Int64, direction: Int, totalThreads: Int)? {
         let account: Int64
         let sql: String
         let arg: String
         switch view {
         case let .system(a, box):
-            account = a.rawValue; sql = "SELECT label_rid, sort_direction FROM labels WHERE account_id = ? AND key = ?"
+            account = a.rawValue
+            sql = "SELECT label_rid, sort_direction, total_threads FROM labels WHERE account_id = ? AND key = ?"
             arg = systemKeys[box]!
         case let .label(a, id):
-            account = a.rawValue; sql = "SELECT label_rid, sort_direction FROM labels WHERE account_id = ? AND key = ?"
+            account = a.rawValue
+            sql = "SELECT label_rid, sort_direction, total_threads FROM labels WHERE account_id = ? AND key = ?"
             arg = id.rawValue
         case let .split(a, id):
             account = a.rawValue
             sql = """
-                SELECT l.label_rid, l.sort_direction FROM splits s JOIN labels l ON l.label_rid = s.label_rid
+                SELECT l.label_rid, l.sort_direction, l.total_threads FROM splits s JOIN labels l ON l.label_rid = s.label_rid
                 WHERE s.account_id = ? AND s.split_id = ?
                 """
             arg = id.rawValue
         case let .splitOther(a):
-            account = a.rawValue; sql = "SELECT label_rid, sort_direction FROM labels WHERE account_id = ? AND key = ?"
+            account = a.rawValue
+            sql = "SELECT label_rid, sort_direction, total_threads FROM labels WHERE account_id = ? AND key = ?"
             arg = "oh:split:other"
         case .unified:
             throw StoreError.unsupportedView("unified")
         }
-        guard let r = try Row.fetchOne(db, sql: sql, arguments: [account, arg]) else { return nil }
-        return (account, r["label_rid"], r["sort_direction"])
+        guard let r = try Row.fetchOne(db.cached(sql), arguments: [account, arg]) else { return nil }
+        return (account, r[0], r[1], r[2])
     }
 
     private static let hasPendingSQL = """
@@ -313,15 +334,20 @@ extension MailStore {
         t.message_count, t.unread_count, t.draft_count, t.attachment_count, t.is_starred, t.is_important,
         t.user_label_rids, t.last_message_at, t.snoozed_until, t.reminder_at, t.scheduled_send_at,
         \(hasPending),
-        t.importance, t.split_chip_rids
+        t.importance, t.split_chip_rids, t.in_inbox, t.sort_boost_at
         """
     }
 
     static let listColumns = columns(hasPending: hasPendingSQL)
     static let pageColumns = columns(hasPending: "0 AS has_pending")
-    static let listColumnCount = 21
+    static let listColumnCount = 23
 
-    private static func pendingThreadIDs(in db: Database) throws -> Set<Int64> {
+    static func reminderBoost(from r: Row) -> ReminderReturns.Boost? {
+        guard (r[21] as Bool), let boost: Int64 = r[22], (r[16] as Int64?) == nil else { return nil }
+        return ReminderReturns.Boost(boost: boost, lastMessageAt: r[14])
+    }
+
+    static func pendingThreadIDs(in db: Database) throws -> Set<Int64> {
         Set(try Int64.fetchAll(db.cached("""
             SELECT m.tid FROM pending_operations o
             JOIN pending_op_messages pom ON pom.op_id = o.op_id
@@ -356,73 +382,125 @@ extension MailStore {
 
     static func page(view: MailboxView, after: ThreadCursor?, limit: Int, maxLimit: Int = maxPageLimit,
                      in db: Database) throws -> ThreadPage {
-        guard let v = try resolve(view, in: db) else { return ThreadPage(items: []) }
+        try pageWithBoosts(view: view, after: after, limit: limit, maxLimit: maxLimit, in: db).page
+    }
+
+    private static func pageWithBoosts(
+        view: MailboxView, after: ThreadCursor?, limit: Int, maxLimit: Int = maxPageLimit,
+        resolved given: (account: Int64, rid: Int64, direction: Int, totalThreads: Int)? = nil,
+        in db: Database
+    ) throws -> (page: ThreadPage, boosts: [Int64: ReminderReturns.Boost]) {
+        let resolved: (account: Int64, rid: Int64, direction: Int, totalThreads: Int)
+        if let given {
+            resolved = given
+        } else if let found = try resolve(view, in: db) {
+            resolved = found
+        } else {
+            return (ThreadPage(items: []), [:])
+        }
         let n = min(max(limit, 1), maxLimit)
-        let newestFirst = v.direction < 0
+        let newestFirst = resolved.direction < 0
         let cmp = newestFirst ? "<" : ">"
         let order = newestFirst ? "DESC" : "ASC"
-        var args: [any DatabaseValueConvertible] = [v.rid]
+        var args: [any DatabaseValueConvertible] = [resolved.rid]
         var cursorSQL = ""
         if let after {
             cursorSQL = "AND (tl.sort_at, tl.tid) \(cmp) (?, ?)"
             args += [after.sortAt, after.tid]
         }
         args.append(n + 1)
-        let rows = try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db.cached("""
             SELECT \(pageColumns), tl.sort_at, tl.unread
             FROM thread_labels AS tl JOIN threads AS t ON t.tid = tl.tid
             WHERE tl.label_rid = ? \(viewFilter(view)) \(cursorSQL)
             ORDER BY tl.sort_at \(order), tl.tid \(order)
             LIMIT ?
-            """, arguments: StatementArguments(args.map { $0.databaseValue }))
+            """), arguments: StatementArguments(args.map { $0.databaseValue }))
         let pending = try pendingThreadIDs(in: db)
         let decoder = JSONDecoder()
         let sortColumn = listColumnCount, unreadColumn = listColumnCount + 1
-        let items = rows.prefix(n).map {
-            listItem($0, sortAt: $0[sortColumn], unread: $0[unreadColumn], decoder: decoder, pending: pending)
+        var items: [ThreadListItem] = []
+        items.reserveCapacity(min(rows.count, n))
+        var boosts: [Int64: ReminderReturns.Boost] = [:]
+        for row in rows.prefix(n) {
+            let item = listItem(row, sortAt: row[sortColumn], unread: row[unreadColumn], decoder: decoder, pending: pending)
+            items.append(item)
+            if let boost = reminderBoost(from: row) { boosts[item.id.rawValue] = boost }
         }
         var next: ThreadCursor?
         if rows.count > n {
             let last = rows[n - 1]
             next = ThreadCursor(sortAt: last[sortColumn], tid: last[0])
         }
-        return ThreadPage(items: Array(items), nextCursor: next)
+        return (ThreadPage(items: items, nextCursor: next), boosts)
     }
 
     static func window(view: MailboxView, limit: Int, in db: Database) throws -> ThreadWindow {
-        let p = try ReminderReturns.decorate(
-            withCategories(page(view: view, after: nil, limit: limit, maxLimit: maxWindowLimit, in: db), in: db), in: db)
-        var total = 0
-        if let v = try resolve(view, in: db) {
-            let extra = viewFilter(view)
-            if extra.isEmpty {
-                total = try Int.fetchOne(db, sql: "SELECT total_threads FROM labels WHERE label_rid = ?", arguments: [v.rid]) ?? 0
-            } else {
-                total = try Int.fetchOne(db, sql: """
-                    SELECT COUNT(*) FROM thread_labels AS tl JOIN threads AS t ON t.tid = tl.tid
-                    WHERE tl.label_rid = ? \(extra)
-                    """, arguments: [v.rid]) ?? 0
-            }
+        guard let resolved = try resolve(view, in: db) else {
+            return ThreadWindow(items: [], hasMore: false, totalCount: 0)
         }
-        return ThreadWindow(items: p.items, hasMore: p.nextCursor != nil, totalCount: total)
+        let (raw, boosts) = try pageWithBoosts(view: view, after: nil, limit: limit, maxLimit: maxWindowLimit,
+                                               resolved: resolved, in: db)
+        let decorated = try ReminderReturns.decorate(withCategories(raw, in: db), boosts: boosts, in: db)
+        let extra = viewFilter(view)
+        let total: Int
+        if extra.isEmpty {
+            total = resolved.totalThreads
+        } else {
+            total = try Int.fetchOne(db.cached("""
+                SELECT COUNT(*) FROM thread_labels AS tl JOIN threads AS t ON t.tid = tl.tid
+                WHERE tl.label_rid = ? \(extra)
+                """), arguments: [resolved.rid]) ?? 0
+        }
+        return ThreadWindow(items: decorated.items, hasMore: decorated.nextCursor != nil, totalCount: total)
     }
 
     static func threadItem(tid: Int64, in db: Database) throws -> ThreadListItem? {
-        guard let r = try Row.fetchOne(db, sql: "SELECT \(listColumns) FROM threads t WHERE t.tid = ?", arguments: [tid])
+        guard let r = try Row.fetchOne(db.cached("SELECT \(listColumns) FROM threads t WHERE t.tid = ?"), arguments: [tid])
         else { return nil }
         let item = try withCategories(listItem(r, sortAt: r[14], unread: (r[8] as Int) > 0, decoder: JSONDecoder()), in: db)
-        return try ReminderReturns.decorate(item, in: db)
+        return try ReminderReturns.decorate(item, boost: reminderBoost(from: r), in: db)
+    }
+
+    static func threadItems(tids: [Int64], in db: Database) throws -> [Int64: ThreadListItem] {
+        guard !tids.isEmpty else { return [:] }
+        var seen = Set<Int64>()
+        let unique = tids.filter { seen.insert($0).inserted }
+        let pending = try pendingThreadIDs(in: db)
+        let decoder = JSONDecoder()
+        var items: [ThreadListItem] = []
+        items.reserveCapacity(unique.count)
+        var boosts: [Int64: ReminderReturns.Boost] = [:]
+        for start in stride(from: 0, to: unique.count, by: 500) {
+            let chunk = unique[start..<min(start + 500, unique.count)]
+            let rows = try Row.fetchAll(db.cached("""
+                SELECT \(pageColumns) FROM threads t WHERE t.tid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk)])
+            for row in rows {
+                let item = listItem(row, sortAt: row[14], unread: (row[8] as Int) > 0, decoder: decoder, pending: pending)
+                items.append(item)
+                if let boost = reminderBoost(from: row) { boosts[item.id.rawValue] = boost }
+            }
+        }
+        let decorated = try ReminderReturns.decorate(withCategories(items, in: db), boosts: boosts, in: db)
+        return Dictionary(uniqueKeysWithValues: decorated.map { ($0.id.rawValue, $0) })
     }
 
     static func attachmentItems(mids: [Int64], directory: URL, in db: Database) throws -> [Int64: [AttachmentItem]] {
         guard !mids.isEmpty else { return [:] }
-        let marks = Array(repeating: "?", count: mids.count).joined(separator: ", ")
         var out: [Int64: [AttachmentItem]] = [:]
-        let rows = try Row.fetchAll(db, sql: "SELECT * FROM attachments WHERE mid IN (\(marks))",
-                                    arguments: StatementArguments(mids)).sorted { ($0["aid"] as Int64) < ($1["aid"] as Int64) }
-        for r in rows {
-            let mid: Int64 = r["mid"]
-            out[mid, default: []].append(attachmentItem(r, directory: directory))
+        for start in stride(from: 0, to: mids.count, by: 500) {
+            let chunk = mids[start..<min(start + 500, mids.count)]
+            let rows = try Row.fetchAll(db.cached("""
+                SELECT * FROM attachments WHERE mid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk)])
+            for r in rows {
+                let mid: Int64 = r["mid"]
+                out[mid, default: []].append(attachmentItem(r, directory: directory))
+            }
+        }
+        for mid in out.keys {
+            out[mid]?.sort { $0.id < $1.id }
         }
         return out
     }
@@ -443,9 +521,10 @@ extension MailStore {
                               gmailAttachmentID: r["gmail_attachment_id"])
     }
 
-    static func messageItem(_ r: Row, attachments: [AttachmentItem]) -> MessageItem {
+    static func messageItem(_ r: Row, attachments: [AttachmentItem], decoder: JSONDecoder? = nil) -> MessageItem {
+        let jsonDecoder = decoder ?? JSONDecoder()
         func addrs(_ column: String) -> [EmailAddress] {
-            WireAddress.decode(r[column]).map { EmailAddress(name: $0.n, email: $0.e) }
+            WireAddress.decode(r[column], decoder: jsonDecoder).map { EmailAddress(name: $0.n, email: $0.e) }
         }
         let from: EmailAddress? = (r["from_email"] as String?).map { EmailAddress(name: r["from_name"], email: $0) }
         let headerDate: Int64? = r["header_date"]
@@ -466,32 +545,33 @@ extension MailStore {
     static func detail(_ id: ThreadRowID, attachmentsDirectory: URL, in db: Database) throws -> ThreadDetail? {
         guard var item = try threadItem(tid: id.rawValue, in: db) else { return nil }
         item.sortAt = item.lastMessageAt
-        let rows = try Row.fetchAll(db, sql: "SELECT * FROM messages WHERE tid = ? ORDER BY internal_date ASC, mid ASC",
+        let rows = try Row.fetchAll(db.cached("SELECT * FROM messages WHERE tid = ? ORDER BY internal_date ASC, mid ASC"),
                                     arguments: [id.rawValue])
         let atts = try attachmentItems(mids: rows.map { $0["mid"] }, directory: attachmentsDirectory, in: db)
-        let messages = rows.map { messageItem($0, attachments: atts[$0["mid"] as Int64] ?? []) }
+        let decoder = JSONDecoder()
+        let messages = rows.map { messageItem($0, attachments: atts[$0["mid"] as Int64] ?? [], decoder: decoder) }
         var labels: [LabelItem] = []
         if !item.userLabelIDs.isEmpty {
-            let ids = "[" + item.userLabelIDs.map { String($0.rawValue) }.joined(separator: ",") + "]"
+            let ids = SQLJSON.int64Array(item.userLabelIDs.map(\.rawValue))
             let statement = try db.cached("SELECT * FROM labels WHERE label_rid IN (SELECT value FROM json_each(?))")
             let items = try Row.fetchAll(statement, arguments: [ids]).map(labelItem)
             let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
             labels = item.userLabelIDs.compactMap { byID[$0] }
         }
-        let drafts = try Row.fetchAll(db, sql: """
+        let drafts = try Row.fetchAll(db.cached("""
             SELECT * FROM drafts WHERE tid = ? AND state NOT IN ('sent', 'discarded') ORDER BY updated_at DESC, draft_uuid
-            """, arguments: [id.rawValue]).map(draftItem)
+            """), arguments: [id.rawValue]).map { draftItem($0, decoder: decoder) }
         return ThreadDetail(thread: item, messages: messages, labels: labels, drafts: drafts,
                             snooze: try snoozeInfo(tid: id.rawValue, in: db), reminder: try reminderInfo(tid: id.rawValue, in: db),
-                            hiddenMessageIDs: try hiddenReminderMessages(tid: id.rawValue, account: item.ref.accountID.rawValue,
+                            hiddenMessageIDs: try hiddenReminderMessages(rows: rows, account: item.ref.accountID.rawValue,
                                                                          in: db))
     }
 
     static func bodyItem(_ id: MessageRowID, attachmentsDirectory: URL, in db: Database) throws -> MessageBody? {
-        guard let r = try Row.fetchOne(db, sql: "SELECT * FROM message_bodies WHERE mid = ?", arguments: [id.rawValue])
+        guard let r = try Row.fetchOne(db.cached("SELECT * FROM message_bodies WHERE mid = ?"), arguments: [id.rawValue])
         else { return nil }
         var inline: [String: AttachmentItem] = [:]
-        for a in try Row.fetchAll(db, sql: "SELECT * FROM attachments WHERE mid = ? AND is_inline = 1 AND content_id IS NOT NULL",
+        for a in try Row.fetchAll(db.cached("SELECT * FROM attachments WHERE mid = ? AND is_inline = 1 AND content_id IS NOT NULL"),
                                   arguments: [id.rawValue]) {
             let item = attachmentItem(a, directory: attachmentsDirectory)
             if let cid = item.contentID { inline[cid] = item }

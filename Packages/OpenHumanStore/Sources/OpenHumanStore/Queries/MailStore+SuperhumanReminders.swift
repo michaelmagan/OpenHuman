@@ -27,20 +27,44 @@ extension MailStore {
             var inInbox: Bool
         }
         var conversations: [Int64: Conversation] = [:]
+        var missingThreads = Set<Int64>()
         var items: [SuperhumanReminderEmailItem] = []
-        for row in rows where items.count < limit {
-            let mid: Int64 = row["mid"]
-            let tid: Int64 = row["tid"]
-            if conversations[tid] == nil {
-                guard let thread = try Row.fetchOne(db.cached("""
-                    SELECT gmail_thread_id, subject, in_inbox FROM threads WHERE tid = ?
-                    """), arguments: [tid]) else { continue }
-                let candidates = try ThreadAggregator.loadMessages(tid: tid, in: db).map { SuperhumanReminderRule.Candidate($0) }
-                conversations[tid] = Conversation(
+
+        func preloadConversations(startingAt index: Int, batchTarget: Int) throws {
+            var toLoad: [Int64] = []
+            var queued = Set<Int64>()
+            for candidateRow in rows[index...] {
+                let candidateTid: Int64 = candidateRow["tid"]
+                if conversations[candidateTid] != nil || missingThreads.contains(candidateTid) { continue }
+                if queued.insert(candidateTid).inserted {
+                    toLoad.append(candidateTid)
+                    if toLoad.count >= batchTarget { break }
+                }
+            }
+            guard !toLoad.isEmpty else { return }
+            let threads = try Row.fetchAll(db.cached("""
+                SELECT tid, gmail_thread_id, subject, in_inbox FROM threads WHERE tid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(toLoad)])
+            let messagesByThread = try ThreadAggregator.loadMessagesByThread(tids: toLoad, in: db)
+            var loaded = Set<Int64>()
+            for thread in threads {
+                let threadTid: Int64 = thread["tid"]
+                loaded.insert(threadTid)
+                let candidates = (messagesByThread[threadTid] ?? []).map { SuperhumanReminderRule.Candidate($0) }
+                conversations[threadTid] = Conversation(
                     candidates: candidates, hidden: rule.hiddenMids(candidates),
-                    ref: ThreadRef(accountID: AccountID(account), rowID: ThreadRowID(rawValue: tid),
+                    ref: ThreadRef(accountID: AccountID(account), rowID: ThreadRowID(rawValue: threadTid),
                                    gmailThreadID: GmailThreadID(thread["gmail_thread_id"] as String)),
                     subject: thread["subject"], inInbox: thread["in_inbox"])
+            }
+            for missing in toLoad where !loaded.contains(missing) { missingThreads.insert(missing) }
+        }
+
+        for (index, row) in rows.enumerated() where items.count < limit {
+            let mid: Int64 = row["mid"]
+            let tid: Int64 = row["tid"]
+            if conversations[tid] == nil && !missingThreads.contains(tid) {
+                try preloadConversations(startingAt: index, batchTarget: min(max(limit - items.count, 16), 500))
             }
             guard let conversation = conversations[tid],
                   let candidate = conversation.candidates.first(where: { $0.mid == mid }),
@@ -93,6 +117,21 @@ extension MailStore {
         let rule = try SuperhumanReminderRule.load(account: account, in: db)
         guard rule.isActive else { return [] }
         let candidates = try ThreadAggregator.loadMessages(tid: tid, in: db).map { SuperhumanReminderRule.Candidate($0) }
+        return rule.hiddenMids(candidates).sorted().map { MessageRowID(rawValue: $0) }
+    }
+
+    static func hiddenReminderMessages(rows: [Row], account: Int64, in db: Database) throws -> [MessageRowID] {
+        guard !rows.isEmpty else { return [] }
+        let rule = try SuperhumanReminderRule.load(account: account, in: db)
+        guard rule.isActive else { return [] }
+        let candidates = rows.map { r in
+            SuperhumanReminderRule.Candidate(
+                mid: r["mid"], gmailID: r["gmail_message_id"], internalDate: r["internal_date"],
+                fromEmail: r["from_email"], isFromMe: r["is_from_me"], isDraft: r["is_draft"],
+                inTrash: r["in_trash"], inSpam: r["in_spam"], hasAttachments: r["has_attachments"],
+                hasCalendarInvite: r["has_calendar_invite"],
+                inInbox: Labels.split(r["label_ids"]).contains("INBOX"))
+        }
         return rule.hiddenMids(candidates).sorted().map { MessageRowID(rawValue: $0) }
     }
 }

@@ -96,6 +96,7 @@ extension MailStore: SyncWriting {
             var unknown = Set<GmailLabelID>()
             let now = nowMillis()
             let guarding = try EchoGuard.anyAwaiting(in: db)
+            var threadCache: [String: Int64] = [:]
 
             for m in messages {
                 let incoming = Int64(clamping: m.historyID.rawValue)
@@ -105,11 +106,17 @@ extension MailStore: SyncWriting {
                     tombstoned += 1
                     continue
                 }
-                let existing = try Row.fetchOne(db, sql: "SELECT * FROM messages WHERE account_id = ? AND gmail_message_id = ?",
-                                                arguments: [a, m.gmailMessageID.rawValue])
+                let existing = try Row.fetchOne(db.cached("""
+                    SELECT * FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [a, m.gmailMessageID.rawValue])
                 let tid: Int64
-                if let existing { tid = existing["tid"] } else {
+                if let existing {
+                    tid = existing["tid"]
+                } else if let cached = threadCache[m.gmailThreadID.rawValue] {
+                    tid = cached
+                } else {
                     tid = try threadRow(account: account, thread: m.gmailThreadID, now: now, in: db)
+                    threadCache[m.gmailThreadID.rawValue] = tid
                 }
                 let isStale = existing.map { incoming < ($0["history_id"] as Int64) } ?? false
                 let bodyState: Int = existing?["body_state"] ?? 0
@@ -286,31 +293,35 @@ extension MailStore: SyncWriting {
         return "(" + parts.joined(separator: " OR ") + ")"
     }()
 
+    // Uses the covering account index, messages_need_body (body_state < 2), and messages_body_stored (body_state = 2).
+    static let bodyCountsSQL = """
+        SELECT (SELECT count(*) FROM messages WHERE account_id = ?1),
+               (SELECT count(*) FROM messages WHERE account_id = ?1 AND body_state < 2),
+               (SELECT count(*) FROM messages WHERE account_id = ?1 AND body_state = 2)
+        """
+
     public func bodyCounts(account: AccountID) throws -> BodyCounts {
         try read { db in
-            var counts = BodyCounts()
-            for row in try Row.fetchAll(db.cached("""
-                SELECT body_state, COUNT(*) AS n FROM messages WHERE account_id = ? GROUP BY body_state
-                """), arguments: [account.rawValue]) {
-                let n: Int = row["n"]
-                switch row["body_state"] as Int {
-                case 2: counts.stored += n
-                case 3: counts.failed += n
-                default: counts.pending += n
-                }
+            guard let row = try Row.fetchOne(db.cached(Self.bodyCountsSQL), arguments: [account.rawValue]) else {
+                return BodyCounts()
             }
-            return counts
+            let total: Int = row[0]
+            let pending: Int = row[1]
+            let stored: Int = row[2]
+            return BodyCounts(stored: stored, pending: pending, failed: max(0, total - pending - stored))
         }
     }
 
     public func knownMessageIDs(account: AccountID, among: [GmailMessageID]) throws -> Set<GmailMessageID> {
-        try read { db in
+        guard !among.isEmpty else { return [] }
+        return try read { db in
             var result = Set<GmailMessageID>()
-            for chunk in stride(from: 0, to: among.count, by: 500).map({ Array(among[$0..<min($0 + 500, among.count)]) }) {
-                let marks = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-                let found = try String.fetchAll(db, sql: """
-                    SELECT gmail_message_id FROM messages WHERE account_id = ? AND gmail_message_id IN (\(marks))
-                    """, arguments: StatementArguments([account.rawValue] + chunk.map(\.rawValue)))
+            for start in stride(from: 0, to: among.count, by: 500) {
+                let chunk = among[start..<min(start + 500, among.count)].map(\.rawValue)
+                let found = try String.fetchAll(db.cached("""
+                    SELECT gmail_message_id FROM messages
+                    WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                    """), arguments: [account.rawValue, SQLJSON.stringArray(chunk)])
                 result.formUnion(found.map { GmailMessageID($0) })
             }
             return result
@@ -318,12 +329,23 @@ extension MailStore: SyncWriting {
     }
 
     public func threadsNeedingFetch(account: AccountID, stubs: [(GmailThreadID, HistoryID)]) throws -> [GmailThreadID] {
-        try read { db in
-            try stubs.filter { stub in
-                let have = try Int64.fetchOne(db.cached("""
-                    SELECT history_id FROM threads WHERE account_id = ? AND gmail_thread_id = ?
-                    """), arguments: [account.rawValue, stub.0.rawValue])
-                return have.map { $0 < Int64(clamping: stub.1.rawValue) } ?? true
+        guard !stubs.isEmpty else { return [] }
+        return try read { db in
+            var seen = Set<String>()
+            let uniqueIDs = stubs.map(\.0.rawValue).filter { seen.insert($0).inserted }
+            var have: [String: Int64] = [:]
+            have.reserveCapacity(uniqueIDs.count)
+            for start in stride(from: 0, to: uniqueIDs.count, by: 500) {
+                let chunk = Array(uniqueIDs[start..<min(start + 500, uniqueIDs.count)])
+                for row in try Row.fetchAll(db.cached("""
+                    SELECT gmail_thread_id, history_id FROM threads
+                    WHERE account_id = ? AND gmail_thread_id IN (SELECT value FROM json_each(?))
+                    """), arguments: [account.rawValue, SQLJSON.stringArray(chunk)]) {
+                    have[row[0] as String] = row[1] as Int64
+                }
+            }
+            return stubs.filter { stub in
+                have[stub.0.rawValue].map { $0 < Int64(clamping: stub.1.rawValue) } ?? true
             }.map(\.0)
         }
     }
@@ -389,10 +411,10 @@ extension MailStore: SyncWriting {
     }
 
     func threadRow(account: AccountID, thread: GmailThreadID, now: Int64, in db: Database) throws -> Int64 {
-        if let tid = try Int64.fetchOne(db, sql: "SELECT tid FROM threads WHERE account_id = ? AND gmail_thread_id = ?",
+        if let tid = try Int64.fetchOne(db.cached("SELECT tid FROM threads WHERE account_id = ? AND gmail_thread_id = ?"),
                                         arguments: [account.rawValue, thread.rawValue]) { return tid }
-        try db.execute(sql: "INSERT INTO threads (account_id, gmail_thread_id, updated_at) VALUES (?, ?, ?)",
-                       arguments: [account.rawValue, thread.rawValue, now])
+        try db.cached("INSERT INTO threads (account_id, gmail_thread_id, updated_at) VALUES (?, ?, ?)")
+            .execute(arguments: [account.rawValue, thread.rawValue, now])
         return db.lastInsertedRowID
     }
 

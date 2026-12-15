@@ -6,18 +6,26 @@ extension MailStore {
     static func withCategories(_ items: [ThreadListItem], in db: Database) throws -> [ThreadListItem] {
         guard !items.isEmpty else { return items }
         let accounts = Array(Set(items.map(\.ref.accountID.rawValue))).sorted()
-        let categories = try Int64.fetchAll(db, sql: """
-            SELECT label_rid FROM labels WHERE account_id IN (\(marks(accounts.count))) AND kind = 'category'
-            """, arguments: StatementArguments(accounts))
+        let categories: [Int64]
+        if accounts.count == 1 {
+            categories = try Int64.fetchAll(db.cached("""
+                SELECT label_rid FROM labels WHERE account_id = ? AND kind = 'category'
+                """), arguments: [accounts[0]])
+        } else {
+            categories = try Int64.fetchAll(db.cached("""
+                SELECT label_rid FROM labels WHERE account_id IN (SELECT value FROM json_each(?)) AND kind = 'category'
+                """), arguments: [SQLJSON.int64Array(accounts)])
+        }
         guard !categories.isEmpty else { return items }
+        let categoryJSON = SQLJSON.int64Array(categories)
         var byThread: [Int64: [LabelRowID]] = [:]
         let tids = items.map(\.id.rawValue)
         for start in stride(from: 0, to: tids.count, by: 500) {
-            let chunk = Array(tids[start..<min(start + 500, tids.count)])
-            let rows = try Row.fetchAll(db, sql: """
+            let chunk = tids[start..<min(start + 500, tids.count)]
+            let rows = try Row.fetchAll(db.cached("""
                 SELECT tid, label_rid FROM thread_labels
-                WHERE tid IN (\(marks(chunk.count))) AND label_rid IN (\(marks(categories.count)))
-                """, arguments: StatementArguments(chunk + categories))
+                WHERE tid IN (SELECT value FROM json_each(?)) AND label_rid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk), categoryJSON])
             for row in rows {
                 byThread[row[0] as Int64, default: []].append(LabelRowID(rawValue: row[1]))
             }
@@ -37,9 +45,5 @@ extension MailStore {
 
     static func withCategories(_ item: ThreadListItem, in db: Database) throws -> ThreadListItem {
         try withCategories([item], in: db)[0]
-    }
-
-    private static func marks(_ count: Int) -> String {
-        Array(repeating: "?", count: count).joined(separator: ", ")
     }
 }

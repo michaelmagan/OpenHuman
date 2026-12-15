@@ -9,13 +9,24 @@ enum Labels {
 struct WireAddress: Codable, Equatable {
     var n: String?
     var e: String
-    static func decode(_ text: String) -> [WireAddress] {
-        guard text != "[]", let data = text.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([WireAddress].self, from: data)) ?? []
+    static func decode(_ text: String, decoder: JSONDecoder? = nil) -> [WireAddress] {
+        guard !text.isEmpty, text != "[]", let data = text.data(using: .utf8) else { return [] }
+        return (try? (decoder ?? JSONDecoder()).decode([WireAddress].self, from: data)) ?? []
     }
     static func encode(_ list: [WireAddress]) -> String {
         guard !list.isEmpty else { return "[]" }
         return (try? StoreJSON.encoder.encode(list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+    }
+}
+
+enum SQLJSON {
+    static func int64Array(_ values: some Sequence<Int64>) -> String {
+        "[" + values.map(String.init).joined(separator: ",") + "]"
+    }
+
+    static func stringArray(_ values: [String]) -> String {
+        guard !values.isEmpty else { return "[]" }
+        return (try? StoreJSON.encoder.encode(values)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }
 }
 
