@@ -70,6 +70,8 @@ public actor AccountSyncer {
     var current: Task<SyncReport, Error>?
     private var rerunRequested = false
     private var incrementalCycles = 0
+    private var labelsRefreshedAt: Date?
+    private var labelsRefresh: Task<Void, Error>?
     var bodyCountQueries = 0
     public private(set) var runCount = 0
 
@@ -379,6 +381,16 @@ public actor AccountSyncer {
         try store.upsertLabels(labels.map(GmailMapper.labelUpsert), account: account, removeMissing: true)
         let now = clock.now
         try store.updateSyncState(account: account) { $0.labelsRefreshedAt = now }
+        labelsRefreshedAt = now
+    }
+
+    public func refreshLabelsIfStale(maxAge: Duration) async throws {
+        if let labelsRefreshedAt, clock.now.timeIntervalSince(labelsRefreshedAt) < maxAge.timeInterval { return }
+        if let labelsRefresh { return try await labelsRefresh.value }
+        let task = Task { try await self.refreshLabels() }
+        labelsRefresh = task
+        defer { labelsRefresh = nil }
+        try await task.value
     }
 
     public func refreshSendAsOnRequest() async throws {
