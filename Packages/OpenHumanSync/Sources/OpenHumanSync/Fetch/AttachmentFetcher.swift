@@ -32,25 +32,12 @@ public struct AttachmentFetcher: Sendable {
         if let cached = item.localFileURL, FileManager.default.fileExists(atPath: cached.path) { return cached }
         guard item.size <= Self.maxBytes else { throw Failure.tooLarge(item.size) }
 
-        let full: GmailMessage
-        do {
-            full = try await api.getMessage(id: message.rawValue, format: .full, metadataHeaders: [], priority: priority)
-        } catch GmailError.notFound {
-            throw Failure.notFound
-        }
-        guard let part = full.payload.flatMap({ Self.part(item.partID, in: $0) }) else { throw Failure.notFound }
         let data: Data
-        if let attachmentID = part.body?.attachmentId {
-            if let declared = part.body?.size, declared > Self.maxBytes { throw Failure.tooLarge(declared) }
-            do {
-                data = try await api.getAttachment(messageID: message.rawValue, attachmentID: attachmentID)
-            } catch GmailError.notFound {
-                throw Failure.notFound
-            }
-        } else if let inline = part.body?.data, let decoded = Base64URL.decode(inline) {
-            data = decoded
+        if let storedID = item.gmailAttachmentID, !storedID.isEmpty,
+           let direct = try await storedAttachment(message: message, attachmentID: storedID, aid: aid) {
+            data = direct
         } else {
-            throw Failure.noContent
+            data = try await fromFullMessage(message: message, partID: item.partID, priority: priority)
         }
         guard data.count <= Self.maxBytes else { throw Failure.tooLarge(data.count) }
 
@@ -61,6 +48,37 @@ public struct AttachmentFetcher: Sendable {
         try store.setAttachmentDownloaded(aid: aid, relativePath: relative)
         log.notice("account \(account.rawValue): attachment \(aid) cached (\(data.count) bytes)")
         return file
+    }
+
+    // Why: the attachment ID stored at body time usually still works, which saves a full messages.get; Gmail may
+    // reissue it, so a 404 or 400 falls back to reading a fresh ID from the message
+    private func storedAttachment(message: GmailMessageID, attachmentID: String, aid: Int64) async throws -> Data? {
+        do {
+            return try await api.getAttachment(messageID: message.rawValue, attachmentID: attachmentID)
+        } catch GmailError.notFound, GmailError.badRequest {
+            log.info("account \(account.rawValue): attachment \(aid) stored ID refused, reading the message")
+            return nil
+        }
+    }
+
+    private func fromFullMessage(message: GmailMessageID, partID: String, priority: RequestPriority) async throws -> Data {
+        let full: GmailMessage
+        do {
+            full = try await api.getMessage(id: message.rawValue, format: .full, metadataHeaders: [], priority: priority)
+        } catch GmailError.notFound {
+            throw Failure.notFound
+        }
+        guard let part = full.payload.flatMap({ Self.part(partID, in: $0) }) else { throw Failure.notFound }
+        if let attachmentID = part.body?.attachmentId {
+            if let declared = part.body?.size, declared > Self.maxBytes { throw Failure.tooLarge(declared) }
+            do {
+                return try await api.getAttachment(messageID: message.rawValue, attachmentID: attachmentID)
+            } catch GmailError.notFound {
+                throw Failure.notFound
+            }
+        }
+        if let inline = part.body?.data, let decoded = Base64URL.decode(inline) { return decoded }
+        throw Failure.noContent
     }
 
     static func relativePath(account: AccountID, message: GmailMessageID, partID: String, filename: String) -> String {

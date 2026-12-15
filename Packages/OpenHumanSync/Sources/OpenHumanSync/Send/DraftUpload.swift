@@ -39,7 +39,8 @@ struct DraftUpload: Sendable {
             break
         }
         do {
-            let message = try await context.message(for: draft)
+            let build = try await context.build(draft)
+            let message = build.message
             let raw = try message.raw(forSend: false)
             let thread = draft.gmailThreadID?.rawValue
             var saved: GmailDraft
@@ -63,6 +64,7 @@ struct DraftUpload: Sendable {
                                          report: &report)
             }
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
+            context.noteUploaded(build, draft: draft.id, gmailMessageID: returned.id)
             await applyMarkers(message.markerLabels, to: returned, draft: draft, report: &report)
             return .init(.complete(.draftSaved(gmailDraftID: GmailDraftID(saved.id), gmailMessageID: GmailMessageID(returned.id),
                                                version: draft.localVersion,
