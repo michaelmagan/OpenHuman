@@ -4,43 +4,78 @@ import GRDB
 enum LabelOverlay {
     static func recompute(mids: Set<Int64>, in db: Database) throws {
         guard !mids.isEmpty else { return }
+        let sortedMids = mids.sorted()
         var resolvers: [Int64: NameResolver] = [:]
         let anyLive = try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM pending_op_messages)")) ?? true
-        for mid in mids.sorted() {
+        let decoder = JSONDecoder()
+
+        if sortedMids.count == 1, let mid = sortedMids.first {
             guard let row = try Row.fetchOne(db.cached("""
                 SELECT account_id, server_label_ids, label_ids, is_unread, is_starred, is_draft, is_sent, in_trash, in_spam
                 FROM messages WHERE mid = ?
-                """), arguments: [mid]) else { continue }
-            let account: Int64 = row["account_id"]
-            var set = Labels.split(row["server_label_ids"])
+                """), arguments: [mid]) else { return }
             let ops = !anyLive ? [] : try Row.fetchAll(db.cached("""
                 SELECT o.kind, o.payload_json FROM pending_op_messages pom
                 JOIN pending_operations o ON o.op_id = pom.op_id
                 WHERE pom.mid = ? AND o.status IN ('pending', 'in_flight', 'succeeded')
                 ORDER BY o.op_id
                 """), arguments: [mid])
-            if !ops.isEmpty {
-                let resolver = resolvers[account] ?? NameResolver(account: account)
-                for op in ops {
-                    guard let kind = OperationKind(rawValue: op["kind"]) else { continue }
-                    try apply(OperationPayloadCodec.decode(kind: kind, json: op["payload_json"]), to: &set) {
-                        try resolver.key(for: $0, in: db)
-                    }
-                }
-                resolvers[account] = resolver
-            }
-            let joined = Labels.join(set)
-            let flags = [set.contains("UNREAD"), set.contains("STARRED"), set.contains("DRAFT"), set.contains("SENT"),
-                         set.contains("TRASH"), set.contains("SPAM")]
-            let stored: [Bool] = [row["is_unread"], row["is_starred"], row["is_draft"], row["is_sent"], row["in_trash"],
-                                  row["in_spam"]]
-            if joined == (row["label_ids"] as String) && flags == stored { continue }
-            try db.cached("""
-                UPDATE messages SET label_ids = ?, is_unread = ?, is_starred = ?, is_draft = ?, is_sent = ?,
-                                    in_trash = ?, in_spam = ?
-                WHERE mid = ?
-                """).execute(arguments: [joined, flags[0], flags[1], flags[2], flags[3], flags[4], flags[5], mid])
+            try recomputeRow(mid: mid, row: row, ops: ops, resolvers: &resolvers, decoder: decoder, in: db)
+            return
         }
+
+        for start in stride(from: 0, to: sortedMids.count, by: 500) {
+            let chunk = sortedMids[start..<min(start + 500, sortedMids.count)]
+            let midsJSON = SQLJSON.int64Array(chunk)
+            let rows = try Row.fetchAll(db.cached("""
+                SELECT mid, account_id, server_label_ids, label_ids, is_unread, is_starred, is_draft, is_sent, in_trash, in_spam
+                FROM messages WHERE mid IN (SELECT value FROM json_each(?)) ORDER BY mid
+                """), arguments: [midsJSON])
+            guard !rows.isEmpty else { continue }
+            var opsByMid: [Int64: [Row]] = [:]
+            if anyLive {
+                for op in try Row.fetchAll(db.cached("""
+                    SELECT pom.mid, o.kind, o.payload_json FROM pending_op_messages pom
+                    JOIN pending_operations o ON o.op_id = pom.op_id
+                    WHERE pom.mid IN (SELECT value FROM json_each(?)) AND o.status IN ('pending', 'in_flight', 'succeeded')
+                    ORDER BY pom.mid, o.op_id
+                    """), arguments: [midsJSON]) {
+                    opsByMid[op["mid"], default: []].append(op)
+                }
+            }
+            for row in rows {
+                let mid: Int64 = row["mid"]
+                try recomputeRow(mid: mid, row: row, ops: opsByMid[mid] ?? [], resolvers: &resolvers, decoder: decoder, in: db)
+            }
+        }
+    }
+
+    private static func recomputeRow(mid: Int64, row: Row, ops: [Row], resolvers: inout [Int64: NameResolver],
+                                     decoder: JSONDecoder, in db: Database) throws {
+        let account: Int64 = row["account_id"]
+        var set = Labels.split(row["server_label_ids"])
+        if !ops.isEmpty {
+            let resolver = resolvers[account] ?? NameResolver(account: account)
+            for op in ops {
+                guard let kind = OperationKind(rawValue: op["kind"]) else { continue }
+                try apply(OperationPayloadCodec.decode(kind: kind, json: op["payload_json"], decoder: decoder), to: &set) {
+                    try resolver.key(for: $0, in: db)
+                }
+            }
+            resolvers[account] = resolver
+        }
+        let joined = Labels.join(set)
+        let unread = set.contains("UNREAD"), starred = set.contains("STARRED"), draft = set.contains("DRAFT")
+        let sent = set.contains("SENT"), trash = set.contains("TRASH"), spam = set.contains("SPAM")
+        if joined == (row["label_ids"] as String)
+            && unread == (row["is_unread"] as Bool) && starred == (row["is_starred"] as Bool)
+            && draft == (row["is_draft"] as Bool) && sent == (row["is_sent"] as Bool)
+            && trash == (row["in_trash"] as Bool) && spam == (row["in_spam"] as Bool) { return }
+        try db.cached("""
+            UPDATE messages SET label_ids = ?, is_unread = ?, is_starred = ?, is_draft = ?, is_sent = ?,
+                                in_trash = ?, in_spam = ?
+            WHERE mid = ?
+            """).execute(arguments: [joined, unread, starred, draft, sent, trash, spam, mid])
     }
 
     static func apply(_ payload: OperationPayload, to set: inout Set<String>,
@@ -66,28 +101,30 @@ enum LabelOverlay {
         return Labels.join(set)
     }
 
-    static func fold(_ payload: OperationPayload, into server: String, account: Int64, in db: Database) throws -> String {
+    static func fold(_ payload: OperationPayload, into server: String, account: Int64,
+                     resolver: NameResolver? = nil, in db: Database) throws -> String {
         var set = Labels.split(server)
-        let resolver = NameResolver(account: account)
-        try apply(payload, to: &set) { try resolver.key(for: $0, in: db) }
+        let activeResolver = resolver ?? NameResolver(account: account)
+        try apply(payload, to: &set) { try activeResolver.key(for: $0, in: db) }
         return Labels.join(set)
     }
 
     static func pendingNames(mids: [Int64], account: Int64, knownNames: [String: String],
-                             in db: Database) throws -> [Int64: [String]] {
+                             decoder: JSONDecoder? = nil, in db: Database) throws -> [Int64: [String]] {
         guard !mids.isEmpty else { return [:] }
+        let decoder = decoder ?? JSONDecoder()
         var out: [Int64: [String]] = [:]
-        for chunk in stride(from: 0, to: mids.count, by: 500).map({ Array(mids[$0..<min($0 + 500, mids.count)]) }) {
-            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-            for row in try Row.fetchAll(db, sql: """
+        for start in stride(from: 0, to: mids.count, by: 500) {
+            let chunk = mids[start..<min(start + 500, mids.count)]
+            for row in try Row.fetchAll(db.cached("""
                 SELECT pom.mid, o.payload_json FROM pending_op_messages pom
                 JOIN pending_operations o ON o.op_id = pom.op_id
-                WHERE pom.mid IN (\(marks)) AND o.status IN ('pending', 'in_flight') AND o.kind = 'modify_labels'
-                  AND instr(o.payload_json, '"addNames"') > 0
+                WHERE pom.mid IN (SELECT value FROM json_each(?)) AND o.status IN ('pending', 'in_flight')
+                  AND o.kind = 'modify_labels' AND instr(o.payload_json, '"addNames"') > 0
                 ORDER BY o.op_id
-                """, arguments: StatementArguments(chunk)) {
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
                 guard case let .modifyLabels(_, _, _, names) = try OperationPayloadCodec.decode(
-                    kind: .modifyLabels, json: row["payload_json"]) else { continue }
+                    kind: .modifyLabels, json: row["payload_json"], decoder: decoder) else { continue }
                 let pending = names.filter { knownNames[$0] == nil }
                 if !pending.isEmpty { out[row["mid"], default: []].append(contentsOf: pending) }
             }
@@ -97,6 +134,7 @@ enum LabelOverlay {
 
     static func labelRowsCreated(account: Int64, names: Set<String>, in db: Database) throws -> Set<Int64> {
         guard !names.isEmpty else { return [] }
+        let decoder = JSONDecoder()
         var mids = Set<Int64>(), tids = Set<Int64>()
         for row in try Row.fetchAll(db.cached("""
             SELECT op_id, payload_json FROM pending_operations
@@ -104,7 +142,7 @@ enum LabelOverlay {
               AND instr(payload_json, '"addNames"') > 0
             """), arguments: [account]) {
             guard case let .modifyLabels(_, _, _, added) = try OperationPayloadCodec.decode(
-                kind: .modifyLabels, json: row["payload_json"]), !names.isDisjoint(with: added) else { continue }
+                kind: .modifyLabels, json: row["payload_json"], decoder: decoder), !names.isDisjoint(with: added) else { continue }
             for r in try Row.fetchAll(db.cached("""
                 SELECT m.mid, m.tid FROM pending_op_messages pom JOIN messages m ON m.mid = pom.mid WHERE pom.op_id = ?
                 """), arguments: [row["op_id"] as Int64]) {

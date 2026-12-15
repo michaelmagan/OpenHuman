@@ -70,30 +70,31 @@ struct AggregationContext {
 
     private static let log = Log(.store)
 
-    static func load(account: Int64, in db: Database) throws -> AggregationContext {
+    static func load(account: Int64, decoder: JSONDecoder? = nil, in db: Database) throws -> AggregationContext {
+        let decoder = decoder ?? JSONDecoder()
         var byKey: [String: LabelInfo] = [:]
         var keyByName: [String: String] = [:]
-        for row in try Row.fetchAll(db, sql: """
+        for row in try Row.fetchAll(db.cached("""
             SELECT label_rid, key, kind, name, is_hidden FROM labels WHERE account_id = ?
-            """, arguments: [account]) {
+            """), arguments: [account]) {
             let info = LabelInfo(rid: row["label_rid"], key: row["key"], kind: row["kind"], name: row["name"],
                                  hidden: row["is_hidden"])
             byKey[info.key] = info
             if info.kind != "virtual" && info.kind != "split" { keyByName[info.name] = info.key }
         }
         var splits: [Split] = []
-        for row in try Row.fetchAll(db, sql: """
+        for row in try Row.fetchAll(db.cached("""
             SELECT split_id, label_rid, rule_json, role FROM splits WHERE account_id = ? AND enabled = 1
             ORDER BY position, created_at, split_id
-            """, arguments: [account]) {
+            """), arguments: [account]) {
             let json: String = row["rule_json"]
-            let rule = try? JSONDecoder().decode(SplitRule.self, from: Data(json.utf8))
+            let rule = try? decoder.decode(SplitRule.self, from: Data(json.utf8))
             if rule == nil { log.error("split rule_json does not decode (account \(account)); the split matches nothing") }
             let role: String? = row["role"]
             splits.append(Split(labelRid: row["label_rid"], rule: rule, splitID: row["split_id"], isImportance: role == "important"))
         }
         var context = AggregationContext(account: account, byKey: byKey, ridByKey: byKey.mapValues(\.rid),
-                                         keyByName: keyByName, me: try ThreadAggregator.myAddresses(account: account, in: db),
+                                         keyByName: keyByName, me: try ThreadAggregator.myAddresses(account: account, decoder: decoder, in: db),
                                          splits: splits, otherSplitRid: byKey["oh:split:other"]?.rid)
         context.hasPendingAddNames = try Bool.fetchOne(db.cached("""
             SELECT EXISTS (SELECT 1 FROM pending_operations
@@ -101,7 +102,7 @@ struct AggregationContext {
                              AND instr(payload_json, '"addNames"') > 0)
             """), arguments: [account]) ?? true
         context.importanceSplit = splits.first(where: \.isImportance)
-        let alsoShow = try alsoShowSplitIDs(account: account, in: db)
+        let alsoShow = try alsoShowSplitIDs(account: account, decoder: decoder, in: db)
         if !alsoShow.isEmpty {
             context.alsoShowInInboxRids = Set(splits.filter { alsoShow.contains($0.splitID) && !$0.isImportance }.map(\.labelRid))
         }
@@ -115,11 +116,11 @@ struct AggregationContext {
         return context
     }
 
-    static func alsoShowSplitIDs(account: Int64, in db: Database) throws -> Set<String> {
+    static func alsoShowSplitIDs(account: Int64, decoder: JSONDecoder? = nil, in db: Database) throws -> Set<String> {
         guard let json = try String.fetchOne(db.cached("SELECT value_json FROM settings WHERE scope = ? AND key = ?"),
                                              arguments: [MailStore.scopeString(.account(AccountID(account))),
                                                          SettingKey<[String]>.alsoShowSplitInInbox.name]),
-              let ids = try? JSONDecoder().decode([String].self, from: Data(json.utf8)) else { return [] }
+              let ids = try? (decoder ?? JSONDecoder()).decode([String].self, from: Data(json.utf8)) else { return [] }
         return Set(ids)
     }
 

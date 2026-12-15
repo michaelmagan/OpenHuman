@@ -31,7 +31,8 @@ enum WaitingRule {
         return automatedPrefixes.contains { local.hasPrefix($0) }
     }
 
-    static func waitingSince(tid: Int64, visible: [ThreadAggregator.Message], context: AggregationContext) -> Int64? {
+    static func waitingSince(tid: Int64, visible: [ThreadAggregator.Message], context: AggregationContext,
+                             decoder: JSONDecoder? = nil) -> Int64? {
         let override = context.waitingOverrides[tid]
         if override == WaitingOverride.notWaiting.rawValue { return nil }
         guard let last = visible.last, last.isOwn else { return nil }
@@ -39,7 +40,7 @@ enum WaitingRule {
         let labels = visible.reduce(into: Set<String>()) { $0.formUnion($1.labels) }
         if let muted = context.keyByName[OHGmailLabels.muted], labels.contains(muted) { return nil }
         if !context.waitingLabelKeys.isDisjoint(with: labels) { return last.internalDate }
-        let recipients = WireAddress.decode(last.toJSON) + WireAddress.decode(last.ccJSON)
+        let recipients = WireAddress.decode(last.toJSON, decoder: decoder) + WireAddress.decode(last.ccJSON, decoder: decoder)
         let someoneElse = recipients.contains { address in
             let email = address.e.lowercased()
             return !email.isEmpty && !context.me.contains(email) && !isAutomated(email)

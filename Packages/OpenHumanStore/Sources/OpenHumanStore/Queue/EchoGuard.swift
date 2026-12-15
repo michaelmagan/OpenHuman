@@ -22,7 +22,7 @@ enum EchoGuard {
         var payload: OperationPayload
     }
 
-    static func awaiting(mid: Int64, in db: Database) throws -> [Awaiting] {
+    static func awaiting(mid: Int64, decoder: JSONDecoder? = nil, in db: Database) throws -> [Awaiting] {
         try Row.fetchAll(db.cached("""
             SELECT o.op_id, o.kind, o.payload_json FROM pending_op_messages pom
             JOIN pending_operations o ON o.op_id = pom.op_id
@@ -30,7 +30,8 @@ enum EchoGuard {
             ORDER BY o.op_id
             """), arguments: [mid]).compactMap { row in
             guard let kind = OperationKind(rawValue: row["kind"]) else { return nil }
-            return Awaiting(op: row["op_id"], payload: try OperationPayloadCodec.decode(kind: kind, json: row["payload_json"]))
+            return Awaiting(op: row["op_id"],
+                            payload: try OperationPayloadCodec.decode(kind: kind, json: row["payload_json"], decoder: decoder))
         }
     }
 
@@ -49,12 +50,13 @@ enum EchoGuard {
 
     @discardableResult
     static func record(mid: Int64, account: Int64, historyID: Int64, added: Set<String>, removed: Set<String>,
-                       used: inout Set<String>, in db: Database) throws -> Bool {
+                       used: inout Set<String>, resolver: LabelOverlay.NameResolver? = nil,
+                       decoder: JSONDecoder? = nil, in db: Database) throws -> Bool {
         let key = "\(mid):\(historyID)"
         guard !used.contains(key) else { return false }
-        let resolver = LabelOverlay.NameResolver(account: account)
-        for candidate in try awaiting(mid: mid, in: db) {
-            let op = try change(of: candidate.payload, resolver: resolver, in: db)
+        let activeResolver = resolver ?? LabelOverlay.NameResolver(account: account)
+        for candidate in try awaiting(mid: mid, decoder: decoder, in: db) {
+            let op = try change(of: candidate.payload, resolver: activeResolver, in: db)
             guard !op.add.isDisjoint(with: added) || !op.remove.isDisjoint(with: removed) else { continue }
             try end(op: candidate.op, mid: mid, in: db)
             used.insert(key)
@@ -63,23 +65,27 @@ enum EchoGuard {
         return false
     }
 
-    static func snapshot(mid: Int64, account: Int64, labels: Set<String>, in db: Database) throws {
-        let ops = try awaiting(mid: mid, in: db)
-        guard !ops.isEmpty else { return }
-        let resolver = LabelOverlay.NameResolver(account: account)
+    @discardableResult
+    static func snapshot(mid: Int64, account: Int64, labels: Set<String>,
+                         resolver: LabelOverlay.NameResolver? = nil, decoder: JSONDecoder? = nil,
+                         in db: Database) throws -> Bool {
+        let ops = try awaiting(mid: mid, decoder: decoder, in: db)
+        guard !ops.isEmpty else { return false }
+        let activeResolver = resolver ?? LabelOverlay.NameResolver(account: account)
         var result = labels
-        for op in ops { try LabelOverlay.apply(op.payload, to: &result) { try resolver.key(for: $0, in: db) } }
-        guard result == labels else { return }
+        for op in ops { try LabelOverlay.apply(op.payload, to: &result) { try activeResolver.key(for: $0, in: db) } }
+        guard result == labels else { return false }
         for op in ops { try end(op: op.op, mid: mid, in: db) }
+        return true
     }
 
     static func expire(succeededBefore cutoff: Int64, in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
-        let rows = try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db.cached("""
             SELECT pom.op_id, m.mid, m.tid FROM pending_op_messages pom
             JOIN pending_operations o ON o.op_id = pom.op_id
             JOIN messages m ON m.mid = pom.mid
             WHERE o.status = 'succeeded' AND o.updated_at < ?
-            """, arguments: [cutoff])
+            """), arguments: [cutoff])
         var mids = Set<Int64>(), tids = Set<Int64>()
         for row in rows {
             try end(op: row["op_id"], mid: row["mid"], in: db)
@@ -98,6 +104,6 @@ enum EchoGuard {
     }
 
     private static func end(op: Int64, mid: Int64, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ? AND mid = ?", arguments: [op, mid])
+        try db.cached("DELETE FROM pending_op_messages WHERE op_id = ? AND mid = ?").execute(arguments: [op, mid])
     }
 }

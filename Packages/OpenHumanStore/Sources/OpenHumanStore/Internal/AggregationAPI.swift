@@ -13,9 +13,9 @@ struct WireAddress: Codable, Equatable {
         guard !text.isEmpty, text != "[]", let data = text.data(using: .utf8) else { return [] }
         return (try? (decoder ?? JSONDecoder()).decode([WireAddress].self, from: data)) ?? []
     }
-    static func encode(_ list: [WireAddress]) -> String {
+    static func encode(_ list: [WireAddress], encoder: JSONEncoder? = nil) -> String {
         guard !list.isEmpty else { return "[]" }
-        return (try? StoreJSON.encoder.encode(list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+        return (try? (encoder ?? StoreJSON.encoder).encode(list)).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
     }
 }
 
@@ -24,9 +24,9 @@ enum SQLJSON {
         "[" + values.map(String.init).joined(separator: ",") + "]"
     }
 
-    static func stringArray(_ values: [String]) -> String {
+    static func stringArray(_ values: [String], encoder: JSONEncoder? = nil) -> String {
         guard !values.isEmpty else { return "[]" }
-        return (try? StoreJSON.encoder.encode(values)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
+        return (try? (encoder ?? StoreJSON.encoder).encode(values)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
     }
 }
 

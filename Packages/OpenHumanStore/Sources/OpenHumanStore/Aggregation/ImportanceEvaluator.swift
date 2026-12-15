@@ -118,6 +118,19 @@ enum ImportanceText {
         return out
     }
 
+    static func load(tids: [Int64], in db: Database) throws -> [Int64: Text] {
+        guard !tids.isEmpty else { return [:] }
+        var out: [Int64: Text] = [:]
+        for start in stride(from: 0, to: tids.count, by: 500) {
+            let chunk = tids[start..<min(start + 500, tids.count)]
+            for r in try Row.fetchAll(db.cached("""
+                SELECT \(columns) FROM messages m LEFT JOIN message_search_docs d ON d.mid = m.mid
+                WHERE m.tid IN (SELECT value FROM json_each(?)) AND \(visible)
+                """), arguments: [SQLJSON.int64Array(chunk)]) { out[r["mid"]] = text(r) }
+        }
+        return out
+    }
+
     static func loadInbox(account: Int64, in db: Database) throws -> [Int64: Text] {
         var out: [Int64: Text] = [:]
         for r in try Row.fetchAll(db.cached("""
