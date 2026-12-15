@@ -116,7 +116,7 @@ struct CalendarHotPathHardeningTests {
         #expect(CalendarDragState.quarters(50, hourHeight: 0) == 0)
         #expect(CalendarDragState.quarters(.nan, hourHeight: 60) == 0)
         #expect(CalendarDragState.quarters(.infinity, hourHeight: 60) == 0)
-        #expect(CalendarDragState.proposal(translation: CGSize(width: .infinity, height: .nan), kind: .move,
+        #expect(CalendarDragState.proposal(translation: CGSize(width: CGFloat.infinity, height: CGFloat.nan), kind: .move,
                                            hourHeight: 0, columnWidth: 0) == .init(dayDelta: 0, quarterDelta: 0))
         #expect(CalendarDragState.quarters(1e30, hourHeight: 1) == Int.max)
         #expect(CalendarDragState.quarters(-1e30, hourHeight: 1) == Int.min)
