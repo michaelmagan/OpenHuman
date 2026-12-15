@@ -31,6 +31,13 @@ targets:
         group: Shared
       - path: ../Mail/Sources/Live/FakeGmailLaunch.swift
         group: Shared
+      # The Mac's shared intents; the phone supplies its own `IntentBridge` and Focus filter
+      - path: ../Mail/Sources/Intents/MailEntities.swift
+        group: Shared
+      - path: ../Mail/Sources/Intents/MailIntents.swift
+        group: Shared
+      - path: ../Mail/Sources/Intents/MailAppShortcuts.swift
+        group: Shared
     info:
       path: Resources/Info.generated.plist
       properties:
@@ -42,6 +49,16 @@ targets:
         UILaunchScreen: {}
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIBackgroundModes: [fetch, processing]
+        BGTaskSchedulerPermittedIdentifiers:
+          - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
+          - $(PRODUCT_BUNDLE_IDENTIFIER).processing
+        CFBundleURLTypes:
+          - { CFBundleURLName: dev.openhuman.mail.link, CFBundleURLSchemes: [openhuman] }
+          - { CFBundleURLName: dev.openhuman.mail.mailto, CFBundleURLSchemes: [mailto] }
+        NSCameraUsageDescription: Attach photos and video you take.
+        NSPhotoLibraryUsageDescription: Attach photos and video from your library.
+        NSContactsUsageDescription: Suggest names and addresses as you type.
         ITSAppUsesNonExemptEncryption: false
         OHGitCommit: $(OH_GIT_COMMIT)
         OHReleaseChannel: $(OH_RELEASE_CHANNEL)

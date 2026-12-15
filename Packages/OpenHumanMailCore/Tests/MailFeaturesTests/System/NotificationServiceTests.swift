@@ -18,6 +18,15 @@ struct NotificationServiceTests {
         return service
     }
 
+    @Test func baselinesAreReportedOnceTheFollowedAccountsHaveLoaded() async {
+        let f = SystemFixture()
+        f.env.system.startNotifications()
+        let service = f.env.system.notifications!
+        #expect(!service.hasBaselines)
+        await eventually(timeout: .seconds(15)) { service.hasBaselines }
+        #expect(service.hasBaseline(for: f.account))
+    }
+
     @Test func importantNewMailPostsOneNotificationWithSenderAndSubject() async throws {
         let f = SystemFixture()
         _ = await started(f)

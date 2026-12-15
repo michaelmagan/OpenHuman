@@ -1,3 +1,4 @@
+import CoreSpotlight
 import MailFeatures
 import MailTheme
 import MailUI
@@ -11,11 +12,16 @@ struct MailiOSApp: App {
     @MainActor static let themes = ThemeStore(preferencesStore: PhoneThemes.preferencesStore())
     @Environment(\.scenePhase) private var scenePhase
 
+    init() {
+        SystemFeature.appLaunched()
+    }
+
     var body: some Scene {
         WindowGroup {
             PhoneRootView(app: Self.app)
                 .phoneThemed(by: Self.themes)
                 .onOpenURL { _ = PhoneFeatureHooks.open($0) }
+                .onContinueUserActivity(CSSearchableItemActionType) { SystemFeature.continueSpotlight($0) }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             ScenePhaseRelay.shared.changed(to: phase)

@@ -137,6 +137,6 @@ struct PhoneMailTests {
             default: seen.append("other")
             }
         }
-        #expect(seen == ["active", "resign", "active"])
+        #expect(seen == ["active", "resign", "other", "active"], "the background phase is the extra event")
     }
 }

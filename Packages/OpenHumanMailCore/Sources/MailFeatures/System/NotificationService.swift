@@ -448,6 +448,8 @@ public final class NotificationService {
     }
 
     func hasBaseline(for account: AccountID) -> Bool { seen[account] != nil }
+    /// True once every followed account has delivered its first inbox window, so later arrivals count as new
+    public var hasBaselines: Bool { !mailTasks.isEmpty && mailTasks.keys.allSatisfy { seen[$0] != nil } }
     var hasReviewBaseline: Bool { knownDrafts != nil }
     func pendingNewMailCount(_ account: AccountID) -> Int { newMail[account]?.count ?? 0 }
     func inboxHas(_ thread: ThreadKey) -> Bool { seen.values.contains { $0[thread] != nil } }

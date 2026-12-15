@@ -18,7 +18,11 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
         center = UNUserNotificationCenter.current()
         super.init()
         center.delegate = self
+        #if os(iOS)
+        center.setNotificationCategories(Self.categories(markRead: true))
+        #else
         center.setNotificationCategories(Self.categories())
+        #endif
     }
 
     public func authorization() async -> NotificationAuthorization {
@@ -81,12 +85,13 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
         return UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
     }
 
-    static func categories() -> Set<UNNotificationCategory> {
+    static func categories(markRead: Bool = false) -> Set<UNNotificationCategory> {
         let done = UNNotificationAction(identifier: markDoneAction, title: "Mark done", options: [])
+        let read = UNNotificationAction(identifier: markReadAction, title: "Mark read", options: [])
         let snooze = UNNotificationAction(identifier: snoozeAction, title: "Snooze", options: [])
         let remind = UNNotificationAction(identifier: remindIfNoReplyAction, title: "Remind if no reply", options: [])
         return [
-            UNNotificationCategory(identifier: SystemNotification.Category.newMail.rawValue, actions: [done, snooze, remind],
+            UNNotificationCategory(identifier: SystemNotification.Category.newMail.rawValue, actions: markRead ? [done, read, snooze, remind] : [done, snooze, remind],
                                    intentIdentifiers: [], options: []),
             UNNotificationCategory(identifier: SystemNotification.Category.reminder.rawValue, actions: [done, snooze],
                                    intentIdentifiers: [], options: []),

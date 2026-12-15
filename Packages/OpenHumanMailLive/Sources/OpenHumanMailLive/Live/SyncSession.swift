@@ -57,6 +57,7 @@ public final class SyncSession: Sendable {
     private let tokenEvents: AsyncStream<TokenEvent>?
     private let relay = Mutex<Task<Void, Never>?>(nil)
     private let eventRelay = Mutex<Task<Void, Never>?>(nil)
+    private let starting = Mutex<Task<Void, Never>?>(nil)
 
     @MainActor
     public init(account item: AccountItem, store: MailStore, wiring: Wiring, isFake: Bool) throws {
@@ -99,7 +100,18 @@ public final class SyncSession: Sendable {
         Log(.sync).notice("account \(account.rawValue): engine session" + (isFake ? " on FakeGmail" : " on a real account"))
     }
 
+    // Why: a second caller (a background refresh after a background launch) waits for the start already running
     public func start() async {
+        let task = starting.withLock { current -> Task<Void, Never> in
+            if let current { return current }
+            let made = Task { await self.performStart() }
+            current = made
+            return made
+        }
+        await task.value
+    }
+
+    private func performStart() async {
         let engine = self.engine
         if let tokenEvents {
             relay.withLock { task in
@@ -126,6 +138,7 @@ public final class SyncSession: Sendable {
     }
 
     func stop() async {
+        starting.withLock { $0 = nil }
         await engine.stop()
         relay.withLock { $0?.cancel() }
         eventRelay.withLock { $0?.cancel() }
@@ -138,7 +151,8 @@ public final class SyncSession: Sendable {
     }
 
     public func refreshInBackground(until deadline: Date) async -> RefreshReport {
-        await engine.refreshOnce(deadline: deadline)
+        await start()
+        return await engine.refreshOnce(deadline: deadline)
     }
 
     var backfillProgress: SyncProgress? { engine.syncProgress(account) }

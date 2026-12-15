@@ -479,7 +479,8 @@ private enum RepoSources {
         "func refreshPass(deadline: Date, maxOperations: Int) -> Task<RefreshReport, Never> {",
     ])
     #expect(AppSources.files(repoSwift, matching: #"refreshOnce\(|refreshInBackground\("#)
-        == [engineDir + "MailEngine+Background.swift", liveDir + "SyncSession.swift"])
+        == [engineDir + "MailEngine+Background.swift", liveDir + "SyncSession.swift",
+            "/Apps/MailiOS/Sources/System/BackgroundRefresh.swift"])
     #expect(AppSources.files(repoSwift, matching: #"flushPendingSends\("#)
         == [engineDir + "MailEngine+Background.swift", engineDir + "MailEngine.swift", liveDir + "SyncSession.swift"])
     #expect(AppSources.files(repoSwift, matching: #"\.didEnterBackground\b"#)

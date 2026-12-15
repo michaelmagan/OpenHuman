@@ -41,6 +41,12 @@ struct SystemPlatformTests {
         #expect(categories.values.flatMap(\.actions).allSatisfy { $0.options.isEmpty })
     }
 
+    @Test func theMarkReadButtonIsOptionalAndOnlyOnNewMail() {
+        let categories = Dictionary(uniqueKeysWithValues: SystemNotificationCenter.categories(markRead: true).map { ($0.identifier, $0) })
+        #expect(categories["newMail"]?.actions.map(\.title) == ["Mark done", "Mark read", "Snooze", "Remind if no reply"])
+        #expect(categories["reminder"]?.actions.map(\.title) == ["Mark done", "Snooze"])
+    }
+
     @Test func actionIdentifiersMapToResponses() {
         #expect(SystemNotificationCenter.action(for: UNNotificationDefaultActionIdentifier) == .open)
         #expect(SystemNotificationCenter.action(for: "mail.markDone") == .markDone)

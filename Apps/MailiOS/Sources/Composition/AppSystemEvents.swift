@@ -37,6 +37,8 @@ final class AppSystemEvents: StoppableSystemEvents {
             return last != isActive
         }
         if changed { continuation.yield(isActive ? .didBecomeActive : .didResignActive) }
+        // Why: the engine sends what is queued and pauses backfill once the app is fully in the background
+        if phase == .background, let event = SceneSystemEvents.event(for: phase) { continuation.yield(event) }
     }
 
     func networkChanged(_ isReachable: Bool) {
