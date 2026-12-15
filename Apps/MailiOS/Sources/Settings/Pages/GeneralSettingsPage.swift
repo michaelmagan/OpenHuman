@@ -105,6 +105,10 @@ struct GeneralSettingsPage: View {
                 }
                 .disabled(!canEdit)
             }
+            Section {
+                Button("Welcome tour") { phone.present(.welcomeTour) }
+                Button("Send feedback") { phone.present(.feedback) }
+            }
             if let message = model.errorMessage {
                 Section { Text(message).foregroundStyle(theme.textDanger) }
             }

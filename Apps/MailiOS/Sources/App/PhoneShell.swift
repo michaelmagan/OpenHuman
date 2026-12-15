@@ -50,6 +50,7 @@ struct PhoneShell: View {
             phone.openExternal = { url in openURL(url) }
             phone.start()
             PhoneFeatureHooks.mailReady(phone)
+            PhoneOnboarding.presentIfFirstRun(phone)
             #if DEBUG || OH_DEV_TOOLS
             if let screen = PhoneLaunchScreen.current() { await phone.show(screen) }
             #endif
