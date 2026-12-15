@@ -271,16 +271,25 @@ enum LayoutLoopProbe {
     // Why: when the inspector needs more width than the display has, SwiftUI widens the window again after every
     // pull-back, so pulling the same frame back twice would fight it until the timeout. Each oversized frame is
     // pulled back once; if SwiftUI returns to it, that is the window's own minimum and the fixture keeps it.
+    // Why the backstop and not a few seconds: settling is counted in samples, and on a hosted runner the samples
+    // come far slower than the 20 ms between them, while the inspector's animated widening resets the count. A
+    // narrow window that had already reached its final frame could run out of a short budget before its last
+    // stable sample. A window that never holds still still fails here, with its moves, and the watchdog still ends
+    // a pass that never returns.
     static func settleFixtureFrame(of window: NSWindow, state: String, watchdog: LayoutStallWatchdog) async throws {
         let screen = try #require(window.screen ?? NSScreen.main ?? NSScreen.screens.first)
         let visible = screen.visibleFrame
         var lastFrame: NSRect?
         var lastLayout: NSRect?
         var stableSamples = 0
+        var samples = 0
         var pulledBack: Set<String> = []
         var moves: [String] = []
+        let clock = ContinuousClock()
+        let started = clock.now
         do {
-            try await until(timeout: .seconds(10)) {
+            try await until(timeout: testBackstop) { // flake-ok: settles on 20 stable samples; the backstop only bounds a window that never does
+                samples += 1
                 watchdog.beat("settling the fixture frame")
                 window.contentView?.layoutSubtreeIfNeeded()
                 let frame = window.frame
@@ -305,11 +314,13 @@ enum LayoutLoopProbe {
         } catch {
             let recent: String = moves.suffix(12).joined(separator: "\n  ")
             let message: String = "\(state): the fixture window did not hold still for \(settledCycles) samples "
-                + "(toolbar: \(window.toolbar != nil), visible \(NSStringFromRect(visible))); last moves:\n  " + recent
+                + "(toolbar: \(window.toolbar != nil), visible \(NSStringFromRect(visible)), \(samples) samples in "
+                + "\(clock.now - started)); last moves:\n  " + recent
             Issue.record(Comment(rawValue: message))
             throw error
         }
-        print("LayoutLoop fixture \(state): frame \(NSStringFromRect(window.frame)), visible \(NSStringFromRect(visible))")
+        print("LayoutLoop fixture \(state): frame \(NSStringFromRect(window.frame)), visible \(NSStringFromRect(visible)), "
+            + "settled after \(samples) samples in \(clock.now - started)")
     }
 
     // A legacy scroll bar (a mouse attached, or Show scroll bars: Always) takes width beside the content, so content

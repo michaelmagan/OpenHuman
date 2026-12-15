@@ -24,6 +24,7 @@ struct DockBadgeTests {
         let f = SystemFixture(corpus: .small)
         f.env.system.startDockBadge()
         let model = try #require(f.env.system.dockBadge)
+        #expect(model.countSource === f.env.system.badgeCounts() && model.countSource.observerCount == 1)
         await eventually(timeout: .seconds(15)) { model.total > 0 }
         var expected = 0
         for account in FakeCorpus.small.accounts.map(\.id) { expected += try await first(f.store.counts(account))?.importantUnread ?? 0 }
@@ -75,6 +76,24 @@ struct DockBadgeTests {
         #expect(f.dock.history.count - baseline <= 1, "within one interval at most the first change is applied")
         model.stop()
         #expect(f.dock.label == "", "stopping clears the tile")
+        #expect(!model.countSource.isRunning && model.total == 0, "a standalone model ends its own count streams")
+    }
+
+    @Test func theDockAndTheMenuBarCountFromOneSourceAndStopIndependently() async throws {
+        let f = SystemFixture(corpus: .make(threadCount: 30, now: fixedNow))
+        f.env.system.startDockBadge()
+        f.env.system.setMenuBar(enabled: true)
+        let dock = try #require(f.env.system.dockBadge)
+        let menu = try #require(f.env.system.menuBar)
+        #expect(dock.countSource === menu.countSource && dock.countSource.observerCount == 2)
+        await eventually(timeout: .seconds(15)) { dock.total > 0 && menu.total == dock.total }
+        f.env.system.setMenuBar(enabled: false)
+        #expect(dock.countSource.isRunning && dock.countSource.observerCount == 1)
+        let counts = try #require(await first(f.store.counts(f.account)))
+        f.env.system.preferences.dockBadge = .inbox
+        await eventually(timeout: .seconds(15)) { f.dock.label == DockBadgeModel.text(for: counts.inboxUnread) }
+        f.env.system.stopAll()
+        #expect(!dock.countSource.isRunning && f.dock.label == "")
     }
 
     @Test func moduleOffLeavesTheTileAlone() {

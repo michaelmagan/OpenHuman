@@ -35,6 +35,7 @@ actor AccountRuntime {
 
     static let syncAfterWrite: Duration = .seconds(3)
     static let scheduleLabelWarning = 2_000
+    static let offlineLivenessRun: Duration = PollSchedule.maxBackoff
 
     nonisolated let account: AccountID
     nonisolated let email: String
@@ -63,6 +64,7 @@ actor AccountRuntime {
     private var lastReportedOldest: Date?
     private var budgetWarned = false
     private var refreshStop: StopFlag?
+    private var offlineSkipStartedAt: Date?
 
     init(account: AccountItem, api: any GmailAPI, writable: Bool, schedulerKinds: Set<ScheduleKind>,
          env: RuntimeEnvironment) {
@@ -222,6 +224,10 @@ actor AccountRuntime {
         while !Task.isCancelled {
             poked = false
             nextPollAt = nil
+            if !first, let liveness = offlineSkipUntil() {
+                await nap(until: liveness)
+                continue
+            }
             _ = await runSync(reason: first ? "launch" : "poll")
             if Task.isCancelled { break }
             if first {
@@ -238,14 +244,35 @@ actor AccountRuntime {
             let failures = (try? env.store.syncStatus(account: account).consecutiveFailures) ?? 0
             let base = active ? env.pollInterval : env.pollInterval * 3
             let delay = PollSchedule.delay(base: base, consecutiveFailures: failures)
-            let clock = env.clock
-            let wake = clock.now.addingTimeInterval(delay.timeInterval)
-            nextPollAt = wake
-            let nap = Task { try await clock.sleep(until: wake) }
-            sleeper = nap
-            _ = try? await nap.value
-            sleeper = nil
+            await nap(until: env.clock.now.addingTimeInterval(delay.timeInterval))
         }
+    }
+
+    // Why: offline every poll fails after in-request retries; the network-up poke syncs, and one run per
+    // offlineLivenessRun still goes out in case reachability is stuck on false
+    private func offlineSkipUntil() -> Date? {
+        guard !env.reachability.isReachable else {
+            offlineSkipStartedAt = nil
+            return nil
+        }
+        let now = env.clock.now
+        let started = offlineSkipStartedAt ?? now
+        let liveness = started.addingTimeInterval(Self.offlineLivenessRun.timeInterval)
+        guard now < liveness else {
+            offlineSkipStartedAt = now
+            return nil
+        }
+        offlineSkipStartedAt = started
+        return liveness
+    }
+
+    private func nap(until wake: Date) async {
+        let clock = env.clock
+        nextPollAt = wake
+        let task = Task { try await clock.sleep(until: wake) }
+        sleeper = task
+        _ = try? await task.value
+        sleeper = nil
     }
 
     private func runSync(reason: String, rerun: Bool = true, backfill: Bool = true) async -> Result<SyncReport, Error> {

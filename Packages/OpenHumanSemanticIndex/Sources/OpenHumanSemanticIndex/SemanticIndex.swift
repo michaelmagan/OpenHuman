@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanAI
+import OpenHumanCore
 
 public actor SemanticIndex {
     public enum Location: Sendable, Hashable {
@@ -60,18 +61,56 @@ public actor SemanticIndex {
     public static let databaseName = "semantic.sqlite"
     static let format: Int64 = 1
 
+    /// One indexed message. The digest is kept as two words rather than a `Data` so a slot costs one heap object
+    /// (the Gmail id) instead of three. `entry` rebuilds the public value on demand.
     private struct Slot {
-        var entry: Entry
+        var mid: Int64
+        var account: Int64
+        var thread: Int64
+        var gmailID: String
         var dateMS: Int64
-        var crc: UInt32
         var embeddedAt: Int64
+        var digest: (UInt64, UInt64)
+        var source: Int32
+        var crc: UInt32
+
+        init(mid: Int64, account: Int64, thread: Int64, gmailID: String, dateMS: Int64, embeddedAt: Int64,
+             digest: (UInt64, UInt64), source: Int32, crc: UInt32) {
+            self.mid = mid
+            self.account = account
+            self.thread = thread
+            self.gmailID = gmailID
+            self.dateMS = dateMS
+            self.embeddedAt = embeddedAt
+            self.digest = digest
+            self.source = source
+            self.crc = crc
+        }
+
+        init(_ entry: Entry, digest: (UInt64, UInt64), crc: UInt32, embeddedAt: Int64) {
+            self.init(mid: entry.mid, account: entry.account, thread: entry.thread, gmailID: entry.gmailID,
+                      dateMS: SemanticIndex.ms(entry.internalDate), embeddedAt: embeddedAt, digest: digest,
+                      source: Int32(truncatingIfNeeded: entry.source), crc: crc)
+        }
+
+        var entry: Entry {
+            Entry(mid: mid, account: account, thread: thread, gmailID: gmailID,
+                  internalDate: Date(timeIntervalSince1970: Double(dateMS) / 1000), source: Int(source),
+                  digest: SemanticIndex.digestData(digest))
+        }
     }
+
+    private static let log = Log(.ai)
+    static let quickCheckInterval: Int64 = 7 * 86_400_000
 
     public nonisolated let location: Location
     private var db: SidecarDatabase
     private var storage: SlotStorage?
     public private(set) var activeSpace: EmbeddingSpace?
     public nonisolated let openedAfterCleanShutdown: Bool
+    /// Whether opening ran `PRAGMA quick_check`. It runs after an unclean shutdown and at most once a week otherwise.
+    nonisolated let ranQuickCheckOnOpen: Bool
+    private var reportedUnusableStorage = false
     private var table: [Slot?] = []
     private var slotByMid: [Int64: Int] = [:]
     private var freeSlots: [Int] = []
@@ -84,9 +123,12 @@ public actor SemanticIndex {
         case .inMemory:
             db = try SidecarDatabase(path: ":memory:")
             try Self.createSchema(db)
+            ranQuickCheckOnOpen = false
         case .directory(let directory):
             try Self.prepare(directory)
-            db = try Self.openOrRecover(directory, now: now)
+            let opened = try Self.openOrRecover(directory, now: now)
+            db = opened.db
+            ranQuickCheckOnOpen = opened.checked
         }
         self.db = db
         let meta = try Self.meta(db)
@@ -94,7 +136,8 @@ public actor SemanticIndex {
         try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('clean_shutdown', '0'), ('format', '1')")
         let loaded = try Self.load(db, location: location, activeID: meta["active_space"])
         var byMid: [Int64: Int] = [:]
-        for (index, slot) in loaded.table.enumerated() { if let slot { byMid[slot.entry.mid] = index } }
+        byMid.reserveCapacity(loaded.table.count)
+        for (index, slot) in loaded.table.enumerated() { if let slot { byMid[slot.mid] = index } }
         activeSpace = loaded.space
         storage = loaded.storage
         table = loaded.table
@@ -106,6 +149,16 @@ public actor SemanticIndex {
 
     public func entry(mid: Int64) -> Entry? { slotByMid[mid].flatMap { table[$0]?.entry } }
 
+    /// The entries for `mids` that are indexed, in one call.
+    public func entries(mids: [Int64]) -> [Int64: Entry] {
+        var result: [Int64: Entry] = [:]
+        result.reserveCapacity(mids.count)
+        for mid in mids {
+            if let slot = slotByMid[mid], let entry = table[slot]?.entry { result[mid] = entry }
+        }
+        return result
+    }
+
     public func mids() -> [Int64] { slotByMid.keys.sorted() }
 
     public var bytesOnDisk: Int64 {
@@ -116,41 +169,37 @@ public actor SemanticIndex {
     }
 
     public func search(_ vector: [Float], filter: Filter) -> [Hit] {
-        guard let space = activeSpace, let storage, !slotByMid.isEmpty, filter.limit > 0 else { return [] }
+        guard let space = activeSpace, !slotByMid.isEmpty, filter.limit > 0, filter.perThread > 0,
+              let storage = usableStorage() else { return [] }
         let (query, queryScale) = Int8Quantizer.quantize(vector, dimension: space.dimension)
         guard queryScale > 0 else { return [] }
         let afterMS = filter.after.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
         let beforeMS = filter.before.map { Int64(($0.timeIntervalSince1970 * 1000).rounded(.down)) }
-        var scored: [(score: Float, slot: Int, mid: Int64)] = []
+        var top = TopHits(limit: filter.limit, perThread: filter.perThread)
         query.withUnsafeBufferPointer { query in
-            for index in table.indices {
-                guard let slot = table[index] else { continue }
-                if let accounts = filter.accounts, !accounts.contains(slot.entry.account) { continue }
-                if let afterMS, slot.dateMS < afterMS { continue }
-                if let beforeMS, slot.dateMS >= beforeMS { continue }
-                if let allow = filter.allowList, !allow.contains(slot.entry.mid) { continue }
-                let score = Int8Quantizer.score(query: query, queryScale: queryScale, slot: storage.pointer(slot: index),
-                                                dimension: space.dimension)
-                if score >= filter.threshold { scored.append((score, index, slot.entry.mid)) }
+            table.withUnsafeBufferPointer { slots in
+                for index in slots.indices {
+                    guard let slot = slots[index] else { continue }
+                    if let accounts = filter.accounts, !accounts.contains(slot.account) { continue }
+                    if let afterMS, slot.dateMS < afterMS { continue }
+                    if let beforeMS, slot.dateMS >= beforeMS { continue }
+                    if let allow = filter.allowList, !allow.contains(slot.mid) { continue }
+                    let score = Int8Quantizer.score(query: query, queryScale: queryScale, slot: storage.pointer(slot: index),
+                                                    dimension: space.dimension)
+                    if score >= filter.threshold {
+                        top.offer(ScoredSlot(score: score, mid: slot.mid, thread: slot.thread, slot: index))
+                    }
+                }
             }
         }
-        scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.mid > $1.mid }
-        var perThread: [Int64: Int] = [:]
-        var hits: [Hit] = []
-        for candidate in scored {
-            guard let entry = table[candidate.slot]?.entry else { continue }
-            let taken = perThread[entry.thread, default: 0]
-            guard taken < filter.perThread else { continue }
-            perThread[entry.thread] = taken + 1
-            hits.append(Hit(mid: entry.mid, gmailID: entry.gmailID, thread: entry.thread, account: entry.account,
-                            score: candidate.score))
-            if hits.count >= filter.limit { break }
+        return top.kept.compactMap { candidate in
+            table[candidate.slot].map { Hit(mid: $0.mid, gmailID: $0.gmailID, thread: $0.thread, account: $0.account,
+                                            score: candidate.score) }
         }
-        return hits
     }
 
     public func vector(mid: Int64) -> [Float]? {
-        guard let space = activeSpace, let storage, let slot = slotByMid[mid] else { return nil }
+        guard let space = activeSpace, let slot = slotByMid[mid], let storage = usableStorage() else { return nil }
         return Int8Quantizer.decode(storage.pointer(slot: slot), dimension: space.dimension)
     }
 
@@ -202,10 +251,49 @@ public actor SemanticIndex {
         return Swift.stride(from: 0, to: values.count, by: space.dimension).map { Array(values[$0..<$0 + space.dimension]) }
     }
 
+    /// Relabels the active space as `space` (same vectors under a new id). Every step is undone if a later one
+    /// fails: the vector file is relabelled and moved, and the new storage opened, before the database commits, so a
+    /// failure leaves the old space active, on disk and in memory, and its storage stays open throughout.
     public func adopt(_ space: EmbeddingSpace) throws {
         try checkOpen()
         guard let old = activeSpace, old.id != space.id, old.dimension == space.dimension, space.isConsistent else { return }
         let descriptor = String(decoding: try JSONEncoder().encode(space), as: UTF8.self)
+        guard case .directory(let directory) = location else {
+            try commitAdoption(of: space, replacing: old, descriptor: descriptor)
+            activeSpace = space
+            return
+        }
+        guard let current = storage, current.isUsable else { throw SidecarError.damaged("storage") }
+        let manager = FileManager.default
+        let from = Self.spaceFolder(directory, old.id)
+        let to = Self.spaceFolder(directory, space.id)
+        var moved = false
+        do {
+            try current.relabel(dimension: space.dimension, spaceID: space.id)
+            var isDirectory: ObjCBool = false
+            if manager.fileExists(atPath: to.path, isDirectory: &isDirectory), isDirectory.boolValue {
+                try manager.removeItem(at: to)
+            }
+            try manager.moveItem(at: from, to: to)
+            moved = true
+            let fresh = try Self.makeStorage(location, space: space)
+            do {
+                try commitAdoption(of: space, replacing: old, descriptor: descriptor)
+            } catch {
+                fresh.close()
+                throw error
+            }
+            current.close()
+            storage = fresh
+            activeSpace = space
+        } catch {
+            if moved { try? manager.moveItem(at: to, to: from) }
+            try? current.relabel(dimension: old.dimension, spaceID: old.id)
+            throw error
+        }
+    }
+
+    private func commitAdoption(of space: EmbeddingSpace, replacing old: EmbeddingSpace, descriptor: String) throws {
         try db.transaction {
             for name in ["slots", "free_slots", "progress"] {
                 try db.run("UPDATE \(name) SET space_id = ? WHERE space_id = ?", [.text(space.id), .text(old.id)])
@@ -214,23 +302,24 @@ public actor SemanticIndex {
                        [.text(space.id), .text(descriptor), .text(old.id)])
             try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('active_space', ?)", [.text(space.id)])
         }
-        try storage?.relabel(dimension: space.dimension, spaceID: space.id)
-        if case .directory(let directory) = location {
-            storage?.close()
-            try FileManager.default.moveItem(at: Self.spaceFolder(directory, old.id), to: Self.spaceFolder(directory, space.id))
-            storage = try Self.makeStorage(location, space: space)
-        }
-        activeSpace = space
     }
 
     public func upsert(_ items: [(entry: Entry, vector: [Float])], now: Date = Date()) throws {
         try checkOpen()
         guard let space = activeSpace, let storage else { throw SidecarError.format("no active space") }
+        guard storage.isUsable else { throw SidecarError.damaged("storage") }
         guard !items.isEmpty else { return }
-        var written: [(slot: Int, entry: Entry, crc: UInt32)] = []
+        var digests: [(UInt64, UInt64)] = []
+        digests.reserveCapacity(items.count)
+        for item in items {
+            guard let words = Self.digestWords(item.entry.digest) else { throw SidecarError.format("digest") }
+            digests.append(words)
+        }
+        var written: [(slot: Int, entry: Entry, digest: (UInt64, UInt64), crc: UInt32)] = []
+        written.reserveCapacity(items.count)
         var taken: [Int] = []
         do {
-            for item in items {
+            for (offset, item) in items.enumerated() {
                 let slot: Int
                 if let existing = slotByMid[item.entry.mid] {
                     slot = existing
@@ -244,28 +333,28 @@ public actor SemanticIndex {
                 }
                 let bytes = Int8Quantizer.encode(item.vector, dimension: space.dimension)
                 try storage.write(bytes, slot: slot)
-                written.append((slot, item.entry, CRC32.checksum(bytes)))
+                written.append((slot, item.entry, digests[offset], CRC32.checksum(bytes)))
             }
             try storage.sync()
             let at = Self.ms(now)
             try db.transaction {
                 for row in written {
                     let e = row.entry
-                    try db.run("""
+                    try db.runCached("""
                         INSERT OR REPLACE INTO slots (space_id, slot, mid, chunk, gmail_message_id, account_id, tid,
                             internal_date, source, text_digest, crc32, embedded_at)
                         VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
                         """, [.text(space.id), .int(Int64(row.slot)), .int(e.mid), .text(e.gmailID), .int(e.account),
                               .int(e.thread), .int(Self.ms(e.internalDate)), .int(Int64(e.source)), .blob(e.digest),
                               .int(Int64(row.crc)), .int(at)])
-                    try db.run("DELETE FROM free_slots WHERE space_id = ? AND slot = ?", [.text(space.id), .int(Int64(row.slot))])
+                    try db.runCached("DELETE FROM free_slots WHERE space_id = ? AND slot = ?", [.text(space.id), .int(Int64(row.slot))])
                 }
                 let added = Set(written.map(\.entry.mid)).subtracting(slotByMid.keys).count
                 try db.run("UPDATE progress SET embedded = ?, updated_at = ? WHERE space_id = ?",
                            [.int(Int64(slotByMid.count + added)), .int(at), .text(space.id)])
             }
             for row in written {
-                table[row.slot] = Slot(entry: row.entry, dateMS: Self.ms(row.entry.internalDate), crc: row.crc, embeddedAt: at)
+                table[row.slot] = Slot(row.entry, digest: row.digest, crc: row.crc, embeddedAt: at)
                 slotByMid[row.entry.mid] = row.slot
             }
         } catch {
@@ -277,14 +366,16 @@ public actor SemanticIndex {
     public func remove(mids: [Int64]) throws {
         try checkOpen()
         guard let space = activeSpace, let storage else { return }
+        guard storage.isUsable else { throw SidecarError.damaged("storage") }
         let found = mids.compactMap { mid in slotByMid[mid].map { (mid: mid, slot: $0) } }
         guard !found.isEmpty else { return }
         for item in found { try storage.zero(slot: item.slot) }
         try storage.sync()
         try db.transaction {
             for item in found {
-                try db.run("DELETE FROM slots WHERE space_id = ? AND slot = ?", [.text(space.id), .int(Int64(item.slot))])
-                try db.run("INSERT OR IGNORE INTO free_slots (space_id, slot) VALUES (?, ?)", [.text(space.id), .int(Int64(item.slot))])
+                try db.runCached("DELETE FROM slots WHERE space_id = ? AND slot = ?", [.text(space.id), .int(Int64(item.slot))])
+                try db.runCached("INSERT OR IGNORE INTO free_slots (space_id, slot) VALUES (?, ?)",
+                                 [.text(space.id), .int(Int64(item.slot))])
             }
             try db.run("UPDATE progress SET embedded = ? WHERE space_id = ?",
                        [.int(Int64(slotByMid.count - found.count)), .text(space.id)])
@@ -298,18 +389,18 @@ public actor SemanticIndex {
 
     public func removeAccount(_ account: Int64) throws {
         try checkOpen()
-        try remove(mids: table.compactMap { $0?.entry }.filter { $0.account == account }.map(\.mid))
+        try remove(mids: table.compactMap { slot in slot.flatMap { $0.account == account ? $0.mid : nil } })
         try db.run("DELETE FROM pending_body WHERE account_id = ?", [.int(account)])
     }
 
     public func verifyRecentSlots(since: Date) throws -> [Int64] {
-        guard let storage else { return [] }
+        guard let storage = usableStorage() else { return [] }
         let sinceMS = Self.ms(since)
+        let bytes = Int8Quantizer.stride(dimension: activeSpace?.dimension ?? 0)
         var damaged: [Int64] = []
         for index in table.indices {
             guard let slot = table[index], slot.embeddedAt >= sinceMS else { continue }
-            let bytes = Int8Quantizer.stride(dimension: activeSpace?.dimension ?? 0)
-            if CRC32.checksum(storage.pointer(slot: index), count: bytes) != slot.crc { damaged.append(slot.entry.mid) }
+            if CRC32.checksum(storage.pointer(slot: index), count: bytes) != slot.crc { damaged.append(slot.mid) }
         }
         try remove(mids: damaged)
         return damaged
@@ -352,8 +443,8 @@ public actor SemanticIndex {
         guard !items.isEmpty else { return }
         try db.transaction {
             for item in items {
-                try db.run("INSERT OR IGNORE INTO pending_body (mid, account_id, since) VALUES (?, ?, ?)",
-                           [.int(item.mid), .int(item.account), .int(Self.ms(now))])
+                try db.runCached("INSERT OR IGNORE INTO pending_body (mid, account_id, since) VALUES (?, ?, ?)",
+                                 [.int(item.mid), .int(item.account), .int(Self.ms(now))])
             }
         }
     }
@@ -367,7 +458,7 @@ public actor SemanticIndex {
     public func removePending(_ mids: [Int64]) throws {
         guard !mids.isEmpty else { return }
         try db.transaction {
-            for mid in mids { try db.run("DELETE FROM pending_body WHERE mid = ?", [.int(mid)]) }
+            for mid in mids { try db.runCached("DELETE FROM pending_body WHERE mid = ?", [.int(mid)]) }
         }
     }
 
@@ -410,6 +501,17 @@ public actor SemanticIndex {
         if isDestroyed { throw SidecarError.damaged("destroyed") }
     }
 
+    /// The storage, if it can be read. Read paths return no results instead of touching storage that lost its mapping.
+    private func usableStorage() -> SlotStorage? {
+        guard let storage else { return nil }
+        if storage.isUsable { return storage }
+        if !reportedUnusableStorage {
+            reportedUnusableStorage = true
+            Self.log.error("semantic index: vector storage is unavailable; semantic results are off until it reopens")
+        }
+        return nil
+    }
+
     private func clearSpaces() throws {
         storage?.close()
         storage = nil
@@ -421,6 +523,15 @@ public actor SemanticIndex {
     }
 
     static func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded(.down)) }
+
+    static func digestWords(_ digest: Data) -> (UInt64, UInt64)? {
+        digest.withUnsafeBytes { SidecarDatabase.words16($0) }
+    }
+
+    static func digestData(_ words: (UInt64, UInt64)) -> Data {
+        var words = words
+        return withUnsafeBytes(of: &words) { Data($0) }
+    }
 
     static func spaceFolder(_ directory: URL, _ id: String) -> URL {
         directory.appendingPathComponent("space-\(id)", isDirectory: true)
@@ -438,30 +549,48 @@ public actor SemanticIndex {
         try? url.setResourceValues(values)
     }
 
-    private static func openOrRecover(_ directory: URL, now: Date) throws -> SidecarDatabase {
+    private static func openOrRecover(_ directory: URL, now: Date) throws -> (db: SidecarDatabase, checked: Bool) {
         let url = directory.appendingPathComponent(databaseName)
         do {
-            return try openChecked(url)
+            return try openChecked(url, now: now)
         } catch {
             let aside = directory.appendingPathComponent("semantic.damaged-\(Int(now.timeIntervalSince1970)).sqlite")
             try? FileManager.default.moveItem(at: url, to: aside)
             for suffix in ["-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
             removeSpaceFolders(directory)
-            return try openChecked(url)
+            return try openChecked(url, now: now)
         }
     }
 
-    private static func openChecked(_ url: URL) throws -> SidecarDatabase {
+    /// Opens the database and checks it. `user_version` is always read, which catches a file that is not a database.
+    /// The full `quick_check` reads the whole file, so it runs only after an unclean shutdown, when no check is on
+    /// record, or when the last one is a week old (or in the future).
+    private static func openChecked(_ url: URL, now: Date) throws -> (db: SidecarDatabase, checked: Bool) {
         if !FileManager.default.fileExists(atPath: url.path) {
             _ = FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
         let db = try SidecarDatabase(path: url.path)
         let version = try db.rows("PRAGMA user_version").first?.first?.int ?? 0
         guard version == 0 || version == format else { throw SidecarError.damaged("format") }
-        guard try db.rows("PRAGMA quick_check").first?.first?.text == "ok" else { throw SidecarError.damaged("check") }
+        let meta = try existingMeta(db)
+        let nowMS = ms(now)
+        let checkedAt = meta["quick_check_at"].flatMap { Int64($0) }
+        let needsCheck = meta["clean_shutdown"] != "1"
+            || checkedAt.map { $0 > nowMS || $0 <= nowMS - quickCheckInterval } ?? true
+        if needsCheck {
+            guard try db.rows("PRAGMA quick_check").first?.first?.text == "ok" else { throw SidecarError.damaged("check") }
+        }
         try db.execute("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA secure_delete = ON;")
         try createSchema(db)
-        return db
+        if needsCheck {
+            try db.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('quick_check_at', ?)", [.text(String(nowMS))])
+        }
+        return (db, needsCheck)
+    }
+
+    private static func existingMeta(_ db: SidecarDatabase) throws -> [String: String] {
+        guard try !db.rows("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").isEmpty else { return [:] }
+        return try meta(db)
     }
 
     private static func createSchema(_ db: SidecarDatabase) throws {
@@ -534,21 +663,109 @@ public actor SemanticIndex {
             if case .directory(let directory) = location { removeSpaceFolders(directory) }
             return Loaded()
         }
+        let capacity = storage.capacity
         var table: [Slot?] = []
-        for row in try db.rows("""
+        if let highest = try db.rows("SELECT max(slot) FROM slots WHERE space_id = ? AND chunk = 0", [.text(activeID)]).first?.first,
+           !highest.isNull {
+            table.reserveCapacity(Int(max(0, min(highest.int + 1, Int64(capacity)))))
+        }
+        try db.forEachRow("""
             SELECT slot, mid, gmail_message_id, account_id, tid, internal_date, source, text_digest, crc32, embedded_at
             FROM slots WHERE space_id = ? AND chunk = 0
-            """, [.text(activeID)]) {
-            let index = Int(row[0].int)
-            guard index >= 0, index < storage.capacity else { continue }
+            """, [.text(activeID)]) { row in
+            let slot = SidecarDatabase.int(row, 0)
+            guard slot >= 0, slot < Int64(capacity) else { return }
+            let index = Int(slot)
             if table.count <= index { table.append(contentsOf: repeatElement(nil, count: index + 1 - table.count)) }
-            let date = Date(timeIntervalSince1970: Double(row[5].int) / 1000)
-            table[index] = Slot(entry: Entry(mid: row[1].int, account: row[3].int, thread: row[4].int, gmailID: row[2].text,
-                                             internalDate: date, source: Int(row[6].int), digest: row[7].blob),
-                                dateMS: row[5].int, crc: UInt32(truncatingIfNeeded: row[8].int), embeddedAt: row[9].int)
+            // A digest that is not 16 bytes cannot be stored compactly; the slot is left free so it is embedded again.
+            guard let digest = SidecarDatabase.blob16(row, 7) else { return }
+            table[index] = Slot(mid: SidecarDatabase.int(row, 1), account: SidecarDatabase.int(row, 3),
+                                thread: SidecarDatabase.int(row, 4), gmailID: SidecarDatabase.text(row, 2),
+                                dateMS: SidecarDatabase.int(row, 5), embeddedAt: SidecarDatabase.int(row, 9), digest: digest,
+                                source: Int32(truncatingIfNeeded: SidecarDatabase.int(row, 6)),
+                                crc: UInt32(truncatingIfNeeded: SidecarDatabase.int(row, 8)))
         }
-        var free = Set(try db.rows("SELECT slot FROM free_slots WHERE space_id = ?", [.text(activeID)]).map { Int($0[0].int) })
+        var free = Set<Int>()
+        try db.forEachRow("SELECT slot FROM free_slots WHERE space_id = ?", [.text(activeID)]) { row in
+            free.insert(Int(SidecarDatabase.int(row, 0)))
+        }
         for index in table.indices where table[index] == nil { free.insert(index) }
         return Loaded(space: space, storage: storage, table: table, free: free.filter { $0 < table.count }.sorted(by: >))
+    }
+}
+
+/// A scored candidate for `SemanticIndex.search`.
+struct ScoredSlot: Equatable {
+    var score: Float
+    var mid: Int64
+    var thread: Int64
+    var slot: Int
+
+    /// The result order: higher score first, then higher mid. Mids are unique in an index, so this is a total order.
+    @inline(__always)
+    func ranks(above other: ScoredSlot) -> Bool {
+        score != other.score ? score > other.score : mid > other.mid
+    }
+}
+
+/// Exact streaming top-k with a per-thread cap. Offering candidates in any order gives the same `kept` as sorting
+/// every candidate by `ScoredSlot.ranks(above:)` and then taking them greedily, skipping a candidate whose thread
+/// already has `perThread` taken, until `limit` are taken.
+///
+/// Why it is exact. Let G be that greedy selection over all candidates seen so far, without the limit; the answer is
+/// the first `limit` items of G, and `kept` holds exactly them (sorted, with `counts` per thread). Offer `c` of
+/// thread T:
+/// - If `kept` is full and `c` does not rank above its last item, `c` (and any item of T it would push out of G)
+///   lands after position `limit`, so the first `limit` items of G do not change.
+/// - If `kept` has fewer than `perThread` items of T, every item of G that ranks above `c` is in `kept` (`kept` is a
+///   prefix of G and `c` ranks above its end, or `kept` is all of G), so fewer than `perThread` items of T rank
+///   above `c` and G takes it. G may now drop its last item of T, but that item is outside `kept` because `kept` has
+///   fewer than `perThread` of T. So the new prefix is `kept` plus `c`, cut back to `limit`.
+/// - If `kept` already has `perThread` items of T, those are all of G's items of T. When `c` ranks above the worst
+///   of them, `w`, G takes `c` and drops `w`; otherwise `perThread` items of T rank above `c` and G skips it.
+/// `kept` never shrinks, and an item cut from its end ranks below every item that stays, so no item outside `kept`
+/// is ever needed again.
+struct TopHits {
+    let limit: Int
+    let perThread: Int
+    private(set) var kept: [ScoredSlot] = []
+    private var counts: [Int64: Int] = [:]
+
+    init(limit: Int, perThread: Int) {
+        self.limit = limit
+        self.perThread = perThread
+        kept.reserveCapacity(min(max(limit, 0), 1_024) + 1)
+    }
+
+    mutating func offer(_ candidate: ScoredSlot) {
+        guard limit > 0, perThread > 0 else { return }
+        if kept.count >= limit, let last = kept.last, !candidate.ranks(above: last) { return }
+        let taken = counts[candidate.thread, default: 0]
+        if taken < perThread {
+            kept.insert(candidate, at: insertionIndex(candidate))
+            counts[candidate.thread] = taken + 1
+            if kept.count > limit { release(kept.removeLast()) }
+        } else {
+            guard let worst = kept.lastIndex(where: { $0.thread == candidate.thread }),
+                  candidate.ranks(above: kept[worst]) else { return }
+            kept.remove(at: worst)
+            kept.insert(candidate, at: insertionIndex(candidate))
+        }
+    }
+
+    private mutating func release(_ removed: ScoredSlot) {
+        let remaining = counts[removed.thread, default: 1] - 1
+        counts[removed.thread] = remaining > 0 ? remaining : nil
+    }
+
+    /// The first position whose item `candidate` ranks above.
+    private func insertionIndex(_ candidate: ScoredSlot) -> Int {
+        var low = 0
+        var high = kept.count
+        while low < high {
+            let middle = (low + high) / 2
+            if candidate.ranks(above: kept[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
     }
 }

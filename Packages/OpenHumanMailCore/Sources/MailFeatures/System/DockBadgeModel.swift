@@ -6,24 +6,30 @@ import OpenHumanCore
 public final class DockBadgeModel {
     public static let defaultInterval: Duration = .seconds(1)
 
-    private let data: any MailDataSource
+    let countSource: MailboxBadgeCounts
     private let badge: any DockBadging
     private let preferences: SystemPreferences
     private let source: (@MainActor () -> DockBadgeSource)?
     private let accountFilter: (@MainActor () -> Set<AccountID>?)?
     private let interval: Duration
-    private var accountsTask: Task<Void, Never>?
-    private var countTasks: [AccountID: Task<Void, Never>] = [:]
-    private var counts: [AccountID: MailboxCountsInfo] = [:]
+    private var countObserver: MailboxBadgeCounts.Token?
     private var observer: UUID?
     private var timer: Task<Void, Never>?
     private var dirty = false
     public private(set) var label = ""
 
-    public init(data: any MailDataSource, badge: any DockBadging, preferences: SystemPreferences,
-                interval: Duration = DockBadgeModel.defaultInterval, source: (@MainActor () -> DockBadgeSource)? = nil,
-                accountFilter: (@MainActor () -> Set<AccountID>?)? = nil) {
-        self.data = data
+    public convenience init(data: any MailDataSource, badge: any DockBadging, preferences: SystemPreferences,
+                            interval: Duration = DockBadgeModel.defaultInterval,
+                            source: (@MainActor () -> DockBadgeSource)? = nil,
+                            accountFilter: (@MainActor () -> Set<AccountID>?)? = nil) {
+        self.init(counts: MailboxBadgeCounts(data: data), badge: badge, preferences: preferences, interval: interval,
+                  source: source, accountFilter: accountFilter)
+    }
+
+    init(counts: MailboxBadgeCounts, badge: any DockBadging, preferences: SystemPreferences,
+         interval: Duration = DockBadgeModel.defaultInterval, source: (@MainActor () -> DockBadgeSource)? = nil,
+         accountFilter: (@MainActor () -> Set<AccountID>?)? = nil) {
+        countSource = counts
         self.badge = badge
         self.preferences = preferences
         self.source = source
@@ -32,72 +38,43 @@ public final class DockBadgeModel {
     }
 
     isolated deinit {
-        accountsTask?.cancel()
         timer?.cancel()
-        for task in countTasks.values { task.cancel() }
+        if let countObserver { countSource.removeObserver(countObserver) }
+        if let observer { preferences.removeObserver(observer) }
     }
 
     public func start() {
-        guard accountsTask == nil else { return }
+        guard countObserver == nil else { return }
         observer = preferences.addObserver { [weak self] in self?.changed() }
-        let data = self.data
-        accountsTask = Task { [weak self] in
-            do {
-                for try await accounts in data.accounts() {
-                    guard let self else { return }
-                    self.follow(accounts.map(\.id))
-                }
-            } catch {}
-        }
+        countObserver = countSource.addObserver { [weak self] in self?.changed() }
+        if countSource.hasAccounts { changed() }
     }
 
     public func stop() {
-        accountsTask?.cancel()
-        accountsTask = nil
-        for task in countTasks.values { task.cancel() }
-        countTasks = [:]
+        if let countObserver { countSource.removeObserver(countObserver) }
+        countObserver = nil
         timer?.cancel()
         timer = nil
+        dirty = false
         if let observer { preferences.removeObserver(observer) }
         observer = nil
-        counts = [:]
         apply("")
     }
 
-    private func follow(_ accounts: [AccountID]) {
-        let wanted = Set(accounts)
-        for (id, task) in countTasks where !wanted.contains(id) {
-            task.cancel()
-            countTasks[id] = nil
-            counts[id] = nil
-        }
-        for id in accounts where countTasks[id] == nil {
-            let data = self.data
-            countTasks[id] = Task { [weak self] in
-                do {
-                    for try await value in data.counts(id) {
-                        guard let self else { return }
-                        self.counts[id] = value
-                        self.changed()
-                    }
-                } catch {}
-            }
-        }
-        changed()
-    }
-
     public var total: Int {
+        guard countObserver != nil else { return 0 }
+        let mode = source?() ?? preferences.dockBadge
+        if mode == .off { return 0 }
         let only = accountFilter?()
-        let counted = counts.filter { only?.contains($0.key) ?? true }.values
-        switch source?() ?? preferences.dockBadge {
-        case .important: return counted.reduce(0) { $0 + ($1.importantUnread ?? 0) }
-        case .inbox: return counted.reduce(0) { $0 + $1.inboxUnread }
-        case .off: return 0
+        var sum = 0
+        for (id, value) in countSource.counts where only?.contains(id) ?? true {
+            sum += mode == .important ? (value.importantUnread ?? 0) : value.inboxUnread
         }
+        return sum
     }
 
     public func refresh() {
-        guard accountsTask != nil else { return }
+        guard countObserver != nil else { return }
         changed()
     }
 
@@ -106,6 +83,7 @@ public final class DockBadgeModel {
     }
 
     private func changed() {
+        guard countObserver != nil else { return }
         if timer != nil {
             dirty = true
             return
