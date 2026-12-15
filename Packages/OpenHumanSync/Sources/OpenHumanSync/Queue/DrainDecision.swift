@@ -13,17 +13,25 @@ extension OperationDrainer {
         case cancel(code: String, message: String)
     }
 
+    enum DraftEcho: Sendable {
+        case uploaded(draftID: DraftID, entry: DraftEchoCache.Entry, replacedMessageID: GmailMessageID?)
+        case deleted(gmailDraftID: GmailDraftID?, gmailMessageIDs: [GmailMessageID])
+    }
+
     struct Decision: Sendable {
         var disposition: Disposition
         var stopPass = false
         var pauseForReauth = false
         var event: EngineEvent? = nil
+        var draftEcho: DraftEcho? = nil
 
-        init(_ disposition: Disposition, stopPass: Bool = false, pauseForReauth: Bool = false, event: EngineEvent? = nil) {
+        init(_ disposition: Disposition, stopPass: Bool = false, pauseForReauth: Bool = false,
+             event: EngineEvent? = nil, draftEcho: DraftEcho? = nil) {
             self.disposition = disposition
             self.stopPass = stopPass
             self.pauseForReauth = pauseForReauth
             self.event = event
+            self.draftEcho = draftEcho
         }
     }
 

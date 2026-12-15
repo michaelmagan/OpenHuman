@@ -42,6 +42,7 @@ actor AccountRuntime {
     nonisolated let api: any GmailAPI
     nonisolated let syncer: AccountSyncer
     nonisolated let gate: BackfillGate
+    nonisolated let draftEchoes: DraftEchoCache
     nonisolated let writable: Bool
     nonisolated let schedulerKinds: Set<ScheduleKind>
     private let env: RuntimeEnvironment
@@ -77,12 +78,15 @@ actor AccountRuntime {
         let reachability = env.reachability
         let gate = BackfillGate(isReachable: { reachability.isReachable })
         self.gate = gate
+        let draftEchoes = DraftEchoCache()
+        self.draftEchoes = draftEchoes
         let store = env.store
         let downloadBodies = env.downloadBodies
         syncer = AccountSyncer(account: account.id, store: env.store, api: api, clock: env.clock,
                                settings: env.syncSettings, metrics: env.metrics(account.email), gate: gate,
                                bodyPolicy: { Self.bodyPolicy(store, downloadBodies: downloadBodies) },
-                               muting: writable ? env.store : nil, blocking: writable ? env.store : nil)
+                               muting: writable ? env.store : nil, blocking: writable ? env.store : nil,
+                               draftEchoes: draftEchoes)
     }
 
     static func bodyPolicy(_ store: MailStore, downloadBodies: SettingKey<Bool> = .downloadBodies) -> BodyDownloadPolicy {
@@ -368,7 +372,7 @@ actor AccountRuntime {
     private func makeDrainer() -> OperationDrainer {
         OperationDrainer(account: account, store: env.store, api: api, clock: env.clock, emit: env.emit,
                          onApplied: { [weak self] appliedAt in Task { await self?.syncSoon(after: appliedAt) } },
-                         gate: gate)
+                         gate: gate, draftEchoes: draftEchoes)
     }
 
     private func makeScheduler() -> Scheduler {

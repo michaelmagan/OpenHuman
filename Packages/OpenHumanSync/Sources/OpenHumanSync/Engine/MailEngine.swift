@@ -308,6 +308,7 @@ public actor MailEngine {
     }
 
     private func refreshLabelsOnActivation(_ syncer: AccountSyncer) {
+        guard reachability.isReachable else { return }
         let id = ObjectIdentifier(syncer)
         // Keep one activation task per syncer so a shared failure is logged once.
         guard activationLabelRefreshes.insert(id).inserted else { return }

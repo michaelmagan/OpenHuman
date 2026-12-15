@@ -85,6 +85,7 @@ public actor AccountSyncer {
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0
     var draftCache: [String: RemoteDraftUpsert] = [:]
+    let draftEchoes: DraftEchoCache?
     let muting: (any MailMutating)?
     let blocking: (any BlockStoring)?
 
@@ -93,6 +94,27 @@ public actor AccountSyncer {
                 gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
                 muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil) {
         self.gate = gate
+        self.draftEchoes = nil
+        self.muting = muting
+        self.blocking = blocking
+        let fallback = settings.bodyDownload
+        self.bodyPolicy = bodyPolicy ?? { fallback }
+        self.account = account
+        self.store = store
+        self.api = api
+        self.clock = clock
+        self.settings = settings
+        self.metrics = metrics
+        pacer = BackfillPacer(unitsPerMinute: settings.backfillUnitsPerMinute)
+    }
+
+    init(account: AccountID, store: any SyncStore, api: any GmailAPI, clock: any OHClock,
+         settings: SyncSettings = SyncSettings(), metrics: SyncMetricsCollector? = nil,
+         gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
+         muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil,
+         draftEchoes: DraftEchoCache?) {
+        self.gate = gate
+        self.draftEchoes = draftEchoes
         self.muting = muting
         self.blocking = blocking
         let fallback = settings.bodyDownload
@@ -235,6 +257,7 @@ public actor AccountSyncer {
         cancelBackfill()
         backfillFinished = false
         draftCache = [:]
+        draftEchoes?.clear()
         try store.updateSyncState(account: account) { $0.phase = .resyncRequired }
         let generation = try store.beginFullResync(account: account)
         log.notice("account \(account.rawValue): full resync, generation \(generation)")
@@ -329,11 +352,8 @@ public actor AccountSyncer {
                 try await refreshLabels()
                 batch.unknownLabelIDs = []
             }
-            var draftChange = batch.touchesDrafts
-            if !draftChange && !touchesDrafts && !batch.deletedMessageIDs.isEmpty {
-                draftChange = try deletesADraft(batch.deletedMessageIDs)
-            }
-            touchesDrafts = touchesDrafts || draftChange
+            let echo = try resolveDraftEchoes(in: batch)
+            if echo.needsDraftRefresh { touchesDrafts = true }
             let pageNewest = UInt64(page.historyId).map { HistoryID($0) } ?? newest
             let chunkSize = max(settings.fetchChunk, 1)
             let deleted = batch.deletedMessageIDs.map { GmailMessageID($0) }
@@ -342,10 +362,24 @@ public actor AccountSyncer {
                                                            account: account,
                                                            historyID: batch.deleteHistoryID ?? pageNewest).updated
             }
+            for draftID in echo.evictDraftIDs { draftCache.removeValue(forKey: draftID) }
             let candidates = batch.addedMessageIDs.map { GmailMessageID($0) } + batch.labelDeltas.map(\.gmailMessageID)
-            let known = try store.knownMessageIDs(account: account, among: candidates)
+            var known = try store.knownMessageIDs(account: account, among: candidates)
+            if !echo.localUpserts.isEmpty {
+                let missing = echo.localUpserts.filter { !known.contains($0.gmailMessageID) }
+                if !missing.isEmpty {
+                    let result = try store.upsertMessages(missing, account: account, generation: generation)
+                    counts.added += result.inserted
+                    counts.changed += result.updated
+                    if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+                }
+                for upsert in echo.localUpserts { known.insert(upsert.gmailMessageID) }
+            }
+            for (draftID, remote) in echo.cacheUpdates { draftCache[draftID] = remote }
             var seen = Set<GmailMessageID>()
-            let unknown = candidates.filter { !known.contains($0) && seen.insert($0).inserted }.map(\.rawValue)
+            let unknown = candidates.filter {
+                !known.contains($0) && !echo.skipFetchMessageIDs.contains($0.rawValue) && seen.insert($0).inserted
+            }.map(\.rawValue)
             for start in stride(from: 0, to: unknown.count, by: chunkSize) {
                 var fetched: [GmailMessage] = []
                 defer {
@@ -466,10 +500,99 @@ public actor AccountSyncer {
         }
     }
 
+    private struct DraftEchoResolution {
+        var needsDraftRefresh = false
+        var localUpserts: [MessageUpsert] = []
+        var cacheUpdates: [String: RemoteDraftUpsert] = [:]
+        var skipFetchMessageIDs: Set<String> = []
+        var evictDraftIDs: Set<String> = []
+    }
+
+    private func resolveDraftEchoes(in batch: HistoryBatch) throws -> DraftEchoResolution {
+        var resolution = DraftEchoResolution()
+        let deletedSet = Set(batch.deletedMessageIDs)
+
+        var unexplainedDeleted: [String] = []
+        for id in batch.deletedMessageIDs {
+            if draftEchoes?.isExpectedDeleted(id) == true {
+                for (draftID, cached) in draftCache where cached.gmailMessageID.rawValue == id {
+                    resolution.evictDraftIDs.insert(draftID)
+                }
+                continue
+            }
+            unexplainedDeleted.append(id)
+        }
+        if !unexplainedDeleted.isEmpty {
+            if try unexplainedDeleted.contains(where: { batch.draftTouchedMessageIDs.contains($0) })
+                || deletesADraft(unexplainedDeleted) {
+                resolution.needsDraftRefresh = true
+            }
+        }
+
+        var deltasByMessage: [String: [LabelDelta]] = [:]
+        for delta in batch.labelDeltas + batch.addedLabelDeltas {
+            deltasByMessage[delta.gmailMessageID.rawValue, default: []].append(delta)
+        }
+
+        var matchedEchoMessageIDs = Set<String>()
+        for id in batch.draftTouchedMessageIDs.union(batch.addedMessageIDs) where !deletedSet.contains(id) {
+            if draftEchoes?.isExpectedDeleted(id) == true {
+                resolution.skipFetchMessageIDs.insert(id)
+                matchedEchoMessageIDs.insert(id)
+                continue
+            }
+            guard let entry = draftEchoes?.entry(forMessageID: id),
+                  try localDraftMatchesEcho(entry) else { continue }
+            let deltas = deltasByMessage[id] ?? []
+            let unexplainedDelta = deltas.contains { delta in
+                delta.added.contains { !entry.appliedLabelAdd.contains($0.rawValue) }
+                    || delta.removed.contains { !entry.appliedLabelRemove.contains($0.rawValue) }
+            }
+            var upsert = entry.messageUpsert
+            if upsert.historyID.rawValue == 0, let addedHistory = batch.addedHistoryIDs[id] {
+                upsert.historyID = addedHistory
+            }
+            if unexplainedDelta, let minDeltaHistory = deltas.map(\.historyID).min(), upsert.historyID > minDeltaHistory {
+                upsert.historyID = minDeltaHistory
+            }
+            resolution.localUpserts.append(upsert)
+            resolution.cacheUpdates[entry.gmailDraftID.rawValue] = entry.remoteDraft
+            resolution.skipFetchMessageIDs.insert(id)
+            if !unexplainedDelta { matchedEchoMessageIDs.insert(id) }
+        }
+
+        if !resolution.needsDraftRefresh {
+            for id in batch.draftTouchedMessageIDs {
+                if deletedSet.contains(id) {
+                    if draftEchoes?.isExpectedDeleted(id) != true {
+                        resolution.needsDraftRefresh = true
+                        break
+                    }
+                    continue
+                }
+                if !matchedEchoMessageIDs.contains(id) {
+                    resolution.needsDraftRefresh = true
+                    break
+                }
+            }
+        }
+        return resolution
+    }
+
+    func localDraftMatchesEcho(_ entry: DraftEchoCache.Entry) throws -> Bool {
+        guard let local = try store.draft(account: account, gmailDraftID: entry.gmailDraftID),
+              [.editing, .scheduled, .failed].contains(local.state),
+              local.gmailMessageID == entry.gmailMessageID,
+              local.thread != nil else { return false }
+        if local.reviewState == .pending, !entry.hasAgentMarker { return false }
+        return true
+    }
+
     private func deletesADraft(_ ids: [String]) throws -> Bool {
         let cached = Set(draftCache.values.map(\.gmailMessageID.rawValue))
         for id in ids {
             if cached.contains(id) { return true }
+            if draftEchoes?.isTrackedDraftMessage(id) == true { return true }
             if try store.message(account: account, gmailMessageID: GmailMessageID(id))?.isDraft == true { return true }
         }
         return false
