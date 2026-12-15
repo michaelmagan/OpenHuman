@@ -23,16 +23,27 @@ public final class MenuBarModel {
     public private(set) var threads: [MenuBarThreadItem] = []
     public private(set) var isShown = false
 
-    public init(data: any MailDataSource, item: any MenuBarItemControlling, preferences: SystemPreferences,
-                interval: Duration = DockBadgeModel.defaultInterval,
-                accountFilter: (@MainActor () -> Set<AccountID>?)? = nil,
-                threadLimit: Int = MenuBarModel.defaultThreadLimit,
-                openThread: @escaping @MainActor (ThreadKey) -> Void = { _ in },
-                perform: @escaping @MainActor (MenuBarCommand) -> Void) {
+    public convenience init(data: any MailDataSource, item: any MenuBarItemControlling, preferences: SystemPreferences,
+                            interval: Duration = DockBadgeModel.defaultInterval,
+                            accountFilter: (@MainActor () -> Set<AccountID>?)? = nil,
+                            threadLimit: Int = MenuBarModel.defaultThreadLimit,
+                            openThread: @escaping @MainActor (ThreadKey) -> Void = { _ in },
+                            perform: @escaping @MainActor (MenuBarCommand) -> Void) {
+        self.init(data: data, counts: MailboxBadgeCounts(data: data), item: item, preferences: preferences,
+                  interval: interval, accountFilter: accountFilter, threadLimit: threadLimit, openThread: openThread,
+                  perform: perform)
+    }
+
+    init(data: any MailDataSource, counts: MailboxBadgeCounts, item: any MenuBarItemControlling,
+         preferences: SystemPreferences, interval: Duration = DockBadgeModel.defaultInterval,
+         accountFilter: (@MainActor () -> Set<AccountID>?)? = nil,
+         threadLimit: Int = MenuBarModel.defaultThreadLimit,
+         openThread: @escaping @MainActor (ThreadKey) -> Void = { _ in },
+         perform: @escaping @MainActor (MenuBarCommand) -> Void) {
         self.item = item
         self.perform = perform
         self.openThread = openThread
-        counter = DockBadgeModel(data: data, badge: MenuBarCountSink(item: item), preferences: preferences,
+        counter = DockBadgeModel(counts: counts, badge: MenuBarCountSink(item: item), preferences: preferences,
                                  interval: interval, source: { preferences.menuBarCount }, accountFilter: accountFilter)
         feed = MenuBarThreadFeed(data: data, preferences: preferences, limit: threadLimit, accountFilter: accountFilter) { [weak self] items in
             guard let self else { return }
@@ -47,6 +58,7 @@ public final class MenuBarModel {
         if isShown { item.hide() }
     }
 
+    var countSource: MailboxBadgeCounts { counter.countSource }
     public var label: String { counter.label }
     public var total: Int { counter.total }
 

@@ -29,6 +29,7 @@ public final class SystemCenter {
     @ObservationIgnored private unowned let environment: AppEnvironment
     @ObservationIgnored private var observers: [Task<Void, Never>] = []
     @ObservationIgnored private var preferenceObserver: UUID?
+    @ObservationIgnored private var sharedBadgeCounts: MailboxBadgeCounts?
 
     init(environment: AppEnvironment, platform: SystemPlatform, preferences: SystemPreferences) {
         self.environment = environment
@@ -73,10 +74,17 @@ public final class SystemCenter {
 
     public func startDockBadge() {
         guard dockBadge == nil else { return }
-        let model = DockBadgeModel(data: environment.data, badge: platform.dock, preferences: preferences,
+        let model = DockBadgeModel(counts: badgeCounts(), badge: platform.dock, preferences: preferences,
                                    accountFilter: { [weak self] in self?.focus?.badgeAccounts })
         model.start()
         dockBadge = model
+    }
+
+    func badgeCounts() -> MailboxBadgeCounts {
+        if let sharedBadgeCounts { return sharedBadgeCounts }
+        let made = MailboxBadgeCounts(data: environment.data)
+        sharedBadgeCounts = made
+        return made
     }
 
     public func startLaunchAtLogin() {
@@ -191,8 +199,8 @@ public final class SystemCenter {
 
     public func startMenuBar() {
         guard menuBar == nil else { return }
-        let model = MenuBarModel(data: environment.data, item: platform.menuBarItem, preferences: preferences,
-                                 accountFilter: { [weak self] in self?.focus?.badgeAccounts },
+        let model = MenuBarModel(data: environment.data, counts: badgeCounts(), item: platform.menuBarItem,
+                                 preferences: preferences, accountFilter: { [weak self] in self?.focus?.badgeAccounts },
                                  openThread: { [weak self] key in self?.openFromMenuBar(key) }) { [weak self] command in
             self?.perform(command)
         }

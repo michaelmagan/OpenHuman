@@ -1,6 +1,49 @@
 import Foundation
 import GRDB
 import OpenHumanCore
+import Synchronization
+
+final class ParticipantsMemo: Sendable {
+    static let shared = ParticipantsMemo()
+    static let limit = 8192
+
+    // Canonically equivalent JSON strings can carry different bytes in a display name.
+    private struct Key: Hashable, Sendable {
+        let json: String
+
+        static func == (lhs: Key, rhs: Key) -> Bool {
+            lhs.json.utf8.elementsEqual(rhs.json.utf8)
+        }
+
+        func hash(into hasher: inout Hasher) {
+            var text = json
+            text.withUTF8 { hasher.combine(bytes: UnsafeRawBufferPointer($0)) }
+        }
+    }
+
+    private let cache = Mutex<[Key: [ParticipantSummary]]>([:])
+
+    var count: Int { cache.withLock { $0.count } }
+
+    func removeAll() {
+        cache.withLock { $0.removeAll(keepingCapacity: true) }
+    }
+
+    func people(_ json: String, decoder: JSONDecoder) -> [ParticipantSummary] {
+        if json == "[]" { return [] }
+        let key = Key(json: json)
+        if let hit = cache.withLock({ $0[key] }) { return hit }
+        let decoded = ((try? decoder.decode([WirePerson].self, from: Data(json.utf8))) ?? []).map {
+            ParticipantSummary(name: $0.n, email: $0.e, isMe: $0.me != 0, hasUnread: $0.u != 0)
+        }
+        return cache.withLock { values in
+            if let hit = values[key] { return hit }
+            if values.count >= Self.limit { values.removeAll(keepingCapacity: true) }
+            values[key] = decoded
+            return decoded
+        }
+    }
+}
 
 private func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) / 1000) }
 
@@ -258,21 +301,39 @@ extension MailStore {
         return (account, r["label_rid"], r["sort_direction"])
     }
 
-    static let listColumns = """
+    private static let hasPendingSQL = """
+        EXISTS (SELECT 1 FROM pending_op_messages pom JOIN messages m ON m.mid = pom.mid
+                JOIN pending_operations o ON o.op_id = pom.op_id
+                WHERE m.tid = t.tid AND o.status IN ('pending', 'in_flight')) AS has_pending
+        """
+
+    private static func columns(hasPending: String) -> String {
+        """
         t.tid, t.account_id, t.gmail_thread_id, t.subject, t.snippet, t.participants_display, t.participants_json,
         t.message_count, t.unread_count, t.draft_count, t.attachment_count, t.is_starred, t.is_important,
         t.user_label_rids, t.last_message_at, t.snoozed_until, t.reminder_at, t.scheduled_send_at,
-        EXISTS (SELECT 1 FROM pending_op_messages pom JOIN messages m ON m.mid = pom.mid
-                JOIN pending_operations o ON o.op_id = pom.op_id
-                WHERE m.tid = t.tid AND o.status IN ('pending', 'in_flight')) AS has_pending,
+        \(hasPending),
         t.importance, t.split_chip_rids
         """
+    }
+
+    static let listColumns = columns(hasPending: hasPendingSQL)
+    static let pageColumns = columns(hasPending: "0 AS has_pending")
     static let listColumnCount = 21
 
-    static func listItem(_ r: Row, sortAt: Int64, unread: Bool, decoder: JSONDecoder) -> ThreadListItem {
+    private static func pendingThreadIDs(in db: Database) throws -> Set<Int64> {
+        Set(try Int64.fetchAll(db.cached("""
+            SELECT m.tid FROM pending_operations o
+            JOIN pending_op_messages pom ON pom.op_id = o.op_id
+            JOIN messages m ON m.mid = pom.mid
+            WHERE o.status IN ('pending', 'in_flight')
+            """)))
+    }
+
+    static func listItem(_ r: Row, sortAt: Int64, unread: Bool, decoder: JSONDecoder,
+                         pending: Set<Int64>? = nil) -> ThreadListItem {
         let tid: Int64 = r[0]
-        let participantsJSON: String = r[6]
-        let people = participantsJSON == "[]" ? [] : ((try? decoder.decode([WirePerson].self, from: Data(participantsJSON.utf8))) ?? [])
+        let people = ParticipantsMemo.shared.people(r[6], decoder: decoder)
         let rids = (r[13] as String).split(separator: ",").compactMap { Int64($0) }
         let snoozed: Int64? = r[15], reminder: Int64? = r[16], scheduled: Int64? = r[17]
         return ThreadListItem(
@@ -280,13 +341,13 @@ extension MailStore {
             ref: ThreadRef(accountID: AccountID(r[1] as Int64), rowID: ThreadRowID(rawValue: tid),
                            gmailThreadID: GmailThreadID(r[2] as String)),
             subject: r[3], snippet: r[4], participantsDisplay: r[5],
-            participants: people.map { ParticipantSummary(name: $0.n, email: $0.e, isMe: $0.me != 0, hasUnread: $0.u != 0) },
+            participants: people,
             messageCount: r[7], unreadCount: r[8], isUnread: unread,
             draftCount: r[9], attachmentCount: r[10], isStarred: r[11],
             isImportant: r[12], userLabelIDs: rids.map { LabelRowID(rawValue: $0) },
             lastMessageAt: date(r[14]), sortAt: date(sortAt), snoozedUntil: snoozed.map(date),
             reminderAt: reminder.map(date), scheduledSendAt: scheduled.map(date),
-            hasPendingChanges: r[18], importance: ThreadImportance(rawValue: r[19]) ?? .normal,
+            hasPendingChanges: pending.map { $0.contains(tid) } ?? r[18], importance: ThreadImportance(rawValue: r[19]) ?? .normal,
             splitChipIDs: (r[20] as String).split(separator: ",").compactMap { Int64($0) }.map { LabelRowID(rawValue: $0) })
     }
 
@@ -308,15 +369,18 @@ extension MailStore {
         }
         args.append(n + 1)
         let rows = try Row.fetchAll(db, sql: """
-            SELECT \(listColumns), tl.sort_at, tl.unread
+            SELECT \(pageColumns), tl.sort_at, tl.unread
             FROM thread_labels AS tl JOIN threads AS t ON t.tid = tl.tid
             WHERE tl.label_rid = ? \(viewFilter(view)) \(cursorSQL)
             ORDER BY tl.sort_at \(order), tl.tid \(order)
             LIMIT ?
             """, arguments: StatementArguments(args.map { $0.databaseValue }))
+        let pending = try pendingThreadIDs(in: db)
         let decoder = JSONDecoder()
         let sortColumn = listColumnCount, unreadColumn = listColumnCount + 1
-        let items = rows.prefix(n).map { listItem($0, sortAt: $0[sortColumn], unread: $0[unreadColumn], decoder: decoder) }
+        let items = rows.prefix(n).map {
+            listItem($0, sortAt: $0[sortColumn], unread: $0[unreadColumn], decoder: decoder, pending: pending)
+        }
         var next: ThreadCursor?
         if rows.count > n {
             let last = rows[n - 1]
@@ -406,10 +470,12 @@ extension MailStore {
         let atts = try attachmentItems(mids: rows.map { $0["mid"] }, directory: attachmentsDirectory, in: db)
         let messages = rows.map { messageItem($0, attachments: atts[$0["mid"] as Int64] ?? []) }
         var labels: [LabelItem] = []
-        for rid in item.userLabelIDs {
-            if let r = try Row.fetchOne(db, sql: "SELECT * FROM labels WHERE label_rid = ?", arguments: [rid.rawValue]) {
-                labels.append(labelItem(r))
-            }
+        if !item.userLabelIDs.isEmpty {
+            let ids = "[" + item.userLabelIDs.map { String($0.rawValue) }.joined(separator: ",") + "]"
+            let statement = try db.cached("SELECT * FROM labels WHERE label_rid IN (SELECT value FROM json_each(?))")
+            let items = try Row.fetchAll(statement, arguments: [ids]).map(labelItem)
+            let byID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            labels = item.userLabelIDs.compactMap { byID[$0] }
         }
         let drafts = try Row.fetchAll(db, sql: """
             SELECT * FROM drafts WHERE tid = ? AND state NOT IN ('sent', 'discarded') ORDER BY updated_at DESC, draft_uuid

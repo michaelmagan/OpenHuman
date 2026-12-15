@@ -38,6 +38,8 @@ struct MenuBarItemTests {
         await eventually(timeout: .seconds(15)) { f.env.system.menuBar != nil }
         let model = try #require(f.env.system.menuBar)
         #expect(f.menuBar.isShown && f.menuBar.showCalls == 1)
+        let dock = try #require(f.env.system.dockBadge)
+        #expect(model.countSource === dock.countSource, "the menu bar and the Dock read one count source")
         await eventually(timeout: .seconds(15)) { model.total > 0 }
         let expected = try await importantUnread(f, accounts: FakeCorpus.small.accounts.map(\.id))
         #expect(model.total == expected, "summed over accounts, important only")
@@ -65,6 +67,15 @@ struct MenuBarItemTests {
         await eventually(timeout: .seconds(15)) { model.total == counts.importantUnread ?? 0 }
         #expect(f.dock.history.isEmpty, "the menu bar's counter never writes the Dock tile")
         #expect(f.env.system.preferences.dockBadge == .important, "the Dock badge keeps its own setting")
+        f.env.system.preferences.menuBarCount = .inbox
+        f.env.system.startDockBadge()
+        let dock = try #require(f.env.system.dockBadge)
+        #expect(dock.countSource === model.countSource)
+        await eventually(timeout: .seconds(15)) {
+            f.dock.label == DockBadgeModel.text(for: counts.importantUnread ?? 0)
+                && f.menuBar.count == DockBadgeModel.text(for: counts.inboxUnread)
+        }
+        #expect(dock.total == counts.importantUnread ?? 0 && model.total == counts.inboxUnread, "one feed, two modes")
     }
 
     @Test func theSwitchShowsAndRemovesTheItemAtOnceAndTheNextLaunchFollowsIt() async throws {
