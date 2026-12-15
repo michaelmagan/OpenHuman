@@ -116,7 +116,8 @@ private final class RowEventCounter {
         let groupsAfterLoad = model.groups
 
         // Local read on an unread row updates the row without recomputing date groups.
-        let unreadRow = try #require(model.rows.first(where: \.isUnread))
+        let firstUnread = model.rows.first(where: \.isUnread)
+        let unreadRow = try #require(firstUnread)
         model.markReadLocally(unreadRow.id, through: clock.now)
         #expect(model.row(for: unreadRow.id)?.isUnread == false)
         #expect(model.groupBuilds == buildsAfterLoad)
