@@ -289,7 +289,7 @@ private final class Flag: Sendable {
                 await gmail.failNext(.getMessage, with: .server(status: 503, message: nil))
             }
         }
-        #expect(await h.syncer.runBackfill() == .stopped("server"))
+        #expect(await h.syncer.runBackfill() == .stopped("server_503"))
         let failedCalls = recorder.calls(.getMessage).filter { $0.priority == .backfill }.count
         #expect(failedCalls == 1, "stops immediately on server failure instead of hammering the rest of the mailbox")
 

@@ -170,7 +170,7 @@ final class AskTestSource: MailDataSource, Sendable {
 
 @MainActor
 final class AskFixture {
-    static let work = AccountID(1)
+    nonisolated static let work = AccountID(1)
     static let personal = AccountID(2)
 
     let store: FakeMailStore

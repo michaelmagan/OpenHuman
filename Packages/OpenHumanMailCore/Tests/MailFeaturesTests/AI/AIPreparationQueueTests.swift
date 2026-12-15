@@ -232,7 +232,7 @@ import Testing
     }
 
     @Test func disabledJobKindsSkipLoadingThreadContext() async throws {
-        let settings = AISettings(draftReplies: .off, prepareInAdvance: true, backgroundTriage: false)
+        let settings = AISettings(draftReplies: .off, backgroundTriage: false, prepareInAdvance: true)
         let f = AskFixture(settings: settings)
         await f.loaded()
         try await f.store.set(AppSettings.aiSummarizeEveryConversation, false)
