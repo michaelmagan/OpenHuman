@@ -5,6 +5,7 @@ import SwiftUI
 struct SearchSheet: View {
     let phone: PhoneMail
     @FocusState private var focused: Bool
+    @State private var explained: ExplainedResult?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.touch) private var theme
 
@@ -13,9 +14,12 @@ struct SearchSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             field
+            SearchTokenChips(search: search)
+            SearchScopeBar(phone: phone)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    let suggestions = search.suggestions
+                    let suggestions = search.suggestions.filter { $0.group != .saved }
+                    if search.text.isEmpty { savedSection }
                     if !suggestions.isEmpty {
                         ForEach(suggestions) { suggestion in
                             Button { accept(suggestion) } label: { SuggestionRow(suggestion: suggestion) }
@@ -25,18 +29,20 @@ struct SearchSheet: View {
                     if phone.isSearching, let list = phone.list {
                         Rectangle().fill(theme.hairline).frame(height: theme.tokens.borderWidthHairline)
                             .padding(.vertical, theme.tokens.space2)
-                        if let summary = search.resultsSummary {
-                            Text(summary)
-                                .font(theme.date)
-                                .foregroundStyle(theme.textSecondary)
-                                .padding(.horizontal, theme.gutter)
-                                .padding(.bottom, theme.tokens.space2)
-                        }
+                        SearchResultsHeader(phone: phone)
                         ForEach(list.rows) { row in
                             Button { openResult(row.id) } label: {
                                 ThreadRowView(row: row, chips: [], location: list.location, formatting: phone.formatting)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                if let explanation = list.searchStatus?.explanations[row.id.rowID] {
+                                    Button { explained = ExplainedResult(id: row.id.rowID, subject: row.subject,
+                                                                         explanation: explanation) } label: {
+                                        Label("Why this result", systemImage: "questionmark.circle")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -45,12 +51,40 @@ struct SearchSheet: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(theme.window.ignoresSafeArea())
+        .sheet(item: $explained) { ExplainResultSheet(result: $0) }
         .onAppear { focused = !phone.isRendering }
         .task(id: search.text) { await search.refreshPeople() }
         .onDisappear {
             if !phone.isSearching { search.close() }
             phone.dismiss(.search)
         }
+    }
+
+    @ViewBuilder private var savedSection: some View {
+        let saved = Array(search.saved.searches.prefix(SearchSuggestions.maxSaved))
+        if !saved.isEmpty {
+            ForEach(saved) { item in
+                Button { open(item) } label: {
+                    SuggestionRow(symbol: "bookmark", title: item.name,
+                                 detail: item.name == item.query ? nil : item.query,
+                                 hint: SearchSuggestion.Group.saved.rawValue)
+                }
+                .buttonStyle(.plain)
+            }
+            if search.saved.searches.count > saved.count {
+                Button("All saved searches") { phone.present(.savedSearches) }
+                    .font(theme.body)
+                    .foregroundStyle(theme.textLink)
+                    .padding(.horizontal, theme.gutter)
+                    .frame(minHeight: 44)
+            }
+        }
+    }
+
+    private func open(_ saved: SavedSearch) {
+        search.text = saved.query
+        search.submit()
+        if phone.isSearching { dismiss() }
     }
 
     private var field: some View {
@@ -109,8 +143,25 @@ struct SearchSheet: View {
 }
 
 struct SuggestionRow: View {
-    let suggestion: SearchSuggestion
+    let symbol: String
+    let title: String
+    let detail: String?
+    let hint: String
     @Environment(\.touch) private var theme
+
+    init(suggestion: SearchSuggestion) {
+        self.symbol = Self.symbol(for: suggestion.kind)
+        self.title = suggestion.title
+        self.detail = suggestion.detail
+        self.hint = suggestion.group.rawValue
+    }
+
+    init(symbol: String, title: String, detail: String?, hint: String) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.hint = hint
+    }
 
     var body: some View {
         HStack(spacing: theme.tokens.space3) {
@@ -120,10 +171,10 @@ struct SuggestionRow: View {
                 .frame(width: 28)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(suggestion.title)
+                Text(title)
                     .font(theme.body)
                     .foregroundStyle(theme.textPrimary)
-                if let detail = suggestion.detail {
+                if let detail {
                     Text(detail)
                         .font(theme.snippet)
                         .foregroundStyle(theme.textSecondary)
@@ -136,16 +187,57 @@ struct SuggestionRow: View {
         .frame(minHeight: 48)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityHint(suggestion.group.rawValue)
+        .accessibilityHint(hint)
     }
 
-    private var symbol: String {
-        switch suggestion.kind {
+    private static func symbol(for kind: SearchSuggestion.Kind) -> String {
+        switch kind {
         case .recent: "clock.arrow.circlepath"
         case .person: "person"
         case .label: "tag"
         case .operator: "line.3.horizontal.decrease"
         case .saved: "bookmark"
         }
+    }
+}
+
+struct ExplainedResult: Identifiable {
+    let id: Int64
+    let subject: String
+    let explanation: SearchScoreExplanation
+}
+
+struct ExplainResultSheet: View {
+    let result: ExplainedResult
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.touch) private var theme
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    if let match = result.explanation.match { row("Match", match) }
+                    if let together = result.explanation.wordsTogether { row("Words together", together ? "Yes" : "No") }
+                }
+                Section("Ranking") {
+                    ForEach(result.explanation.parts, id: \.label) { part in
+                        row(part.label, part.points.formatted(.number.precision(.fractionLength(0...2))))
+                    }
+                }
+            }
+            .navigationTitle("Why this result")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func row(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).font(theme.body).foregroundStyle(theme.textPrimary)
+            Spacer(minLength: 0)
+            Text(value).font(theme.body).foregroundStyle(theme.textSecondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

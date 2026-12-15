@@ -14,7 +14,7 @@ struct InboxScreen: View {
                     PhoneStatusBanner(phone: phone, banner: banner)
                 }
                 if phone.isSearching {
-                    SearchResultsHeader(phone: phone)
+                    InboxSearchHeader(phone: phone)
                 } else if let title = phone.locationTitle {
                     LocationHeader(title: title) { phone.goToFirstTab() }
                 }
@@ -97,7 +97,7 @@ struct LocationHeader: View {
     }
 }
 
-struct SearchResultsHeader: View {
+struct InboxSearchHeader: View {
     let phone: PhoneMail
     @Environment(\.touch) private var theme
 
