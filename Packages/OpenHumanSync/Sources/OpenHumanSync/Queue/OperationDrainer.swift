@@ -398,16 +398,22 @@ public actor OperationDrainer {
     private func apply(_ decision: Decision, to ops: [OperationItem], report: inout PassReport) {
         let now = clock.now
         var completed = 0
+        // Why: a coalesced group shares one outcome, so it is recorded in one write transaction, not one per op
+        let completionErrors: [OperationID: any Error]
+        if case .complete(let outcome) = decision.disposition {
+            completionErrors = store.completeOperations(ops.map(\.id), outcome: outcome)
+        } else {
+            completionErrors = [:]
+        }
         for op in ops {
             switch decision.disposition {
-            case .complete(let outcome):
-                do {
-                    try store.complete(op.id, outcome: outcome)
-                    report.succeeded += 1
-                    completed += 1
-                } catch {
+            case .complete:
+                if let error = completionErrors[op.id] {
                     log.error("complete failed for op \(op.id.rawValue): \(AccountSyncer.code(error))")
                     completionFailed(op, at: now, report: &report)
+                } else {
+                    report.succeeded += 1
+                    completed += 1
                 }
             case let .retry(code, message, at, limit):
                 if op.attempts + 1 >= limit {

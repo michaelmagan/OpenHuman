@@ -37,13 +37,16 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         -> [ThreadRef])?
     let semanticArm: SemanticSearchArm?
     let searchRanking: (any SearchRankingSource)?
+    let searchRefresh: SearchRefresh
 
     public init(store: any Store, ensureBody: (@Sendable (MessageKey) async throws -> Void)? = nil,
                 attachmentFile: (@Sendable (MessageKey, AttachmentInfo) async throws -> URL)? = nil,
                 connectivity: (@Sendable () -> AsyncStream<[AccountID: ConnectivityState]>)? = nil,
                 syncProgress: (@Sendable () -> AsyncStream<[AccountID: String]>)? = nil,
-                onDemand: OnDemand? = nil, semantic: SemanticSearchArm? = nil, ranking: (any SearchRankingSource)? = nil) {
+                onDemand: OnDemand? = nil, semantic: SemanticSearchArm? = nil, ranking: (any SearchRankingSource)? = nil,
+                searchRefresh: SearchRefresh = SearchRefresh()) {
         self.store = store
+        self.searchRefresh = searchRefresh
         self.semanticArm = semantic
         self.searchRanking = ranking
         self.ensureBody = ensureBody

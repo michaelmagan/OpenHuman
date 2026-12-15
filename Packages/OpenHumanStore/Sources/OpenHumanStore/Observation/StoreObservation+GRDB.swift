@@ -51,6 +51,50 @@ extension MailStore {
                     }
                 }
             },
-            current: { do { return try writer.read(tracked) } catch { throw MailStore.mapError(error) } })
+            current: { do { return try writer.read(tracked) } catch { throw MailStore.mapError(error) } },
+            changes: { Self.changeEvents(tracked, writer: writer, id: id) })
+    }
+
+    // Why: a tracked observation runs its whole fetch again on the writer connection after every commit that touches
+    // its tables. This feed reads the value once, then reports each commit with an empty fetch on a reader, and
+    // GRDB's snapshot check at start still catches a commit made between that first read and the subscription.
+    // It tracks the whole database, so a write to an unrelated table also reports a change.
+    static func changeEvents<V: Sendable & Equatable>(_ fetch: @escaping @Sendable (Database) throws -> V,
+                                                       writer: any DatabaseWriter,
+                                                       id: String) -> AsyncThrowingStream<StoreObservation<V>.Event, Error> {
+        AsyncThrowingStream<StoreObservation<V>.Event, Error> { continuation in
+            ObservationRegistry.opened(id)
+            let task = Task {
+                do {
+                    let first = FirstFetch()
+                    let observation = ValueObservation.tracking(regions: [DatabaseRegion.fullDatabase]) {
+                        (db: Database) throws -> StoreObservation<V>.Event in
+                        guard first.take() else { return .changed }
+                        return .value(try fetch(db))
+                    }
+                    for try await event in observation.values(in: writer) { continuation.yield(event) }
+                    continuation.finish()
+                } catch is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: MailStore.mapError(error))
+                }
+            }
+            continuation.onTermination = { _ in
+                task.cancel()
+                ObservationRegistry.closed(id)
+            }
+        }
+    }
+}
+
+private final class FirstFetch: Sendable {
+    private let done = Mutex(false)
+
+    func take() -> Bool {
+        done.withLock { done in
+            defer { done = true }
+            return !done
+        }
     }
 }
