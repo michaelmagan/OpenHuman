@@ -1,0 +1,14 @@
+{
+  "id": "list.right-click-grouped",
+  "area": "Thread list",
+  "title": "Right-clicking a row under a date heading acts on that row",
+  "steps": [
+    "Launch Mail with -UseFakeData and open the Inbox",
+    "Right-click a conversation under the \"Yesterday\" heading (or any heading below the first) and choose Star or unstar",
+    "Right-click a date heading"
+  ],
+  "deepLink": null,
+  "expected": "The conversation you right-clicked becomes the cursor row and is starred; no other row changes. A date heading shows no menu.",
+  "requires": "fake",
+  "addedIn": "2026-12-11"
+}
