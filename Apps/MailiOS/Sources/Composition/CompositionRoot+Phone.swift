@@ -118,7 +118,8 @@ extension CompositionRoot {
                                                 navigationStore: PhoneLaunchScreen.current(arguments) == nil
                                                     ? navigationStore("fake", environment) : InMemoryNavigationStore(),
                                                 ai: AIServices.aiCenter(model: .fake, persistent: false,
-                                                                        environment: environment))))
+                                                                        environment: environment),
+                                                calendar: CalendarEnvironment.fakeCalendar(arguments: arguments))))
         case .fixtureStore:
             do {
                 let (store, _) = try FixtureStoreSeeder.makeStore(corpus: .make())

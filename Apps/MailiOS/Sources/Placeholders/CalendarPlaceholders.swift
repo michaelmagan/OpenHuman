@@ -5,24 +5,6 @@ import SwiftUI
 
 // Placeholder. Replace this file with the real implementation; keep the type names, initializers and signatures.
 
-struct CalendarScreen: View {
-    let phone: PhoneMail
-
-    var body: some View { ComingSoonSheet(title: "Calendar") }
-}
-
-struct CalendarConnectCard: View {
-    let phone: PhoneMail
-
-    var body: some View { ComingSoonSheet(title: "Connect Google Calendar") }
-}
-
-struct CalendarSourcesSheet: View {
-    let phone: PhoneMail
-
-    var body: some View { ComingSoonSheet(title: "Calendars") }
-}
-
 struct EventDetailSheet: View {
     let phone: PhoneMail
     let event: PhoneEventRef
