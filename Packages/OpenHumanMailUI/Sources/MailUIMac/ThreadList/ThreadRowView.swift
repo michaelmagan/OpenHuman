@@ -235,8 +235,10 @@ public final class ThreadRowView: NSTableCellView {
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
         if let band = frames.actions {
             NSGraphicsContext.saveGraphicsState()
-            NSRectClip(rtl ? NSRect(x: band.maxX, y: 0, width: max(0, width - band.maxX), height: height)
-                           : NSRect(x: 0, y: 0, width: max(0, band.minX), height: height))
+            NSGraphicsContext.current?.cgContext.clip(
+                to: rtl ? NSRect(x: band.maxX, y: 0, width: max(0, width - band.maxX), height: height)
+                        : NSRect(x: 0, y: 0, width: max(0, band.minX), height: height)
+            )
             if let sender = frames.sender, let text = drawnSender() { text.draw(with: sender, options: options, context: nil) }
             if let line = frames.line, let text = drawnLine(frames) { text.draw(with: line, options: options, context: nil) }
             NSGraphicsContext.restoreGraphicsState()
