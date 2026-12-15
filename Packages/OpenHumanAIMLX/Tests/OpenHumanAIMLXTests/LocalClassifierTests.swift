@@ -407,3 +407,76 @@ func sampleClassificationInput(subject: String = "Spring sale", body: String = "
         #expect(chosen.classifier == .appleModel && chosen.selectedLocalModel == nil)
     }
 }
+
+final class ClassifierHintProbe: AIProvider, Sendable {
+    let id: AIProviderID = .local("hint-probe")
+    let displayName = "Hint probe"
+    private let opened = Mutex(0)
+    private let recorded = Mutex<[(atRun: AISchedulingHint, inProducer: AISchedulingHint)]>([])
+
+    var opens: Int { opened.withLock { $0 } }
+    var hints: [AISchedulingHint] { recorded.withLock { $0.flatMap { [$0.atRun, $0.inProducer] } } }
+
+    func capabilities() async -> AICapabilities { .fake(contextTokens: 4_096) }
+    func availability() async -> AIAvailability { .available }
+    func countTokens(_ text: String) async -> Int { TokenHeuristic.count(text) }
+
+    func run(_ request: AIRequest) -> AsyncThrowingStream<AIEvent, Error> {
+        let atRun = AISchedulingHint.current
+        opened.withLock { $0 += 1 }
+        let answer = request.output.maxTokens == PromptedClassifier.autoLabelMaxTokens
+            ? #"{"category":"news"}"#
+            : #"{"category":"fyi","priority":1,"reason":"Information only."}"#
+        let id = self.id
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                let inProducer = AISchedulingHint.current
+                self.recorded.withLock { $0.append((atRun, inProducer)) }
+                do {
+                    for try await event in FakeAIProvider.stream(.text(answer), providerID: id) { continuation.yield(event) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+@Suite struct LocalClassifierSchedulingTests {
+    @Test func bothClassifierRequestsAreBackgroundWorkEvenWhenTheCallerIsInteractive() async throws {
+        let probe = ClassifierHintProbe()
+        let classifier = try #require(PromptedClassifier(wrapping: probe))
+        try await AISchedulingHint.$current.withValue(.interactive) {
+            let triage = try await classifier.classify(sampleClassificationInput())
+            #expect(triage.category == .fyi)
+            #expect(try await classifier.autoLabel(sampleClassificationInput()) == .news)
+        }
+        #expect(probe.opens == 2)
+        #expect(probe.hints == [.background, .background, .background, .background])
+        #expect(AISchedulingHint.current == .interactive)
+    }
+
+    @Test func aCancelledClassificationOpensNoStream() async throws {
+        let probe = ClassifierHintProbe()
+        let classifier = try #require(PromptedClassifier(wrapping: probe))
+        let outcomes = await Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            let triage = await isCancellation { _ = try await classifier.classify(sampleClassificationInput()) }
+            let label = await isCancellation { _ = try await classifier.autoLabel(sampleClassificationInput()) }
+            return [triage, label]
+        }.value
+        #expect(outcomes == [true, true])
+        #expect(probe.opens == 0)
+    }
+}
+
+private func isCancellation(_ body: () async throws -> Void) async -> Bool {
+    do {
+        try await body()
+        return false
+    } catch {
+        return error is CancellationError
+    }
+}
