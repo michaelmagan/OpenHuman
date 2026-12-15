@@ -142,11 +142,11 @@ final class GoogleCalendarSession: CalendarConnecting, Sendable {
 
     static let broaderProblem = "Google gave Mail more calendar access than it asked for, so Mail stopped using it. "
         + "Reconnect to give exactly what Mail asks for."
-    static let unusableProblem = "The calendar access stored on this Mac isn't one Mail can use. Reconnect."
+    static let unusableProblem = "The calendar access stored on \(DeviceWording.thisDevice) isn't one Mail can use. Reconnect."
     static let revokedProblem = "Google no longer accepts Mail's calendar access (it was removed or expired). Reconnect."
-    static let clientGoneProblem = "The Google client this calendar connected with isn't on this Mac any more. Import its "
+    static let clientGoneProblem = "The Google client this calendar connected with isn't on \(DeviceWording.thisDevice) any more. Import its "
         + "file again, or reconnect with another client."
-    static let goneProblem = "Mail's calendar access is no longer on this Mac. Reconnect."
+    static let goneProblem = "Mail's calendar access is no longer on \(DeviceWording.thisDevice). Reconnect."
 
     static func problem(_ reason: ReauthReason) -> String {
         switch reason {
@@ -250,7 +250,7 @@ final class GoogleCalendarSession: CalendarConnecting, Sendable {
             try await credentials.signOut(account)
         } catch {
             Log(.oauth).error("calendar token could not be deleted (\(String(describing: type(of: error))))")
-            throw CalendarError.failed("Mail couldn't remove its calendar access from this Mac. Try again.")
+            throw CalendarError.failed("Mail couldn't remove its calendar access from \(DeviceWording.thisDevice). Try again.")
         }
         Log(.oauth).notice("calendar disconnected locally; nothing was revoked at Google")
         Log(.calendar).notice("\(label): calendar disconnected on this Mac; nothing was revoked at Google")

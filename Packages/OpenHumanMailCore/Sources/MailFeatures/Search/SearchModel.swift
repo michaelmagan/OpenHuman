@@ -38,7 +38,7 @@ public struct UserDefaultsRecentSearchesStore: RecentSearchesStoring {
 
 public struct SearchCoverageNotice: Sendable, Equatable {
     public static let searchGmailTitle = "Search Gmail"
-    public static let searchGmailHint = "Asks Gmail for matching mail that is not on this Mac yet. Nothing in Gmail changes."
+    public static let searchGmailHint = "Asks Gmail for matching mail that is not on \(DeviceWording.thisDevice) yet. Nothing in Gmail changes."
 
     public let text: String
     public let offersGmailSearch: Bool
@@ -75,7 +75,7 @@ public struct SearchCoverageNotice: Sendable, Equatable {
 
     static func phrase(_ reason: SearchIncompleteness) -> String {
         switch reason {
-        case .olderMailNotLocal: "older mail isn't on this Mac yet"
+        case .olderMailNotLocal: "older mail isn't on \(DeviceWording.thisDevice) yet"
         case .bodiesNotDownloaded(let messages):
             messages == 1 ? "1 message isn't fully downloaded yet"
                 : "\(messages.formatted()) messages aren't fully downloaded yet"

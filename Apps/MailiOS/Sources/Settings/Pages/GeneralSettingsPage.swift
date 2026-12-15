@@ -58,6 +58,7 @@ struct GeneralSettingsPage: View {
             } footer: {
                 Text(ComposeTextSettings.protectedNote)
             }
+            Section("Swipes") { SwipeActionPickers() }
             Section("Inbox") {
                 Picker("Tab counts", selection: binding(model.tabCounts)) {
                     ForEach(TabCountMode.allCases, id: \.self) { Text(GeneralSettingsModel.tabCountTitle($0)).tag($0) }

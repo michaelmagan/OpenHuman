@@ -112,7 +112,7 @@ public final class GeneralSettingsModel {
 
     public static let bodyCapChoices = BodyDownloadEstimate.capChoices
     public static func bodyCapTitle(_ cap: Int?) -> String { cap.map { "\($0.formatted(.number)) messages" } ?? "No limit" }
-    public static let downloadBodiesNote = "Keeps a copy of message text on this Mac so search finds words inside "
+    public static let downloadBodiesNote = "Keeps a copy of message text on \(DeviceWording.thisDevice) so search finds words inside "
         + "messages, not only subjects and senders. It downloads slowly, newest first, and pauses while you work."
     public var bodyDiskNote: String { BodyDownloadEstimate.note(cap: bodyMax.value) }
 

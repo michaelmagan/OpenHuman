@@ -518,8 +518,8 @@ public final class ComposeSession: Identifiable {
         if !files.isEmpty { attach(files) }
         let missing = wanted.count - files.count
         if missing > 0 {
-            notice = Notice(.error, missing == 1 ? String(localized: "One of the snippet's files isn't on this Mac.")
-                                                 : String(localized: "\(missing) of the snippet's files aren't on this Mac."))
+            notice = Notice(.error, missing == 1 ? String(localized: "One of the snippet's files isn't on \(DeviceWording.thisDevice).")
+                                                 : String(localized: "\(missing) of the snippet's files aren't on \(DeviceWording.thisDevice)."))
         }
         return missing
     }

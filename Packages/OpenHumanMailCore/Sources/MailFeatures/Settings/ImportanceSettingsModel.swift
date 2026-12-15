@@ -303,7 +303,7 @@ public final class ImportanceSettingsModel {
     nonisolated public static let sendsToGmailTitle = "Tell Gmail when I move mail"
     nonisolated public static let sendsToGmailDetail = "Move to Important, Move to Other, Mark important and Not important "
         + "also set or clear Gmail's Important mark on that conversation's messages. Undo puts both back. Off: only this "
-        + "Mac changes."
+        + "\(DeviceWording.device) changes."
 
     nonisolated public static var emptyText: String {
         func key(_ id: ActionID) -> String {
@@ -408,7 +408,7 @@ public final class ImportanceSettingsModel {
     }
 
     nonisolated static func conversationName(_ threadID: String, subjects: [String: String]) -> String {
-        guard let subject = subjects[threadID] else { return "a conversation not on this Mac" }
+        guard let subject = subjects[threadID] else { return "a conversation not on \(DeviceWording.thisDevice)" }
         return subject.isEmpty ? "(no subject)" : subject
     }
 

@@ -7,6 +7,7 @@ import SwiftUI
 struct PrivacySettingsPage: View {
     let phone: PhoneMail
     @State private var model: PrivacySettingsModel
+    @State private var lock = AppLockModel.shared
     @Environment(\.touch) private var theme
 
     init(phone: PhoneMail) {
@@ -16,6 +17,20 @@ struct PrivacySettingsPage: View {
 
     var body: some View {
         Form {
+            Section {
+                Toggle("Require Face ID", isOn: Binding(get: { lock.isEnabled },
+                                                        set: { value in Task { await lock.setEnabled(value) } }))
+                    .accessibilityIdentifier("settings.privacy.appLock")
+                if lock.isEnabled {
+                    Picker("Ask", selection: Binding(get: { lock.delay }, set: { lock.setDelay($0) })) {
+                        ForEach(AppLockDelay.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            } header: {
+                Text("App lock")
+            } footer: {
+                Text(lock.message ?? "Uses Face ID, or your passcode when Face ID is unavailable.")
+            }
             if model.accounts.count > 1 {
                 Section {
                     Picker("Account", selection: $model.account) {

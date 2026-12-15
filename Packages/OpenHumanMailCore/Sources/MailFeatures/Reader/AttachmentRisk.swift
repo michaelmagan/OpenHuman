@@ -1,4 +1,5 @@
 import Foundation
+import MailModel
 
 public enum AttachmentRisk: Sendable, Hashable {
     case runsCode
@@ -37,10 +38,10 @@ extension ReaderFormatting {
         let onDisk = file.flatMap { AttachmentRisk.of(filename: $0.lastPathComponent) }
         guard let risk = AttachmentRisk.of(filename: filename) ?? onDisk else { return nil }
         let what = switch risk {
-        case .runsCode: "This file can run programs on your Mac."
-        case .installer: "This file installs software on your Mac."
+        case .runsCode: "This file can run programs on \(DeviceWording.yourDevice)."
+        case .installer: "This file installs software on \(DeviceWording.yourDevice)."
         case .diskImage: "This disk image can contain apps."
-        case .changesSettings: "This file can change your Mac's settings."
+        case .changesSettings: "This file can change \(DeviceWording.yourDevice)'s settings."
         case .opensLocation: "This file opens a web address or another file."
         }
         return AttachmentWarning(title: "Open “\(safeFilename(filename))”?",

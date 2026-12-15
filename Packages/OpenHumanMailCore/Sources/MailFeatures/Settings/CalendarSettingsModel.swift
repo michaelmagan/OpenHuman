@@ -17,11 +17,11 @@ public final class CalendarSettingsModel {
         + "has no connection to Google, so the calendar sidebar and its shortcuts are not shown."
     public static let connectNote = "Turning this on opens Google in your browser to let Mail read this account's calendar "
         + "(events and free/busy) and create events. It is asked for on its own: your Gmail sign-in and its "
-        + "permission don't change. Turning it off deletes Mail's calendar access on this Mac; nothing is revoked at Google."
+        + "permission don't change. Turning it off deletes Mail's calendar access on \(DeviceWording.thisDevice); nothing is revoked at Google."
     public static let createNote = "Nothing is created until you press Create event. An event that emails its attendees waits a few seconds first, so Undo "
         + "(⌘Z) can stop it; any other can be undone (deleted) in the same few seconds."
-    public static let zoneNote = "Shown beside every time in the calendar sidebar and in the event draft. Stored on this Mac."
-    public static let meetNote = "Google Meet only. Each draft has its own switch; this is where it starts. Stored on this Mac."
+    public static let zoneNote = "Shown beside every time in the calendar sidebar and in the event draft. Stored on \(DeviceWording.thisDevice)."
+    public static let meetNote = "Google Meet only. Each draft has its own switch; this is where it starts. Stored on \(DeviceWording.thisDevice)."
     public static let reconnectText = "Google stopped accepting Mail's calendar access. Turn this on to connect again."
 
     public let secondTimeZone: StoredSetting<String?>
@@ -34,7 +34,7 @@ public final class CalendarSettingsModel {
     public let schedulingLink: StoredSetting<String?>
     public let suggestReplyTimes: StoredSetting<Bool>
     public let offerMoves: StoredSetting<Bool>
-    public static let schedulingNote = "Times are suggested from your calendar on this Mac. Replies open as drafts; "
+    public static let schedulingNote = "Times are suggested from your calendar on \(DeviceWording.thisDevice). Replies open as drafts; "
         + "nothing is sent for you. Moving a meeting waits a few seconds so Undo can stop it, and Google emails its "
         + "attendees."
     public static let linkNote = "Your own booking page, added to suggested-times replies. Mail never makes one up."

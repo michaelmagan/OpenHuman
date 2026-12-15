@@ -94,7 +94,7 @@ public final class SignInModel {
     }
 
     public static let appName = OHIdentifiers.productName
-    public static let readySentence = "Sign in to use your Gmail on this Mac."
+    public static let readySentence = "Sign in to use your Gmail on \(DeviceWording.thisDevice)."
     public static let needsClientSentence = "Set up Google once to use Gmail here."
     public static let importFullFileSentence = "Import the full Google client file to sign in."
     public static let environmentWithoutSecretSentence = "Use the full client file, then open Mail again."
@@ -104,7 +104,7 @@ public final class SignInModel {
     public static let signedInSentence = "Signed in."
     public static let keychainSyncNote = "Your sign-in is kept in your Keychain and syncs through iCloud Keychain if you "
         + "have it turned on."
-    public static let keychainLocalNote = "Your sign-in is kept in this Mac's Keychain."
+    public static let keychainLocalNote = "Your sign-in is kept in \(DeviceWording.thisDevice)'s Keychain."
 
     public static func keychainNote(syncs: Bool) -> String { syncs ? Self.keychainSyncNote : Self.keychainLocalNote }
 

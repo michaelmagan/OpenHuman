@@ -179,7 +179,7 @@ public final class AppModel {
             removed: { [weak self] account in await self?.accountRemoved(account) })
     }
 
-    static let signedOutNotice = "Signed out and removed from this Mac; nothing changed in Gmail."
+    static let signedOutNotice = "Signed out and removed from \(DeviceWording.thisDevice); nothing changed in Gmail."
 
     private func accountRemoved(_ account: AccountID) async {
         guard let live, case .mail(let environment) = screen else { return }

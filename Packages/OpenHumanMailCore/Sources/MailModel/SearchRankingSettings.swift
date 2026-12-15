@@ -93,7 +93,7 @@ public struct SearchRankingWeights: Codable, Sendable, Hashable {
             case .text: "Points for how well the words match anywhere, more when they appear together."
             case .meaning: "Points for smart search's related results (when smart search is on)."
             case .recency: "Points for newer mail."
-            case .clicks: "Points for conversations you opened from search on this Mac."
+            case .clicks: "Points for conversations you opened from search on \(DeviceWording.thisDevice)."
             case .contacts: "Points for people you send mail to."
             case .halfLifeDays: "Mail this many days old gets half the recency points."
             case .clickHalfLifeDays: "An open from search counts half after this many days."

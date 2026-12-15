@@ -124,7 +124,7 @@ public final class SignInBroker: ExternalBrowser, SignInBrowsing, Sendable {
         guard GoogleConsentLink.isValid(pending.url) else { throw SignInBrowserError("That isn't Google's sign-in page.") }
         if let browser {
             guard let app = await platform.browsers().first(where: { $0.id == browser }) else {
-                throw SignInBrowserError("That browser isn't on this Mac any more. Pick another one.")
+                throw SignInBrowserError("That browser isn't on \(DeviceWording.thisDevice) any more. Pick another one.")
             }
             do { try await platform.openWith(pending.url, app) } catch {
                 throw SignInBrowserError("\(app.name) didn't open. Pick another browser, or copy the link.")

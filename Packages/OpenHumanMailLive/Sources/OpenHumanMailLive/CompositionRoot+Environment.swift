@@ -19,11 +19,11 @@ public enum CompositionRoot {
     }
 
     static let storeBusyTitle = "Another copy of OpenHuman Mail is using your mail"
-    static let storeNoticeTitle = "Mail couldn't open the mail on this Mac"
+    static let storeNoticeTitle = "Mail couldn't open the mail on \(DeviceWording.thisDevice)"
 
     static func storeNoticeMessage(_ error: any Error) -> String {
         if case StoreError.schemaTooNew = error {
-            return "A newer version of Mail last used the mail on this Mac. Install the newest version of Mail."
+            return "A newer version of Mail last used the mail on \(DeviceWording.thisDevice). Install the newest version of Mail."
         }
         return "Quit and open Mail again. Your Gmail is unchanged."
     }
@@ -66,7 +66,7 @@ public enum CompositionRoot {
         return String(repeating: "0", count: 16 - hex.count) + hex
     }
 
-    public static let storeRebuildTitle = "Mail needs to rebuild the mail on this Mac"
+    public static let storeRebuildTitle = "Mail needs to rebuild the mail on \(DeviceWording.thisDevice)"
     public static let storeRebuildMessage = "This development build keeps mail in a new format, so the next time Mail opens it "
         + "starts over with an empty copy: you sign in again and your mail downloads again. The current copy is kept as a "
         + "backup (mail.sqlite.pre-erase-… in Mail's folder); splits, snippets, reminders and changes not yet sent to "

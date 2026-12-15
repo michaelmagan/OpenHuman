@@ -163,10 +163,10 @@ final class ImportanceMover {
         case (false, true, false): "Moved to Other"
         case (true, false, false): "Marked important"
         case (false, false, false): "Marked not important"
-        case (true, true, true): "Moved to Important on this Mac"
-        case (false, true, true): "Moved to Other on this Mac"
-        case (true, false, true): "Marked important on this Mac"
-        case (false, false, true): "Marked not important on this Mac"
+        case (true, true, true): "Moved to Important on \(DeviceWording.thisDevice)"
+        case (false, true, true): "Moved to Other on \(DeviceWording.thisDevice)"
+        case (true, false, true): "Marked important on \(DeviceWording.thisDevice)"
+        case (false, false, true): "Marked not important on \(DeviceWording.thisDevice)"
         }
     }
 
@@ -174,7 +174,7 @@ final class ImportanceMover {
         toImportant ? "Couldn't move to Important" : "Couldn't move to Other"
     }
 
-    nonisolated static let labelsNotSyncedText = "Moved on this Mac only: Gmail's labels haven't finished syncing, "
+    nonisolated static let labelsNotSyncedText = "Moved on \(DeviceWording.thisDevice) only: Gmail's labels haven't finished syncing, "
         + "so its Important mark wasn't changed."
 
     nonisolated static func ruleWinsText(_ explanation: ImportanceExplanation, gmail: Bool?) -> String {

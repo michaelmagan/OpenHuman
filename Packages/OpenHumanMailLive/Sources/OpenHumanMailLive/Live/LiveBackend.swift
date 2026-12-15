@@ -148,7 +148,7 @@ public final class LiveBackend {
         return String(describing: type(of: error))
     }
 
-    nonisolated static let signInAgainNotice = "Mail needs you to sign in again on this Mac. Your mail here is kept."
+    nonisolated static let signInAgainNotice = "Mail needs you to sign in again on \(DeviceWording.thisDevice). Your mail here is kept."
 
     nonisolated static let writeAccessNotice = "To make changes, sign in again and allow Mail to change your mail."
 

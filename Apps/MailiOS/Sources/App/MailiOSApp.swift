@@ -11,6 +11,7 @@ struct MailiOSApp: App {
     @MainActor static let app = CompositionRoot.makeApp()
     @MainActor static let themes = ThemeStore(preferencesStore: PhoneThemes.preferencesStore())
     @Environment(\.scenePhase) private var scenePhase
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
 
     init() {
         SystemFeature.appLaunched()

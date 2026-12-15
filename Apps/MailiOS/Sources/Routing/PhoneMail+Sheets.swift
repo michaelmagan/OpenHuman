@@ -38,9 +38,20 @@ extension PhoneMail {
 
     /// Called by the sheet host when a presentation finished dismissing.
     func sheetDidDismiss() {
-        guard sheet == nil, let queued = queuedSheet else { return }
+        guard sheet == nil else { return }
+        if let work = dismissalWork {
+            dismissalWork = nil
+            work()
+        }
+        guard let queued = queuedSheet else { return }
         queuedSheet = nil
         sheet = queued
+    }
+
+    /// Runs `work` when the root presentation has finished dismissing, for a destination that must present from
+    /// the shell (the composer) while a full-screen cover is still up.
+    func afterDismissal(_ work: @escaping @MainActor () -> Void) {
+        dismissalWork = work
     }
 
     func isShowing(_ kind: PhoneSheet.Kind) -> Bool { sheet?.kind == kind }

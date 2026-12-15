@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanCore
+import MailModel
 
 public enum TimePickerKind: String, Sendable, Hashable, CaseIterable {
     case snooze, remind, sendLater
@@ -14,10 +15,10 @@ public enum TimePickerKind: String, Sendable, Hashable, CaseIterable {
 
     public var footer: String {
         switch self {
-        case .snooze: "Comes back to your inbox. Syncs to your other Mac."
-        case .remind: "Reminders stay on this Mac."
+        case .snooze: "Comes back to your inbox. Syncs to \(DeviceWording.yourOtherDevices)."
+        case .remind: "Reminders stay on \(DeviceWording.thisDevice)."
         case .sendLater:
-            "Sends from whichever of your Macs is open. If they're all asleep, it sends as soon as one wakes, up to 24 hours late; after that it asks you first."
+            "Sends from whichever of \(DeviceWording.yourDevices) is open. If they're all asleep, it sends as soon as one wakes, up to 24 hours late; after that it asks you first."
         }
     }
 }

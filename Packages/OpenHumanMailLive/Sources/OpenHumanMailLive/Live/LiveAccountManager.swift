@@ -276,7 +276,7 @@ public final class LiveAccountManager: AccountManaging {
 
     private let lastImportSync = Mutex<OAuthClientSyncState?>(nil)
 
-    static let clientNotSyncedNote = "Couldn't sync this client to iCloud. It's saved on this Mac, so you can sign in."
+    static let clientNotSyncedNote = "Couldn't sync this client to iCloud. It's saved on \(DeviceWording.thisDevice), so you can sign in."
 
     public func oauthClientImportNote() async -> String? {
         lastImportSync.withLock { $0 } == .unavailable ? Self.clientNotSyncedNote : nil
@@ -311,7 +311,7 @@ public final class LiveAccountManager: AccountManaging {
 
     static func clientNotSaved(_ failure: OAuthClientSaveError) -> String {
         let code = failure.status.map { " (Keychain error \($0))" } ?? ""
-        return "Mail couldn't save this client in the Keychain on this Mac\(code). Quit and open Mail again, then "
+        return "Mail couldn't save this client in the Keychain on \(DeviceWording.thisDevice)\(code). Quit and open Mail again, then "
             + "import the file again."
     }
 
@@ -327,7 +327,7 @@ public final class LiveAccountManager: AccountManaging {
 
     public func selectOAuthClient(_ id: OAuthClientSummary.ID?) async throws {
         if let id, !knownClients().contains(where: { $0.registryKey == id }) {
-            throw AccountSetupError(.clientMissing, "That sign-in client is no longer on this Mac. Import its file again.")
+            throw AccountSetupError(.clientMissing, "That sign-in client is no longer on \(DeviceWording.thisDevice). Import its file again.")
         }
         selectedClientKey.withLock { $0 = id }
         publishClientStatus()
@@ -381,7 +381,7 @@ public final class LiveAccountManager: AccountManaging {
 
     public func setOAuthClientSync(_ id: OAuthClientSummary.ID, enabled: Bool) async throws {
         guard knownClients().contains(where: { $0.registryKey == id }), vault.entry(key: id) != nil else {
-            throw AccountSetupError(.failed, "That sign-in client isn't stored on this Mac.")
+            throw AccountSetupError(.failed, "That sign-in client isn't stored on \(DeviceWording.thisDevice).")
         }
         do {
             try vault.setSynchronizable(key: id, enabled)
@@ -413,7 +413,7 @@ public final class LiveAccountManager: AccountManaging {
 
     public func setSignInSync(_ account: AccountID, enabled: Bool) async throws {
         guard let tokenSync, let item = try? store.accounts().first(where: { $0.id == account }) else {
-            throw AccountSetupError(.failed, "That account's sign-in isn't stored on this Mac.")
+            throw AccountSetupError(.failed, "That account's sign-in isn't stored on \(DeviceWording.thisDevice).")
         }
         do {
             try tokenSync.setSyncEnabled(enabled, account: item.email)
@@ -475,7 +475,7 @@ public final class LiveAccountManager: AccountManaging {
 
     public func removeOAuthClient(_ id: OAuthClientSummary.ID) async throws {
         guard let usage = await oauthClientUsage().first(where: { $0.id == id }) else {
-            throw AccountSetupError(.failed, "That sign-in client is no longer on this Mac.")
+            throw AccountSetupError(.failed, "That sign-in client is no longer on \(DeviceWording.thisDevice).")
         }
         var emails: [AccountID: String] = [:]
         for item in (try? store.accounts()) ?? [] { emails[item.id] = item.email }
@@ -502,7 +502,7 @@ public final class LiveAccountManager: AccountManaging {
     public func replaceOAuthClient(_ id: OAuthClientSummary.ID, json: Data) async throws {
         let parsed = try Self.inspectedClient(json)
         guard knownClients().contains(where: { $0.registryKey == id }) else {
-            throw AccountSetupError(.failed, "That sign-in client is no longer on this Mac.")
+            throw AccountSetupError(.failed, "That sign-in client is no longer on \(DeviceWording.thisDevice).")
         }
         guard parsed.registryKey == id else {
             throw AccountSetupError(.refused, "That file is for another client (…\(parsed.shortID)). Nothing was changed.")
@@ -520,10 +520,10 @@ public final class LiveAccountManager: AccountManaging {
 
     public func moveAccount(_ account: AccountID, toOAuthClient id: OAuthClientSummary.ID) async throws {
         guard let item = try? store.accounts().first(where: { $0.id == account }) else {
-            throw AccountSetupError(.failed, "That account is no longer on this Mac.")
+            throw AccountSetupError(.failed, "That account is no longer on \(DeviceWording.thisDevice).")
         }
         guard let client = knownClients().first(where: { $0.registryKey == id }) else {
-            throw AccountSetupError(.clientMissing, "That sign-in client is no longer on this Mac. Import its file again.")
+            throw AccountSetupError(.clientMissing, "That sign-in client is no longer on \(DeviceWording.thisDevice). Import its file again.")
         }
         if let session {
             do {
@@ -664,7 +664,7 @@ public final class LiveAccountManager: AccountManaging {
 
     private func remove(_ account: AccountID, includingSharedSignIn: Bool) async throws {
         guard let item = try? store.accounts().first(where: { $0.id == account }) else {
-            throw AccountSetupError(.failed, "That account is no longer on this Mac.")
+            throw AccountSetupError(.failed, "That account is no longer on \(DeviceWording.thisDevice).")
         }
         if includingSharedSignIn, let tokenSync {
             do {
@@ -687,7 +687,7 @@ public final class LiveAccountManager: AccountManaging {
             }
         } catch {
             Log(.oauth).error("account \(account.rawValue): sign-out failed (\(String(describing: type(of: error))))")
-            throw AccountSetupError(.failed, "Mail couldn't remove this account from this Mac. Try again.")
+            throw AccountSetupError(.failed, "Mail couldn't remove this account from \(DeviceWording.thisDevice). Try again.")
         }
         if let session { await session.forgetInWindow(account, item.email) }
         Log(.oauth).notice("account \(account.rawValue): signed out; local data removed, nothing changed in Gmail")

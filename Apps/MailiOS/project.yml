@@ -48,7 +48,8 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIBackgroundModes: [fetch, processing]
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
@@ -59,6 +60,7 @@ targets:
         NSCameraUsageDescription: Attach photos and video you take.
         NSPhotoLibraryUsageDescription: Attach photos and video from your library.
         NSContactsUsageDescription: Suggest names and addresses as you type.
+        NSFaceIDUsageDescription: Unlock your mail with Face ID.
         ITSAppUsesNonExemptEncryption: false
         OHGitCommit: $(OH_GIT_COMMIT)
         OHReleaseChannel: $(OH_RELEASE_CHANNEL)

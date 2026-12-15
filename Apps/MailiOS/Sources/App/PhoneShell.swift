@@ -10,6 +10,8 @@ struct PhoneShell: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var lockWindow = AppLockWindow()
+    private let lock = AppLockModel.shared
 
     init(environment: AppEnvironment) {
         _phone = State(initialValue: PhoneMail(environment: environment))
@@ -64,6 +66,8 @@ struct PhoneShell: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { phone.router.persist() }
         }
+        .onChange(of: scenePhase, initial: true) { _, phase in lock.scenePhaseChanged(phase) }
+        .onChange(of: lock.isCovered, initial: true) { _, covered in lockWindow.update(covered: covered, lock: lock) }
         .onChange(of: theme.resolved, initial: true) { _, resolved in
             phone.useTheme(resolved.tokens, appearance: resolved.appearance)
         }

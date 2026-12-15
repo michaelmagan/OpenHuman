@@ -36,7 +36,7 @@ public struct ThreadListEmptyState: Sendable, Equatable {
         switch state {
         case .failed:
             return ThreadListEmptyState(style: .failure, title: String(localized: "Couldn't load conversations."),
-                                        subtitle: String(localized: "The mail on this Mac couldn't be read. Try again in a moment."),
+                                        subtitle: String(localized: "The mail on \(DeviceWording.thisDevice) couldn't be read. Try again in a moment."),
                                         detail: offlineDetail)
         case .loading:
             return loadingShown ? ThreadListEmptyState(style: .progress, title: String(localized: "Loading…")) : ThreadListEmptyState(style: .blank)
@@ -58,7 +58,7 @@ public struct ThreadListEmptyState: Sendable, Equatable {
             let key = ActionCatalog.descriptor(.remind)?.shortcutHint ?? "H"
             result = ThreadListEmptyState(style: .message,
                                           title: String(localized: "No reminders. Press \(key) on a conversation to set one."),
-                                          detail: String(localized: "Reminders stay on this Mac."))
+                                          detail: String(localized: "Reminders stay on \(DeviceWording.thisDevice)."))
         case .system(.waiting):
             result = ThreadListEmptyState(style: .message, title: String(localized: "Nothing waiting for a reply."),
                                           subtitle: String(localized: "Conversations where you wrote last show here until someone answers."))

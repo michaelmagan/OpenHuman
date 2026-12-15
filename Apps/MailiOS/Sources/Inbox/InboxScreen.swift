@@ -22,6 +22,7 @@ struct InboxScreen: View {
                 } else {
                     if phone.isSearching {
                         InboxSearchHeader(phone: phone)
+                        SearchResultsHeader(phone: phone)
                     } else if let title = phone.locationTitle {
                         LocationHeader(title: title) { phone.goToFirstTab() }
                     }
@@ -192,11 +193,6 @@ struct InboxSearchHeader: View {
                     .foregroundStyle(theme.textPrimary)
                     .lineLimit(2)
                     .accessibilityAddTraits(.isHeader)
-                if let summary = phone.search.resultsSummary {
-                    Text(summary)
-                        .font(theme.date)
-                        .foregroundStyle(theme.textSecondary)
-                }
             }
             Spacer()
             Button("Edit") { phone.present(.search) }

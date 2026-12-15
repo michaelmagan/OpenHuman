@@ -477,7 +477,7 @@ public final class ThreadActionHandler: ActionHandler {
         guard hasAddress else { return "Unsubscribe request sent" }
         let number = capped ? "\(count)+" : "\(count)"
         var text = "Unsubscribe request sent. \(number) \(count == 1 ? "conversation" : "conversations") from this sender "
-            + "on this Mac."
+            + "on \(DeviceWording.thisDevice)."
         if leftOut > 0 { text += " Trash leaves out \(leftOut) you're part of." }
         return text
     }

@@ -120,7 +120,7 @@ final class LiveInboxCalendar: CalendarConnecting, Sendable {
         }
         guard let client, client != ownClientKey else { return try await primary.connect() }
         guard let other = alternate(client) else {
-            throw CalendarError.refused("That Google client is no longer on this Mac. Import its file again in "
+            throw CalendarError.refused("That Google client is no longer on \(DeviceWording.thisDevice). Import its file again in "
                 + "Settings › Accounts. Nothing was stored.")
         }
         try await other.connect()

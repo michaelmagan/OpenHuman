@@ -34,7 +34,7 @@ public enum IntentError: Error, Equatable, Sendable, CustomStringConvertible, Cu
         case .nothingGiven: "No conversations were given. Nothing was changed."
         case .tooMany: "Shortcuts can change at most 50 conversations at a time. Nothing was changed."
         case .rateLimited: "Too many changes from Shortcuts at once. Nothing was changed; try again in a moment."
-        case .notLocal: "That conversation isn't on this Mac. Nothing was changed."
+        case .notLocal: "That conversation isn't on \(DeviceWording.thisDevice). Nothing was changed."
         case .pastDate: "Pick a time in the future. Nothing was changed."
         case .emptyQuery: "Type something to search for."
         case .unavailable(let what): "\(what) isn't available with this mail source yet."

@@ -56,6 +56,11 @@ struct MailboxesSheet: View {
                     }
                 }
                 Section {
+                    Button { phone.present(.savedSearches) } label: {
+                        row(title: "Saved searches", symbol: "magnifyingglass", count: nil, selected: false)
+                    }
+                    .listRowBackground(theme.sidebar)
+                    .accessibilityIdentifier("mailboxes.savedSearches")
                     Button { phone.presentCalendar() } label: {
                         row(title: "Calendar", symbol: "calendar", count: nil, selected: false)
                     }

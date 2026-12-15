@@ -29,6 +29,8 @@ final class PhoneMail {
     /// A destination presented over `sheet`, a full-screen destination or the composer
     var nestedSheet: PhoneSheet?
     @ObservationIgnored var queuedSheet: PhoneSheet?
+    /// Work to run once the current root presentation has finished dismissing (see `afterDismissal(_:)`)
+    @ObservationIgnored var dismissalWork: (@MainActor () -> Void)?
     /// Feature models that are not part of `AppEnvironment` (calendar connections, cloud sync, system adapters)
     let services: PhoneServices
     var heldSwipe: HeldSwipe?

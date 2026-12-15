@@ -348,8 +348,8 @@ public final class AccountsSettingsModel {
         switch sync {
         case nil: return nil
         case .syncing?: return "Syncs through iCloud Keychain to your other devices."
-        case .notSyncing?: return "Stays on this Mac. It does not sync."
-        case .unavailable?: return "Couldn't sync: this copy of Mail can't use iCloud Keychain, so it stays on this Mac."
+        case .notSyncing?: return "Stays on \(DeviceWording.thisDevice). It does not sync."
+        case .unavailable?: return "Couldn't sync: this copy of Mail can't use iCloud Keychain, so it stays on \(DeviceWording.thisDevice)."
         }
     }
 
@@ -368,11 +368,11 @@ public final class AccountsSettingsModel {
         case .syncing?: return "Shared with your other devices through iCloud Keychain, so they can use this account "
             + "without signing in."
         case .pending?: return "Shares with your other devices through iCloud Keychain the next time Mail opens."
-        case .notSyncing?: return "Stays on this Mac. Your other devices sign in on their own."
+        case .notSyncing?: return "Stays on \(DeviceWording.thisDevice). Your other devices sign in on their own."
         case .unavailable?: return "Couldn't share: this copy of Mail can't use iCloud Keychain, so the sign-in stays "
-            + "on this Mac."
-        case .ownSignInHere?: return "The sign-in from your other device didn't work here, so this Mac uses its own."
-        case .needsSignInHere?: return "The sign-in from your other device didn't work on this Mac. Sign in again here."
+            + "on \(DeviceWording.thisDevice)."
+        case .ownSignInHere?: return "The sign-in from your other device didn't work here, so \(DeviceWording.thisDevice) uses its own."
+        case .needsSignInHere?: return "The sign-in from your other device didn't work on \(DeviceWording.thisDevice). Sign in again here."
         }
     }
 
@@ -402,7 +402,7 @@ public final class AccountsSettingsModel {
             removed = true
         }
         if removed {
-            clientNotice = "Removed client …\(short) from this Mac's Keychain (and from iCloud Keychain, if it synced). "
+            clientNotice = "Removed client …\(short) from \(DeviceWording.thisDevice)'s Keychain (and from iCloud Keychain, if it synced). "
                 + "Nothing changed at Google."
         }
         refreshClients()
@@ -458,7 +458,7 @@ public final class AccountsSettingsModel {
             text += " The calendar of \(names(move.calendars)) stays connected with \(old) until you connect it again in "
                 + "Settings › Calendar."
         }
-        return text + " \(old) stays on this Mac until you remove it."
+        return text + " \(old) stays on \(DeviceWording.thisDevice) until you remove it."
     }
 
     public func moveButton(_ move: ClientMove) -> String {

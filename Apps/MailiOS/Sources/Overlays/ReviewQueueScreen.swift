@@ -94,11 +94,8 @@ struct ReviewQueueScreen: View {
     private func edit(_ row: ReviewQueueModel.Row) {
         guard let key = row.draft?.id else { return }
         let manager = phone.compose
+        phone.afterDismissal { Task { _ = await manager.openDraft(key).value } }
         dismiss()
-        Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            _ = await manager.openDraft(key).value
-        }
     }
 
     // MARK: Card

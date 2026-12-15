@@ -47,7 +47,11 @@ struct CalendarScreen: View {
             guard phase == .active, let window else { return }
             Task { await window.windowDidBecomeKey() }
         }
-        .onDisappear { window?.stepAside() }
+        .onAppear { OrientationPolicy.setAllowsLandscape(true) }
+        .onDisappear {
+            OrientationPolicy.setAllowsLandscape(false)
+            window?.stepAside()
+        }
         .accessibilityIdentifier("calendar.screen")
     }
 
