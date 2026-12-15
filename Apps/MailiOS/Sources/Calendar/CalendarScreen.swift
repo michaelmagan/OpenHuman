@@ -33,6 +33,7 @@ struct CalendarScreen: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { toolbar(window: window) }
         }
+        .calendarToasts(phone)
         .task(id: window == nil) { if let window { await window.open(effective.modelKind) } }
         .task(id: needsConnection) { if !needsConnection, let window { await window.refresh() } }
         .task { await refreshLoop(window) }
@@ -162,7 +163,7 @@ struct CalendarScreen: View {
     }
 
     private func open(_ event: CalendarEvent) {
-        phone.presentNested(.eventDetail(PhoneEventRef(eventID: event.id)))
+        phone.presentNested(.eventDetail(PhoneEventRef(eventID: event.copyKey, calendarKey: event.account, day: nil)))
     }
 
     private func create(_ start: Date) {

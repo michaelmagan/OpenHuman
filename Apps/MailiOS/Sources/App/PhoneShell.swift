@@ -49,6 +49,12 @@ struct PhoneShell: View {
         .task {
             phone.openExternal = { url in openURL(url) }
             phone.start()
+            let navigator = phone.environment.settingsNavigator
+            navigator.openWindow = { [weak phone] in
+                guard let phone else { return }
+                let page = navigator.takeRequestedPage().flatMap { SettingsPage(rawValue: $0) }
+                phone.presentSettings(page: page)
+            }
             PhoneFeatureHooks.mailReady(phone)
             PhoneOnboarding.presentIfFirstRun(phone)
             #if DEBUG || OH_DEV_TOOLS
