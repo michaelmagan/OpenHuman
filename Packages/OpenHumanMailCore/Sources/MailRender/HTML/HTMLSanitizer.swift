@@ -161,17 +161,29 @@ public enum HTMLSanitizer {
 
     struct Attributes {
         var pairs: [(key: String, value: String)] = []
+        private let lookupElement: Element?
 
-        init(_ element: Element) {
+        init(_ element: Element, purpose: Walker.Purpose = .html) {
+            lookupElement = purpose == .text ? element : nil
+            guard purpose == .html else { return }
             for a in element.getAttributes()?.asList() ?? [] { pairs.append((a.getKey().lowercased(), a.getValue())) }
         }
 
         subscript(_ key: String) -> String {
+            if let lookupElement { return (try? lookupElement.attr(key)) ?? "" }
             for p in pairs where p.key == key { return p.value }
             return ""
         }
 
-        var isEmpty: Bool { pairs.isEmpty }
+        func contains(_ key: String) -> Bool {
+            if let lookupElement { return lookupElement.hasAttr(key) }
+            return pairs.contains { $0.key == key }
+        }
+
+        var isEmpty: Bool {
+            if let lookupElement { return (lookupElement.getAttributes()?.size() ?? 0) == 0 }
+            return pairs.isEmpty
+        }
     }
 
     static let allowedAttributes: [String: Set<String>] = {
@@ -219,7 +231,13 @@ public enum HTMLSanitizer {
     }
 
     struct Walker {
+        enum Purpose {
+            case html
+            case text
+        }
+
         let options: SanitizerOptions
+        let purpose: Purpose
         var ops: [Op] = []
         var elements: [OpenElement] = []
         var stylesheets: [[CSSItem]] = []
@@ -246,8 +264,9 @@ public enum HTMLSanitizer {
         var keptBlanks = Set<Int>()
         var cleanup: Bool { options.mode == .reader && options.trimBlankSpace }
 
-        init(options: SanitizerOptions) {
+        init(options: SanitizerOptions, purpose: Purpose = .html) {
             self.options = options
+            self.purpose = purpose
         }
 
         mutating func collectHead(_ head: Element) {
@@ -362,6 +381,7 @@ public enum HTMLSanitizer {
                 }
             }
             ops.append(.text(text))
+            guard purpose == .html else { return }
             if let element, !elements[element].hasDirectText, text.utf8.contains(where: { $0 > 32 }) {
                 elements[element].hasDirectText = true
             }
@@ -372,8 +392,14 @@ public enum HTMLSanitizer {
             let top = stack.count - 1
             let frame = stack[top]
             let tag = element.tagNameNormal()
-            if tag == "style" { collectStylesheet(element); return }
-            if tag == "meta" { noteMeta(element); return }
+            if tag == "style" {
+                if purpose == .html { collectStylesheet(element) }
+                return
+            }
+            if tag == "meta" {
+                if purpose == .html { noteMeta(element) }
+                return
+            }
             if HTMLSanitizer.droppedWithContent.contains(tag) { return }
             if HTMLSanitizer.mediaTags.contains(tag) {
                 if tag == "picture" {
@@ -389,9 +415,9 @@ public enum HTMLSanitizer {
                 emitText((try? element.text()) ?? "", into: frame.element)
                 return
             }
-            let attrs = Attributes(element)
+            let attrs = Attributes(element, purpose: purpose)
             if cleanup, tag != "img", Self.isHidden(attrs) {
-                noteDroppedHidden(element, attrs: attrs)
+                if purpose == .html { noteDroppedHidden(element, attrs: attrs) }
                 return
             }
             guard HTMLSanitizer.allowedTags.contains(tag) else {
@@ -405,22 +431,26 @@ public enum HTMLSanitizer {
                 let decision = URLPolicy.classify(attrs["src"], context: options.mode == .compose ? .composeImage : .image)
                 var isTracker = false
                 if case .remote(let url) = decision { isTracker = TrackerList.isTracker(url: url, in: options.trackerHosts) }
-                source = ImageSource(decision: decision, isTracker: isTracker)
                 if isTracker || isTrackingPixel(attrs) {
-                    trackers += 1
-                    if case .remote(let url) = decision {
-                        remote += 1
-                        remoteTrackers += 1
-                        noteTrackerDomain(url)
+                    if purpose == .html {
+                        trackers += 1
+                        if case .remote(let url) = decision {
+                            remote += 1
+                            remoteTrackers += 1
+                            noteTrackerDomain(url)
+                        }
                     }
                     return
                 }
                 if cleanup, !options.allowRemoteImages, case .remote = decision {
-                    remote += 1
-                    blocked += 1
+                    if purpose == .html {
+                        remote += 1
+                        blocked += 1
+                    }
                     emitBlockedImageAlt(attrs["alt"])
                     return
                 }
+                if purpose == .html { source = ImageSource(decision: decision, isTracker: isTracker) }
             }
             emittedElements += 1
             if emittedElements > options.limits.maxElements { truncated = true; return }
@@ -451,7 +481,11 @@ public enum HTMLSanitizer {
                 if wrap { quoted = true }
             }
             let index = elements.count
-            elements.append(open(element, tag: tag, attrs: attrs, source: source))
+            if purpose == .html {
+                elements.append(open(element, tag: tag, attrs: attrs, source: source))
+            } else {
+                elements.append(OpenElement(tag: tag, attributes: [], style: []))
+            }
             ops.append(.open(index))
             if HTMLSanitizer.voidTags.contains(tag) {
                 if wrap { ops.append(.raw("</details>")) }
@@ -470,7 +504,7 @@ public enum HTMLSanitizer {
             ops.append(.raw("<span class=\"oh-placeholder\">"))
             ops.append(.text(text))
             ops.append(.raw("</span>"))
-            textLength += text.utf16.count
+            if purpose == .html { textLength += text.utf16.count }
             seenVisible = true
             lastBlank = false
             brRun = 0
@@ -574,12 +608,14 @@ public enum HTMLSanitizer {
                     if hasVisibleCharacter(text.getWholeText()) { return false }
                 } else if let el = node as? Element {
                     if contentTags.contains(el.tagNameNormal()) { return false }
-                    for (key, value) in Attributes(el).pairs {
-                        switch key {
+                    for attribute in el.getAttributes()?.asList() ?? [] {
+                        switch attribute.getKey().lowercased() {
                         case "bgcolor", "background", "id": return false
-                        case "border" where value != "0" && !value.isEmpty: return false
+                        case "border":
+                            let value = attribute.getValue()
+                            if value != "0", !value.isEmpty { return false }
                         case "style":
-                            let lower = value.lowercased()
+                            let lower = attribute.getValue().lowercased()
                             if lower.contains("background") || lower.contains("border") { return false }
                         default: break
                         }
@@ -610,7 +646,7 @@ public enum HTMLSanitizer {
 
         // Why: `mso-hide:all` alone hides in Outlook only, so it counts only next to another hiding declaration
         static func isHidden(_ attrs: Attributes) -> Bool {
-            if attrs.pairs.contains(where: { $0.key == "hidden" }) { return true }
+            if attrs.contains("hidden") { return true }
             let raw = attrs["style"]
             guard !raw.isEmpty, attrs["class"].isEmpty, attrs["id"].isEmpty else { return false }
             let s = styleMap(raw)
@@ -827,7 +863,7 @@ public enum HTMLSanitizer {
                       !candidate.ownText().contains(where: { !$0.isWhitespace }) else { return false }
                 candidate = only
                 let childTag = candidate.tagNameNormal()
-                let childAttrs = Attributes(candidate)
+                let childAttrs = Attributes(candidate, purpose: purpose)
                 if isFoldMarker(candidate, tag: childTag, attrs: childAttrs) { return true }
                 guard childTag == "div", childAttrs.isEmpty else { return false }
             }
