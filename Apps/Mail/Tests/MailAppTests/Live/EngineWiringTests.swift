@@ -57,10 +57,9 @@ private final class Flag {
     let labels = requests(wire, endingWith: "/labels")
     application.post(name: NSApplication.didResignActiveNotification, object: nil)
     application.post(name: NSApplication.didBecomeActiveNotification, object: nil)
-    await eventually("a sync and a labels refresh on coming back") {
-        requests(wire, endingWith: "/history") > history && requests(wire, endingWith: "/labels") > labels
-    }
+    await eventually("a sync on coming back") { requests(wire, endingWith: "/history") > history }
     await eventually("that sync to finish") { finishedSync() > synced }
+    #expect(requests(wire, endingWith: "/labels") == labels)
 
     events.networkChanged(false)
     await eventually("offline in the status area") { status.syncText(now: Date()) == "Offline. Retrying." }
