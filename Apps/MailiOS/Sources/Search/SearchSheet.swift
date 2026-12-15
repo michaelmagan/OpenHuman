@@ -49,7 +49,7 @@ struct SearchSheet: View {
         .task(id: search.text) { await search.refreshPeople() }
         .onDisappear {
             if !phone.isSearching { search.close() }
-            phone.showsSearch = false
+            phone.dismiss(.search)
         }
     }
 

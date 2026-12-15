@@ -15,9 +15,11 @@ struct MailiOSApp: App {
         WindowGroup {
             PhoneRootView(app: Self.app)
                 .phoneThemed(by: Self.themes)
+                .onOpenURL { _ = PhoneFeatureHooks.open($0) }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
             ScenePhaseRelay.shared.changed(to: phase)
+            PhoneFeatureHooks.scenePhaseChanged(phase)
         }
     }
 }

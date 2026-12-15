@@ -57,7 +57,7 @@ struct InboxTopBar: View {
     var body: some View {
         HStack(spacing: theme.tokens.space3) {
             CircleIconButton(systemImage: "line.3.horizontal", label: "Mailboxes and labels") {
-                phone.showsMailboxes = true
+                phone.present(.mailboxes)
             }
             .accessibilityIdentifier("inbox.mailboxes")
             if phone.environment.isFake { SampleBadge() }
@@ -116,7 +116,7 @@ struct SearchResultsHeader: View {
                 }
             }
             Spacer()
-            Button("Edit") { phone.showsSearch = true }
+            Button("Edit") { phone.present(.search) }
                 .font(theme.subject)
                 .foregroundStyle(theme.textLink)
             Button("Done") { phone.closeSearch() }

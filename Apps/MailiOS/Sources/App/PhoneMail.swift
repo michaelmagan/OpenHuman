@@ -24,10 +24,13 @@ final class PhoneMail {
 
     let environment: AppEnvironment
     let formatting = ThreadRowFormatting()
-    var showsMailboxes = false
-    var showsSettings = false
-    var showsSearch = false
-    var remindTarget: RemindTarget?
+    /// The destination presented over the mailbox; set through `present(_:)` (see `Routing/PhoneMail+Sheets.swift`)
+    var sheet: PhoneSheet?
+    /// A destination presented over `sheet`, a full-screen destination or the composer
+    var nestedSheet: PhoneSheet?
+    @ObservationIgnored var queuedSheet: PhoneSheet?
+    /// Feature models that are not part of `AppEnvironment` (calendar connections, cloud sync, system adapters)
+    let services: PhoneServices
     var heldSwipe: HeldSwipe?
     var linkWarning: SuspiciousLinkPrompt?
     var chromeHeight: CGFloat = 0
@@ -35,8 +38,9 @@ final class PhoneMail {
     var isRendering = false
     @ObservationIgnored private var started = false
 
-    init(environment: AppEnvironment) {
+    init(environment: AppEnvironment, services: PhoneServices = .shared) {
         self.environment = environment
+        self.services = services
     }
 
     var router: AppRouter { environment.router }
@@ -83,7 +87,7 @@ final class PhoneMail {
     func go(to location: MailLocation) {
         if isSearching { search.close() }
         router.go(to: location)
-        showsMailboxes = false
+        dismiss(.mailboxes)
     }
 
     func goToFirstTab() {
@@ -132,12 +136,12 @@ final class PhoneMail {
     }
 
     func askReminder(_ key: ThreadKey, source: ActionSource = .swipe) {
-        remindTarget = RemindTarget(thread: key, source: source)
+        present(.remind(RemindTarget(thread: key, source: source)))
     }
 
     @discardableResult
     func remind(_ key: ThreadKey, until date: Date, source: ActionSource) -> Task<Void, Never>? {
-        remindTarget = nil
+        dismiss(.remind)
         return environment.actions.threadActions?.snooze([key], until: date, host: router, source: source)
     }
 
@@ -172,12 +176,12 @@ final class PhoneMail {
 
     func openSearch() {
         search.open()
-        showsSearch = true
+        present(.search)
     }
 
     func closeSearch() {
         search.close()
-        showsSearch = false
+        dismiss(.search)
     }
 
     func activate(_ toast: Toast) {

@@ -34,25 +34,10 @@ struct PhoneShell: View {
             ToastHost(phone: phone)
         }
         .animation(.snappy(duration: 0.25), value: phone.reader == nil)
+        .phoneSheetHost(phone)
         .sheet(item: composerBinding) { session in
             ComposeSheet(phone: phone, session: session)
-        }
-        .sheet(item: $phone.remindTarget) { target in
-            RemindSheet(phone: phone, target: target)
-                .presentationDetents([.medium, .large])
-                .presentationBackground(theme.window)
-        }
-        .sheet(isPresented: $phone.showsSearch) {
-            SearchSheet(phone: phone)
-                .presentationBackground(theme.window)
-        }
-        .sheet(isPresented: $phone.showsMailboxes) {
-            MailboxesSheet(phone: phone)
-                .presentationDetents([.medium, .large])
-                .presentationBackground(theme.sidebar)
-        }
-        .sheet(isPresented: $phone.showsSettings) {
-            SettingsSheet(phone: phone)
+                .phoneSheetHost(phone, slot: .nested)
         }
         .confirmationDialog("This link may not go where it says", isPresented: linkWarningShown,
                             titleVisibility: .visible, presenting: phone.linkWarning) { warning in
@@ -64,6 +49,7 @@ struct PhoneShell: View {
         .task {
             phone.openExternal = { url in openURL(url) }
             phone.start()
+            PhoneFeatureHooks.mailReady(phone)
             #if DEBUG || OH_DEV_TOOLS
             if let screen = PhoneLaunchScreen.current() { await phone.show(screen) }
             #endif

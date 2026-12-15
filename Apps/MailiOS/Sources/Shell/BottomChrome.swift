@@ -14,7 +14,7 @@ struct BottomChrome: View {
             } else {
                 Spacer(minLength: 0)
             }
-            Button { phone.showsSettings = true } label: {
+            Button { phone.presentSettings() } label: {
                 let account = phone.active?.account
                 let side = min(avatar, 72)
                 AvatarView(name: account?.displayName, email: account?.email ?? "", size: side - 10)

@@ -29,6 +29,13 @@ struct MailboxesSheet: View {
                         .listRowBackground(theme.sidebar)
                     }
                 }
+                Section {
+                    Button { phone.presentCalendar() } label: {
+                        row(title: "Calendar", symbol: "calendar", count: nil, selected: false)
+                    }
+                    .listRowBackground(theme.sidebar)
+                    .accessibilityIdentifier("mailboxes.calendar")
+                }
             }
             .scrollContentBackground(.hidden)
             .background(theme.sidebar)
@@ -36,7 +43,7 @@ struct MailboxesSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { phone.showsMailboxes = false }
+                    Button("Done") { phone.dismiss(.mailboxes) }
                 }
             }
         }

@@ -40,9 +40,9 @@ extension PhoneMail {
             openSearch()
             search.text = "invoice"
         case .mailboxes:
-            showsMailboxes = true
+            present(.mailboxes)
         case .settings:
-            showsSettings = true
+            presentSettings()
         case .remind:
             askReminder(first)
         }

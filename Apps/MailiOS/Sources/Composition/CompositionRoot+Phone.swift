@@ -52,6 +52,7 @@ extension CompositionRoot {
             let store = try MailStore.open(StoreOptions(location: location, processKind: .app, observeExternalChanges: true,
                                                         appVersion: appVersion,
                                                         pollOnly: BuildFlavor.storePollOnly(environment)))
+            PhoneFeatureHooks.liveBackendBuilt(store: store, directory: location.directory, environment: environment)
             let userAgent = "OpenHumanMail/\(appVersion)"
             let tokenTransport = URLSessionTransport(userAgent: userAgent)
             let signIn = PhoneWebSignIn()
@@ -63,13 +64,14 @@ extension CompositionRoot {
                     clientStore: keychain.client, tokenStore: keychain.tokens,
                     transport: tokenTransport, makeReceiver: { signIn.makeReceiver() },
                     browser: signIn,
-                    clock: SystemClock(), calendarTokenStore: nil,
+                    clock: SystemClock(), calendarTokenStore: PhoneFeatureHooks.calendarTokenStore(
+                        environment: environment, directory: location.directory),
                     developerClientFile: BuildFlavor.oauthClientFile,
                     credentialAccess: nil),
                 transports: LiveBackend.Transports(api: URLSessionTransport(userAgent: userAgent), token: tokenTransport,
                                                    unsubscribe: OneClickTransport(userAgent: userAgent)),
                 userAgent: userAgent, makeSystemEvents: { AppSystemEvents() })
-            return AppModel(live: backend, platform: nil)
+            return AppModel(live: backend, platform: PhoneFeatureHooks.systemPlatform)
         } catch {
             return AppModel(screen: .notice(storeProblem(error)))
         }
