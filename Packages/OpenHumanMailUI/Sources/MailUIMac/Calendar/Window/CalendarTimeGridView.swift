@@ -89,7 +89,8 @@ struct CalendarTimeGridView: View {
     }
 
     private func dayHeaders(_ grid: CalendarTimeGrid) -> some View {
-        HStack(alignment: .bottom, spacing: 0) {
+        let dayLabelFormat = Date.FormatStyle(timeZone: model.timeZone).weekday(.wide).month(.wide).day()
+        return HStack(alignment: .bottom, spacing: 0) {
             Text(verbatim: grid.zoneLabel)
                 .themeFont(theme.typeCaption).foregroundStyle(theme.textTertiary.color)
                 .frame(width: Self.axisWidth - theme.space2, alignment: .trailing)
@@ -115,7 +116,7 @@ struct CalendarTimeGridView: View {
                 }
                 .buttonStyle(.plain)
                 .help(model.kind == .day ? "" : String(localized: "Show this day  D"))
-                .accessibilityLabel(day.formatted(Date.FormatStyle(timeZone: model.timeZone).weekday(.wide).month(.wide).day()))
+                .accessibilityLabel(day.formatted(dayLabelFormat))
                 .accessibilityAddTraits(today ? [.isHeader, .isSelected] : .isHeader)
             }
         }
@@ -201,10 +202,32 @@ struct CalendarTimeGridView: View {
         .accessibilityHidden(true)
     }
 
+    private struct HourLabelKey: Hashable {
+        let timeZoneID: String
+        let localeID: String
+        let hourCycle: Locale.HourCycle
+    }
+
+    @MainActor private static var hourLabelCache: [HourLabelKey: [String]] = [:]
+
     static func hourText(_ hour: Int, timeZone: TimeZone) -> String {
+        guard (0..<24).contains(hour) else {
+            let calendar = CalendarDateMentions.calendar(timeZone)
+            let date = calendar.date(from: DateComponents(year: 2026, month: 1, day: 5, hour: hour)) ?? Date()
+            return date.formatted(Date.FormatStyle(timeZone: timeZone).hour())
+        }
+        let locale = Locale.autoupdatingCurrent
+        let key = HourLabelKey(timeZoneID: timeZone.identifier, localeID: locale.identifier, hourCycle: locale.hourCycle)
+        if let labels = hourLabelCache[key] { return labels[hour] }
         let calendar = CalendarDateMentions.calendar(timeZone)
-        let date = calendar.date(from: DateComponents(year: 2026, month: 1, day: 5, hour: hour)) ?? Date()
-        return date.formatted(Date.FormatStyle(timeZone: timeZone).hour())
+        let style = Date.FormatStyle(timeZone: timeZone).hour()
+        let labels = (0..<24).map { h in
+            let date = calendar.date(from: DateComponents(year: 2026, month: 1, day: 5, hour: h)) ?? Date()
+            return date.formatted(style)
+        }
+        if hourLabelCache.count >= 16 { hourLabelCache.removeAll(keepingCapacity: true) }
+        hourLabelCache[key] = labels
+        return labels[hour]
     }
 
     private func hourLines(width: CGFloat, grid: CalendarTimeGrid, columnWidth: CGFloat) -> some View {
@@ -224,7 +247,8 @@ struct CalendarTimeGridView: View {
     }
 
     private func emptySlots(_ grid: CalendarTimeGrid, columnWidth: CGFloat) -> some View {
-        ForEach(Array(grid.days.enumerated()), id: \.offset) { index, day in
+        let weekdayFormat = Date.FormatStyle(timeZone: model.timeZone).weekday(.wide)
+        return ForEach(Array(grid.days.enumerated()), id: \.offset) { index, day in
             Rectangle().fill(Color.clear)
                 .contentShape(Rectangle())
                 .frame(width: columnWidth, height: height)
@@ -241,7 +265,7 @@ struct CalendarTimeGridView: View {
                     })
                 .offset(x: CGFloat(index) * columnWidth)
                 .accessibilityElement()
-                .accessibilityLabel("Empty time on \(day.formatted(Date.FormatStyle(timeZone: model.timeZone).weekday(.wide)))")
+                .accessibilityLabel("Empty time on \(day.formatted(weekdayFormat))")
                 .accessibilityAddTraits(.isButton)
         }
     }

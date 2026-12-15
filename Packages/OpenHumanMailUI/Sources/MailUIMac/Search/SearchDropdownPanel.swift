@@ -21,6 +21,7 @@ final class SearchDropdownPanel {
     private var observers: [NSObjectProtocol] = []
 
     var isVisible: Bool { panel?.isVisible == true && parent != nil }
+    var hasActiveRequest: Bool { content.request != nil || content.accept != nil }
 
     /// The panel's visible frame on screen, without the room around it for the shadow.
     var contentFrame: NSRect? {
@@ -74,6 +75,8 @@ final class SearchDropdownPanel {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
         anchor = nil
+        content.accept = nil
+        if content.request != nil { content.request = nil }
         guard let panel else { return }
         if let parent { parent.removeChildWindow(panel) }
         parent = nil
@@ -283,13 +286,15 @@ final class SearchDropdownAnchorView: NSView {
 
     // SwiftUI lays the anchor out inside its view update, so the panel follows on the next turn
     override func setFrameOrigin(_ newOrigin: NSPoint) {
+        let old = frame.origin
         super.setFrameOrigin(newOrigin)
-        schedule(.reposition)
+        if newOrigin != old, panel.isVisible { schedule(.reposition) }
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let old = frame.size
         super.setFrameSize(newSize)
-        schedule(.reposition)
+        if newSize != old, panel.isVisible { schedule(.reposition) }
     }
 
     override func isAccessibilityElement() -> Bool { false }

@@ -148,10 +148,11 @@ struct CalendarDayView: View {
                                 CalendarAvailabilityPicker(model: model, day: day, width: width, height: height)
                             }
                             let beside = showsPicked && !timeline.conflicts.isEmpty
+                            let currentTime = model.now()
                             if let focus = timeline.focus, !showsPicked { focusSlot(focus, width: width, height: height) }
                             ForEach(timeline.blocks) { block in
                                 eventBlock(block, width: beside && block.isConflict ? eventLane(width) : width,
-                                           height: height)
+                                           height: height, now: currentTime)
                             }
                             if let now = timeline.now { nowLine(at: now, width: width, height: height) }
                             if let focus = timeline.focus, showsPicked {
@@ -217,9 +218,10 @@ struct CalendarDayView: View {
     }
 
     private func hourLabels(_ timeline: CalendarDayTimeline, height: CGFloat) -> some View {
-        ZStack(alignment: .topLeading) {
+        let hourFormat = Date.FormatStyle(timeZone: model.timeZone).hour()
+        return ZStack(alignment: .topLeading) {
             ForEach(timeline.hourMarks, id: \.date) { mark in
-                Text(mark.date.formatted(Date.FormatStyle(timeZone: model.timeZone).hour()))
+                Text(mark.date.formatted(hourFormat))
                     .themeFont(theme.typeCaption).foregroundStyle(theme.textTertiary.color)
                     .frame(width: Self.axisWidth - theme.space2, alignment: .trailing)
                     .offset(y: CGFloat(mark.offset) * height - 7)
@@ -279,15 +281,16 @@ struct CalendarDayView: View {
             .accessibilityIdentifier("calendar.dayView.pickedTime")
     }
 
-    private func eventBlock(_ block: CalendarDayTimeline.Block, width: CGFloat, height: CGFloat) -> some View {
+    private func eventBlock(_ block: CalendarDayTimeline.Block, width: CGFloat, height: CGFloat, now: Date) -> some View {
         let gap: CGFloat = 2
         let columnWidth = (width - gap * CGFloat(block.columns - 1)) / CGFloat(max(block.columns, 1))
         let struck = strikesConflicts && block.isConflict
         let opened = model.isOpened(block.event)
         let event = block.event
+        let timeText = model.timeText(event.start, event.end)
         let state = CalendarPalette.state(isSelected: opened, isDeclined: event.myResponse == .declined,
                                           needsAnswer: event.canRespond && event.myResponse == .needsAction,
-                                          isTentative: event.myResponse == .tentative, isPast: event.end <= model.now())
+                                          isTentative: event.myResponse == .tentative, isPast: event.end <= now)
         let colors = CalendarPalette.block(block.colorIndex, state: state, tokens: theme.tokens)
         let ink = struck ? theme.textTertiary : colors.text
         let blockHeight = max(CGFloat(block.height) * height - 1, 14)
@@ -301,7 +304,7 @@ struct CalendarDayView: View {
                     .strikethrough(struck || event.myResponse == .declined)
                     .lineLimit(blockHeight > 30 ? 2 : 1)
                 if blockHeight > 26 {
-                    Text(model.timeText(block.event.start, block.event.end))
+                    Text(timeText)
                         .themeFont(theme.typeCaption).fontWeight(.regular).foregroundStyle(ink.color)
                         .strikethrough(struck)
                         .lineLimit(1)
@@ -337,12 +340,12 @@ struct CalendarDayView: View {
         .contentShape(RoundedRectangle(cornerRadius: theme.radiusSM))
         .onTapGesture { open(block.event) }
         .offset(x: CGFloat(block.column) * (columnWidth + gap), y: CGFloat(block.top) * height)
-        .help(block.event.title + "\n" + model.timeText(block.event.start, block.event.end)
+        .help(block.event.title + "\n" + timeText
               + (block.event.account.map { "\n" + $0 } ?? ""))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(block.isConflict
-            ? "\(block.event.title), \(model.timeText(block.event.start, block.event.end)), conflicts with the proposed time"
-            : "\(block.event.title), \(model.timeText(block.event.start, block.event.end))")
+            ? "\(block.event.title), \(timeText), conflicts with the proposed time"
+            : "\(block.event.title), \(timeText)")
         .accessibilityHint("Shows the event's details")
         .accessibilityAddTraits(opened ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction { open(block.event) }

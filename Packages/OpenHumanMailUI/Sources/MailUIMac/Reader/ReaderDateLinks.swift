@@ -6,12 +6,13 @@ extension ReaderViewController {
     func markDates(in view: ReaderWebView) {
         guard let sidebar = router?.environment.calendarSidebar else { return }
         let zone = sidebar.timeZone
+        let navigation = view.currentNavigation
         Task { [weak self, weak view] in
-            guard let view, let text = await view.pageText(), !text.isEmpty else { return }
+            guard let view, view.currentNavigation === navigation, let text = await view.pageText(), !text.isEmpty else { return }
             let spans = await Task.detached(priority: .userInitiated) {
                 CalendarDateMentions.spans(in: text, timeZone: zone)
             }.value
-            guard !spans.isEmpty else { return }
+            guard view.currentNavigation === navigation, view.rendered != nil, !spans.isEmpty else { return }
             view.onDateClicked = { [weak self] index in
                 guard spans.indices.contains(index) else { return }
                 self?.openDate(spans[index].mention)

@@ -345,9 +345,6 @@ struct CalendarAvailabilityOptions: View {
     }
 
     private func hourText(_ hour: Int) -> String {
-        let calendar = CalendarDateMentions.calendar(model.timeZone)
-        let day = calendar.startOfDay(for: model.now())
-        let date = calendar.date(byAdding: .hour, value: hour, to: day) ?? day
-        return date.formatted(Date.FormatStyle(timeZone: model.timeZone).hour())
+        CalendarTimeGridView.hourText(hour, timeZone: model.timeZone)
     }
 }

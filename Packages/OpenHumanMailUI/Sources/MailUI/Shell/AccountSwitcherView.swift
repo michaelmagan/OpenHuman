@@ -183,8 +183,10 @@ struct AccountAvatar: View {
     var textSize: CGFloat?
     @Environment(\.theme) private var theme
 
+    private static let initialsFormatter = ThreadRowFormatting()
+
     var body: some View {
-        Text(ThreadRowFormatting().initials(name: account.displayName, email: account.email))
+        Text(Self.initialsFormatter.initials(name: account.displayName, email: account.email))
             .font(textSize.map { Font.system(size: $0, weight: .semibold) } ?? theme.typeCaption.swiftUIFont)
             .lineLimit(1)
             .minimumScaleFactor(0.7)

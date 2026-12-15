@@ -38,6 +38,10 @@ final class InviteCardHostView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    isolated deinit {
+        loop?.cancel()
+    }
+
     private func observe() {
         loop = ObservationLoop.observe { [weak self] in
             guard let self else { return }

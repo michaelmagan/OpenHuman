@@ -319,8 +319,10 @@ struct CalendarGuestRow: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
+    private static let initialsFormatter = ThreadRowFormatting()
+
     private var avatar: some View {
-        let initials = ThreadRowFormatting().initials(name: guest.name, email: guest.email)
+        let initials = Self.initialsFormatter.initials(name: guest.name, email: guest.email)
         return Text(verbatim: initials)
             .themeFont(theme.typeCaption)
             .minimumScaleFactor(0.7)
