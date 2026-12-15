@@ -11,6 +11,14 @@ import Testing
         try h.store.activeReminders(account: h.account, limit: 100)
     }
 
+    /// The inbox moves a reminder makes; the label removal that finishes a reminder is not one.
+    private func schedulerInboxOps(_ h: EngineHarness) throws -> [OperationItem] {
+        try h.ops().filter { op in
+            guard op.origin == .scheduler, case let .modifyLabels(_, add, _, _) = op.payload else { return false }
+            return add.contains(GmailLabelID("INBOX"))
+        }
+    }
+
     private func syncOnce(_ h: EngineHarness) async throws {
         try await AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock).sync(reason: "test")
     }
@@ -81,7 +89,7 @@ import Testing
         try await h.waitForSchedulerIdle(engine)
         #expect(try activeReminders(h).isEmpty)
         #expect(events.remindersFired.isEmpty)
-        #expect(try h.ops().filter { $0.origin == .scheduler }.isEmpty)
+        #expect(try schedulerInboxOps(h).isEmpty)
         #expect(!(await h.serverLabels(ofThread: thread)).contains("INBOX"))
         await engine.stop()
     }
@@ -102,7 +110,7 @@ import Testing
         h.clock.advance(by: .seconds(60))
         try await eventually("satisfied before its due time") { try activeReminders(h).isEmpty }
         #expect(events.remindersFired.isEmpty)
-        #expect(try h.ops().filter { $0.origin == .scheduler }.isEmpty)
+        #expect(try schedulerInboxOps(h).isEmpty)
         await engine.stop()
     }
 
@@ -124,27 +132,6 @@ import Testing
         await engine.stop()
     }
 
-    @Test func anotherInstallNeverSeesTheReminder() async throws {
-        let a = try await EngineHarness()
-        let b = try await EngineHarness(threads: 0, clock: a.clock, gmail: a.gmail)
-        let engineA = a.engine(), engineB = b.engine()
-        let eventsB = EngineEvents(engineB)
-        await engineA.start()
-        await engineB.start()
-        try await a.waitForSyncs(engineA)
-        try await b.waitForSyncs(engineB)
-        let due = a.clock.now.addingTimeInterval(600)
-        _ = try await engineA.perform(.setReminder(try a.ref(a.threads[0]), dueAt: due, condition: .always), origin: .app)
-        #expect(try b.store.activeReminders(account: b.account, limit: 10).isEmpty)
-        a.clock.advance(to: due.addingTimeInterval(60))
-        try await eventually("A fired") { try a.store.activeReminders(account: a.account, limit: 10).isEmpty }
-        try await b.waitForSyncs(engineB, 2)
-        #expect(eventsB.remindersFired.isEmpty)
-        #expect(try b.store.activeReminders(account: b.account, limit: 10).isEmpty)
-        await engineA.stop()
-        await engineB.stop()
-    }
-
     @Test func aTrashedThreadCancelsSilentlyAndASnoozedThreadKeepsItsSnooze() async throws {
         let h = try await EngineHarness(threads: 4)
         let trashed = h.threads[0], snoozed = h.threads[1]
@@ -164,7 +151,7 @@ import Testing
         try await eventually("both decided") { try activeReminders(h).isEmpty }
         try await eventually("the snoozed thread's reminder fired") { events.remindersFired.count == 1 }
         #expect(events.remindersFired.first?.0.gmailThreadID.rawValue == snoozed)
-        #expect(try h.ops().filter { $0.origin == .scheduler }.isEmpty)
+        #expect(try schedulerInboxOps(h).isEmpty)
         let labels = await h.serverLabels(ofThread: snoozed)
         #expect(!labels.contains("INBOX"))
         #expect(labels.contains(try #require(await h.gmail.labelID(named: stamp))))

@@ -215,7 +215,8 @@ enum SnoozeMutations {
         if count >= scheduleLabelLimit { throw StoreError.limitExceeded("labels") }
     }
 
-    static func detachPendingStamps(mids: [Int64], keeping: String?, in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
+    static func detachPendingStamps(mids: [Int64], keeping: String?, kinds: Set<ScheduleLabel.Kind> = [.snoozed],
+                                    in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
         guard !mids.isEmpty else { return ([], []) }
         var touchedMids = Set<Int64>(), touchedTids = Set<Int64>()
         let wanted = Set(mids)
@@ -232,7 +233,7 @@ enum SnoozeMutations {
             guard case let .modifyLabels(ids, add, remove, names) = try OperationPayloadCodec.decode(
                 kind: .modifyLabels, json: op["payload_json"]) else { continue }
             let holdsStamp = names.contains { name in
-                if case let .schedule(l) = ScheduleLabel.parse(name), l.kind == .snoozed, name != keeping { return true }
+                if case let .schedule(l) = ScheduleLabel.parse(name), kinds.contains(l.kind), name != keeping { return true }
                 return false
             }
             guard holdsStamp else { continue }

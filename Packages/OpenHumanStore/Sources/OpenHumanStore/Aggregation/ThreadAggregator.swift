@@ -143,6 +143,16 @@ enum ThreadAggregator {
             log.error("send-later derivation failed for thread \(tid) (\(storeLogCode(error))); its drafts are left unchanged")
         }
 
+        do {
+            let labelInput = messages.filter { !$0.isDraft }.map {
+                ScheduleDerivation.MessageLabels(visible: true, names: context.names(of: $0.labels) + (pending[$0.mid] ?? []))
+            }
+            try ReminderCache.apply(ScheduleDerivation.deriveReminder(labelInput), tid: tid, account: context.account,
+                                    gmailThreadID: gmailThreadID, messages: messages, in: db)
+        } catch {
+            log.error("reminder derivation failed for thread \(tid) (\(storeLogCode(error))); its reminder cache is left unchanged")
+        }
+
         let reminderAt = try Int64.fetchOne(db.cached("""
             SELECT due_at FROM reminders WHERE tid = ? AND state = 'active' ORDER BY due_at LIMIT 1
             """), arguments: [tid])

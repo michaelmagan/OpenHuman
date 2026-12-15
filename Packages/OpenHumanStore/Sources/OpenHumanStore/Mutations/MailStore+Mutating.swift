@@ -98,6 +98,13 @@ extension MailStore {
         // A rename was already applied locally: undoing it queues the rename back, in order after the first
         if case .renameLabel = inverse { return try apply(inverse, origin: origin, in: db) }
         if receipt.operationIDs.isEmpty { return try apply(inverse, origin: origin, in: db) }
+        // A reminder's previous state also lives in the derived table, which never revives a finished row from a
+        // label alone, so withdrawing the queued label operations is not enough. Applying the inverse writes
+        // the labels and the table consistently.
+        switch inverse {
+        case .setReminder, .cancelReminder: return try apply(inverse, origin: origin, in: db)
+        default: break
+        }
         if try ruleMutedSince(receipt, undo: inverse, in: db) { return try apply(inverse, origin: origin, in: db) }
 
         var needsInverse = false

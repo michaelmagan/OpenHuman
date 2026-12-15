@@ -10,8 +10,8 @@ import Testing
         let f = try MutationFixture()
         let refs = try f.seed(2)
         let receipt = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        #expect(receipt.operationIDs.isEmpty && receipt.undo == .cancelReminder(refs[0]))
-        #expect(try f.ops().isEmpty)
+        #expect(receipt.operationIDs.count == 2 && receipt.undo == .cancelReminder(refs[0]))
+        #expect(try f.ops().map(\.kind) == [.createLabel, .modifyLabels])
         let row = try #require(try f.reminders("t1").first)
         #expect(row["state"] as String == "active" && row["due_at"] as Int64 == epochMillis(nine))
         #expect(row["condition"] as String == "always" && row["anchor_message_id"] as String? == "m1")
@@ -32,7 +32,7 @@ import Testing
         _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
         let replace = try f.store.apply(.setReminder(refs[0], dueAt: ten, condition: .ifNoReply), origin: .app)
         #expect(replace.undo == .setReminder(refs[0], dueAt: nine, condition: .always))
-        #expect(try f.reminders("t1").map { $0["state"] as String } == ["cancelled", "active"])
+        #expect(try f.reminders("t1").map { $0["state"] as String }.sorted() == ["active", "cancelled"])
         #expect(try f.store.thread(refs[0])?.reminderAt == ten)
         let tid = refs[0].rowID.rawValue
         #expect(throws: (any Error).self) {
@@ -47,7 +47,7 @@ import Testing
         let active = try f.reminders("t1").filter { ($0["state"] as String) == "active" }
         #expect(active.count == 1 && active[0]["due_at"] as Int64 == epochMillis(nine) && active[0]["condition"] as String == "always")
         let same = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        #expect(try same.operationIDs.isEmpty && same.undo == nil && f.reminders("t1").count == 3)
+        #expect(try same.operationIDs.isEmpty && same.undo == nil && f.reminders("t1").count == 2)
     }
 
     @Test func cancelUndoesToTheSameReminderAndCancellingNothingIsEmpty() throws {
@@ -108,7 +108,7 @@ import Testing
         #expect(try f.reminders("ta").first?["state"] as String? == "satisfied")
         #expect(try f.reminders("tb").first?["state"] as String? == "cancelled")
         #expect(try f.reminders("tc").first?["state"] as String? == "fired")
-        #expect(try f.ops().isEmpty)
+        #expect(try f.ops([.pending]).isEmpty)
         #expect(try f.snoozeRow("tc")?["status"] as String? == "active")
     }
 
@@ -130,7 +130,7 @@ import Testing
         #expect(try f.store.hasReplySince(t1, anchor: GmailMessageID("gone")) == false)
         #expect(try f.store.fireReminder(id, now: nine, satisfied: false) == nil)
         #expect(try f.reminders("t1").first?["state"] as String? == "satisfied")
-        #expect(try f.ops().isEmpty && f.store.activeReminders(account: nil, limit: 10).isEmpty)
+        #expect(try f.ops([.pending]).isEmpty && f.store.activeReminders(account: nil, limit: 10).isEmpty)
     }
 
     @Test func markingDoneDoesNotCancelAPendingReminderAndItBringsTheThreadBack() throws {
@@ -176,7 +176,7 @@ import Testing
         let otherRef = try #require(try f.store.thread(account: other, gmailThreadID: GmailThreadID("o-t1")))
         _ = try f.store.apply(.setReminder(try f.ref("t1"), dueAt: ten, condition: .always), origin: .app)
         _ = try f.store.apply(.setReminder(try f.ref("t2"), dueAt: nine, condition: .ifNoReply), origin: .app)
-        _ = try f.store.apply(.setReminder(otherRef, dueAt: nine.addingTimeInterval(30), condition: .always), origin: .app)
+        _ = try f.store.apply(.setReminder(otherRef, dueAt: nine.addingTimeInterval(1800), condition: .always), origin: .app)
         let mine = try f.store.activeReminders(account: f.account, limit: 10)
         #expect(mine.map(\.subject) == ["Sooner one", "Later one"])
         #expect(mine.map(\.reminder.condition) == [.ifNoReply, .always])
@@ -207,6 +207,6 @@ import Testing
             let r = try f.store.apply(.setReminder(try f.ref(t), dueAt: nine, condition: .always), origin: .app)
             #expect(r.undo == .cancelReminder(try f.ref(t)))
         }
-        #expect(try f.view(.trash) == ["tz"] && f.view(.spam) == ["ts"] && f.ops().isEmpty)
+        #expect(try f.view(.trash) == ["tz"] && f.view(.spam) == ["ts"])
     }
 }

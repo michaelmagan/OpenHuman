@@ -102,6 +102,37 @@ struct ScheduleGuard: Sendable {
         return .confirmed(labels: chosen.sorted().map(\.name), messageIDs: messageIDs)
     }
 
+    enum ReminderCheck: Equatable { case pending, finishedElsewhere, unknown }
+
+    /// Whether the reminder's label is still on the thread in Gmail. The label is the only record that the reminder
+    /// is pending: when another install fired or cleared it, the label is gone and this install must not fire it again.
+    /// Anything that cannot be decided (offline, label not created yet, API error) is `unknown`: the caller fires.
+    func confirmReminder(_ ref: ThreadRef, labelName: String) async -> ReminderCheck {
+        do {
+            let ids = Set(try context.store.labels(account: context.account).filter { $0.name == labelName }.map(\.key))
+            guard !ids.isEmpty else { return .unknown }
+            // A label operation of this install still on its way means Gmail may not carry the label yet.
+            let waiting = try context.store.operations(account: context.account, statuses: [.pending, .inFlight], limit: 500)
+            if waiting.contains(where: { op in
+                switch op.payload {
+                case let .modifyLabels(_, add, remove, names):
+                    return names.contains(labelName) || !ids.isDisjoint(with: (add + remove).map(\.rawValue))
+                case let .createLabel(name): return name == labelName
+                default: return false
+                }
+            }) { return .unknown }
+            let thread = try await context.api.getThread(id: ref.gmailThreadID.rawValue, format: .minimal,
+                                                         metadataHeaders: [], priority: .sync)
+            let carried = (thread.messages ?? []).contains { !ids.isDisjoint(with: $0.labelIds ?? []) }
+            return carried ? .pending : .finishedElsewhere
+        } catch GmailError.notFound {
+            return .finishedElsewhere
+        } catch {
+            log.notice("account \(context.account.rawValue): reminder check failed (\(AccountSyncer.code(error)))")
+            return .unknown
+        }
+    }
+
     enum SendCheck: Equatable { case proceed, stop(String), needsAttention(String) }
 
     func confirmScheduledSend(_ draft: DraftListItem) async throws -> SendCheck {

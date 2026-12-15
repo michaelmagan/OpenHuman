@@ -17,6 +17,9 @@ struct ReminderRunner: ScheduleRunner {
 
     func reconcile(account: AccountID, now: Date) async throws {
         let store = context.store
+        // Reminders made before labels existed get their label once; duplicate labels from two installs are trimmed.
+        var queued = try store.migrateLocalReminders(account: account) > 0
+        if !(try store.normalizeReminderLabels(account: account)).isEmpty { queued = true }
         for summary in try store.activeReminders(account: account, limit: Self.replyCheckLimit)
         where summary.reminder.condition == .ifNoReply && summary.reminder.dueAt > now {
             if try store.hasReplySince(summary.ref, anchor: nil) {
@@ -26,7 +29,10 @@ struct ReminderRunner: ScheduleRunner {
         }
 
         var due = try store.dueItems(account: account, now: now).remindersDue
-        guard !due.isEmpty else { return }
+        guard !due.isEmpty else {
+            if queued { await context.pokeDrainer() }
+            return
+        }
         if due.contains(where: { $0.1.condition == .ifNoReply }), context.isReachable() {
             do {
                 try await context.syncer.sync(reason: "reminder-reply-check")
@@ -35,12 +41,18 @@ struct ReminderRunner: ScheduleRunner {
                 log.notice("account \(account.rawValue): reply check sync failed (\(AccountSyncer.code(error))); deciding on cached mail")
             }
         }
-        var queued = false
+        let guardian = ScheduleGuard(context)
         for (ref, info) in due {
+            if let name = try store.reminderLabelName(info.id), context.isReachable(),
+               await guardian.confirmReminder(ref, labelName: name) == .finishedElsewhere {
+                try store.dropReminderFinishedElsewhere(info.id)
+                log.info("account \(account.rawValue): reminder \(info.id) was finished on another install")
+                continue
+            }
             let replied = info.condition == .ifNoReply ? try store.hasReplySince(ref, anchor: nil) : false
             let visible = replied ? false : try Self.hasVisibleMessage(ref, store: store)
             let receipt = try store.fireReminder(info.id, now: now, satisfied: replied)
-            if let receipt, !receipt.operationIDs.isEmpty { queued = true }
+            queued = true
             if receipt != nil || visible {
                 log.info("account \(account.rawValue): reminder \(info.id) fired")
                 context.emit(.reminderFired(ref, overdueBy: .elapsed(from: info.dueAt, to: now)))
