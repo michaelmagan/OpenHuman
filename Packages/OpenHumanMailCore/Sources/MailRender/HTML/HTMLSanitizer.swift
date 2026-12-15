@@ -120,21 +120,7 @@ public enum HTMLSanitizer {
 
     public static func sanitize(_ html: String, options: SanitizerOptions = SanitizerOptions(),
                                 colors: ColorContext? = nil) -> SanitizedHTML {
-        let (input, truncated) = NestingLimiter.truncated(html, maxBytes: options.limits.maxInputBytes)
-        let (limited, nestingLimited) = NestingLimiter.limit(input, maxDepth: options.limits.maxNestingDepth,
-                                                             maxTableDepth: options.limits.maxTableDepth)
-        var walker = Walker(options: options)
-        do {
-            let document = try SwiftSoup.parse(limited)
-            if let head = document.head() { walker.collectHead(head) }
-            if let body = document.body() {
-                walker.collectBody(body)
-                walker.walk(body)
-            }
-        } catch {
-            walker = Walker(options: options)
-        }
-        if truncated { walker.truncated = true }
+        let (walker, nestingLimited) = walkDocument(html, options: options)
         let tier = walker.classifier.tier
         let treatment: ColorTreatment
         let transform: ColorTransform
@@ -157,6 +143,26 @@ public enum HTMLSanitizer {
             trackers: walker.trackers, trackerDomains: walker.trackerDomains.sorted(), hasQuotedText: walker.quoted,
             tier: tier, treatment: treatment, suspiciousLinks: walker.links, inlineContentIDs: walker.inlineIDs,
             textLength: walker.textLength, isTruncated: walker.truncated, nestingLimited: nestingLimited)
+    }
+
+    // Why: keep the truncated input, nesting-limited copy, and parsed DOM scoped to parsing so they free before writing
+    private static func walkDocument(_ html: String, options: SanitizerOptions) -> (walker: Walker, nestingLimited: Bool) {
+        let (input, truncated) = NestingLimiter.truncated(html, maxBytes: options.limits.maxInputBytes)
+        let (limited, nestingLimited) = NestingLimiter.limit(input, maxDepth: options.limits.maxNestingDepth,
+                                                             maxTableDepth: options.limits.maxTableDepth)
+        var walker = Walker(options: options)
+        do {
+            let document = try SwiftSoup.parse(limited)
+            if let head = document.head() { walker.collectHead(head) }
+            if let body = document.body() {
+                walker.collectBody(body)
+                walker.walk(body)
+            }
+        } catch {
+            walker = Walker(options: options)
+        }
+        if truncated { walker.truncated = true }
+        return (walker, nestingLimited)
     }
 
     struct Attributes {
@@ -228,6 +234,7 @@ public enum HTMLSanitizer {
         let depth: Int
         let element: Int?
         let parentTag: String?
+        let insideKeptBlank: Bool
     }
 
     struct Walker {
@@ -254,6 +261,7 @@ public enum HTMLSanitizer {
         var quoted = false
         var links: [SuspiciousLink] = []
         var inlineIDs: [String] = []
+        var inlineIDSet = Set<String>()
         var textLength = 0
         var truncated = false
         var emittedElements = 0
@@ -261,7 +269,6 @@ public enum HTMLSanitizer {
         var seenVisible = false
         var lastBlank = false
         var brRun = 0
-        var keptBlanks = Set<Int>()
         var cleanup: Bool { options.mode == .reader && options.trimBlankSpace }
 
         init(options: SanitizerOptions, purpose: Purpose = .html) {
@@ -312,7 +319,7 @@ public enum HTMLSanitizer {
             remoteTrackers += stats.trackers
             trackers += stats.trackers
             blocked += stats.blockedRemote - stats.trackers
-            for id in stats.inlineContentIDs where !inlineIDs.contains(id) { inlineIDs.append(id) }
+            for id in stats.inlineContentIDs where inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
             for host in stats.trackerHosts { if let domain = RegistrableDomain.of(host) { trackerDomains.insert(domain) } }
         }
 
@@ -349,7 +356,7 @@ public enum HTMLSanitizer {
 
         mutating func walk(_ body: Element) {
             var stack = [Frame(children: body.getChildNodes(), closeTag: nil, insideQuote: false, wrappedInDetails: false,
-                               depth: 0, element: nil, parentTag: "body")]
+                               depth: 0, element: nil, parentTag: "body", insideKeptBlank: false)]
             while !stack.isEmpty {
                 let top = stack.count - 1
                 if stack[top].index >= stack[top].children.count || truncated {
@@ -405,7 +412,7 @@ public enum HTMLSanitizer {
                 if tag == "picture" {
                     stack.append(Frame(children: element.getChildNodes(), closeTag: nil, insideQuote: frame.insideQuote,
                                        wrappedInDetails: false, depth: frame.depth + 1, element: frame.element,
-                                       parentTag: frame.parentTag))
+                                       parentTag: frame.parentTag, insideKeptBlank: frame.insideKeptBlank))
                 } else {
                     ops.append(.raw("<span class=\"oh-placeholder\">(media not shown)</span>"))
                 }
@@ -423,7 +430,7 @@ public enum HTMLSanitizer {
             guard HTMLSanitizer.allowedTags.contains(tag) else {
                 stack.append(Frame(children: element.getChildNodes(), closeTag: nil, insideQuote: frame.insideQuote,
                                    wrappedInDetails: false, depth: frame.depth + 1, element: frame.element,
-                                   parentTag: frame.parentTag))
+                                   parentTag: frame.parentTag, insideKeptBlank: frame.insideKeptBlank))
                 return
             }
             var source: ImageSource?
@@ -454,10 +461,11 @@ public enum HTMLSanitizer {
             }
             emittedElements += 1
             if emittedElements > options.limits.maxElements { truncated = true; return }
+            var keptBlank = false
             if cleanup {
                 let wasBlank = lastBlank
-                if trimmedAsBlank(element, tag: tag, attrs: attrs, stack: stack) { return }
-                if lastBlank, !wasBlank { keptBlanks.insert(elements.count) }
+                if trimmedAsBlank(element, tag: tag, attrs: attrs, insideKeptBlank: frame.insideKeptBlank) { return }
+                if lastBlank, !wasBlank { keptBlank = true }
             }
 
             var insideQuote = frame.insideQuote
@@ -492,7 +500,8 @@ public enum HTMLSanitizer {
                 return
             }
             stack.append(Frame(children: element.getChildNodes(), closeTag: tag, insideQuote: insideQuote || wrap,
-                               wrappedInDetails: wrap, depth: frame.depth + 1, element: index, parentTag: tag))
+                               wrappedInDetails: wrap, depth: frame.depth + 1, element: index, parentTag: tag,
+                               insideKeptBlank: frame.insideKeptBlank || keptBlank))
         }
 
         mutating func emitBlockedImageAlt(_ alt: String) {
@@ -542,8 +551,8 @@ public enum HTMLSanitizer {
             }
         }
 
-        mutating func trimmedAsBlank(_ element: Element, tag: String, attrs: Attributes, stack: [Frame]) -> Bool {
-            if !keptBlanks.isEmpty, stack.contains(where: { $0.element.map(keptBlanks.contains) ?? false }) { return false }
+        mutating func trimmedAsBlank(_ element: Element, tag: String, attrs: Attributes, insideKeptBlank: Bool) -> Bool {
+            if insideKeptBlank { return false }
             if tag == "br" {
                 if !seenVisible { return true }
                 brRun += 1
@@ -584,6 +593,7 @@ public enum HTMLSanitizer {
         }
 
         static func isInvisible(_ scalar: Unicode.Scalar) -> Bool {
+            if scalar.value > 0x20 && scalar.value < 0x7F { return false }
             if scalar.properties.isWhitespace { return true }
             switch scalar.value {
             case 0x00AD, 0x034F, 0x061C, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180E, 0x200B...0x200F,
@@ -649,6 +659,7 @@ public enum HTMLSanitizer {
             if attrs.contains("hidden") { return true }
             let raw = attrs["style"]
             guard !raw.isEmpty, attrs["class"].isEmpty, attrs["id"].isEmpty else { return false }
+            guard mayContainHidingProperty(raw) else { return false }
             let s = styleMap(raw)
             let overflowHidden = ["overflow", "overflow-x", "overflow-y"].contains { s[$0] == "hidden" || s[$0] == "clip" }
             let displayNone = s["display"] == "none"
@@ -659,6 +670,63 @@ public enum HTMLSanitizer {
                displayNone || overflowHidden || isZero(s["max-height"]) || isZero(s["height"]) || isZero(s["font-size"])
                 || isZero(s["opacity"]) {
                 return true
+            }
+            return false
+        }
+
+        private static func matchesLowerASCII(_ bytes: String.UTF8View, start: String.UTF8View.Index, _ target: StaticString) -> Bool {
+            target.withUTF8Buffer { expected in
+                var idx = start
+                for b in expected {
+                    let c = bytes[idx]
+                    let lower = (c >= 65 && c <= 90) ? c + 32 : c
+                    if lower != b { return false }
+                    bytes.formIndex(after: &idx)
+                }
+                return true
+            }
+        }
+
+        private static func mayContainHidingProperty(_ raw: String) -> Bool {
+            let bytes = raw.utf8
+            var i = bytes.startIndex
+            let end = bytes.endIndex
+            while i < end {
+                var segEnd = i
+                while segEnd < end, bytes[segEnd] != 59 { bytes.formIndex(after: &segEnd) }
+                var colon = i
+                var hasSpecial = false
+                while colon < segEnd, bytes[colon] != 58 {
+                    let b = bytes[colon]
+                    if b >= 0x80 || b == 33 { hasSpecial = true }
+                    bytes.formIndex(after: &colon)
+                }
+                if colon < segEnd {
+                    if hasSpecial { return true }
+                    var keyStart = i
+                    while keyStart < colon, bytes[keyStart] == 32 || bytes[keyStart] == 9 { bytes.formIndex(after: &keyStart) }
+                    var keyEnd = colon
+                    while keyEnd > keyStart {
+                        let prev = bytes.index(before: keyEnd)
+                        if bytes[prev] == 32 || bytes[prev] == 9 { keyEnd = prev } else { break }
+                    }
+                    switch bytes.distance(from: keyStart, to: keyEnd) {
+                    case 7:
+                        if matchesLowerASCII(bytes, start: keyStart, "display")
+                            || matchesLowerASCII(bytes, start: keyStart, "opacity") { return true }
+                    case 8:
+                        if matchesLowerASCII(bytes, start: keyStart, "overflow")
+                            || matchesLowerASCII(bytes, start: keyStart, "mso-hide") { return true }
+                    case 10:
+                        if matchesLowerASCII(bytes, start: keyStart, "visibility")
+                            || matchesLowerASCII(bytes, start: keyStart, "overflow-x")
+                            || matchesLowerASCII(bytes, start: keyStart, "overflow-y") { return true }
+                    default:
+                        break
+                    }
+                }
+                if segEnd < end { bytes.formIndex(after: &segEnd) }
+                i = segEnd
             }
             return false
         }
@@ -746,7 +814,7 @@ public enum HTMLSanitizer {
             let decision = known?.decision ?? URLPolicy.classify(value, context: options.mode == .compose ? .composeImage : .image)
             switch decision {
             case .allow(let url):
-                if let id = InlineParts.contentID(fromString: url), !inlineIDs.contains(id) { inlineIDs.append(id) }
+                if let id = InlineParts.contentID(fromString: url), inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
                 return url
             case .remote(let url):
                 remote += 1
@@ -917,11 +985,13 @@ public enum HTMLSanitizer {
             for op in walker.ops {
                 switch op {
                 case .text(let s):
-                    out += escapeText(s)
+                    appendEscapedText(s, to: &out)
                 case .raw(let s):
-                    out += s
+                    out.append(s)
                 case .close(let tag):
-                    out += "</" + tag + ">"
+                    out.append("</")
+                    out.append(tag)
+                    out.append(">")
                     if colors != nil, stack.count > 1 { stack.removeLast() }
                 case .open(let index):
                     let element = walker.elements[index]
@@ -944,18 +1014,20 @@ public enum HTMLSanitizer {
                         }
                         if !HTMLSanitizer.voidTags.contains(element.tag) { stack.append(next) }
                     }
-                    out += "<" + element.tag
+                    out.append("<")
+                    out.append(element.tag)
                     for (key, value) in attributes {
                         if key == "style" {
                             let css = CSSSerializer.serialize(CSSWriter.tokens(style))
-                            if !css.isEmpty { out += attr("style", css) }
+                            if !css.isEmpty { appendAttr("style", css, to: &out) }
                         } else if HTMLSanitizer.booleanAttributes.contains(key), value.isEmpty {
-                            out += " " + key
+                            out.append(" ")
+                            out.append(key)
                         } else {
-                            out += attr(key, value)
+                            appendAttr(key, value, to: &out)
                         }
                     }
-                    out += ">"
+                    out.append(">")
                 }
             }
             return out
@@ -982,11 +1054,11 @@ public enum HTMLSanitizer {
                 switch key {
                 case "bgcolor", "text", "style": continue
                 case "class": bodyClass = value
-                default: out += attr(key, value)
+                default: appendAttr(key, value, to: &out)
                 }
             }
             let css = CSSSerializer.serialize(CSSWriter.tokens(style))
-            if !css.isEmpty { out += attr("style", css) }
+            if !css.isEmpty { appendAttr("style", css, to: &out) }
             bodyAttributes = out
         }
 
@@ -1055,7 +1127,13 @@ public enum HTMLSanitizer {
             return c
         }
 
-        func attr(_ key: String, _ value: String) -> String { " " + key + "=\"" + escapeAttribute(value) + "\"" }
+        func appendAttr(_ key: String, _ value: String, to out: inout String) {
+            out.append(" ")
+            out.append(key)
+            out.append("=\"")
+            appendEscapedAttribute(value, to: &out)
+            out.append("\"")
+        }
     }
 }
 
@@ -1068,36 +1146,74 @@ extension ColorTransform {
     }
 }
 
+func appendEscapedText(_ s: String, to out: inout String) {
+    let utf8 = s.utf8
+    var sliceStart = utf8.startIndex
+    var i = sliceStart
+    while i < utf8.endIndex {
+        let replacement: String
+        switch utf8[i] {
+        case 38: replacement = "&amp;"
+        case 60: replacement = "&lt;"
+        case 62: replacement = "&gt;"
+        case 0: replacement = ""
+        default:
+            utf8.formIndex(after: &i)
+            continue
+        }
+        if sliceStart < i { out.append(contentsOf: s[sliceStart..<i]) }
+        if !replacement.isEmpty { out.append(replacement) }
+        utf8.formIndex(after: &i)
+        sliceStart = i
+    }
+    if sliceStart == utf8.startIndex {
+        out.append(s)
+    } else if sliceStart < utf8.endIndex {
+        out.append(contentsOf: s[sliceStart..<utf8.endIndex])
+    }
+}
+
+func appendEscapedAttribute(_ s: String, to out: inout String) {
+    let utf8 = s.utf8
+    var sliceStart = utf8.startIndex
+    var i = sliceStart
+    while i < utf8.endIndex {
+        let replacement: String
+        switch utf8[i] {
+        case 38: replacement = "&amp;"
+        case 60: replacement = "&lt;"
+        case 62: replacement = "&gt;"
+        case 34: replacement = "&quot;"
+        case 39: replacement = "&#39;"
+        case 0: replacement = ""
+        default:
+            utf8.formIndex(after: &i)
+            continue
+        }
+        if sliceStart < i { out.append(contentsOf: s[sliceStart..<i]) }
+        if !replacement.isEmpty { out.append(replacement) }
+        utf8.formIndex(after: &i)
+        sliceStart = i
+    }
+    if sliceStart == utf8.startIndex {
+        out.append(s)
+    } else if sliceStart < utf8.endIndex {
+        out.append(contentsOf: s[sliceStart..<utf8.endIndex])
+    }
+}
+
 func escapeText(_ s: String) -> String {
     guard s.utf8.contains(where: { $0 == 38 || $0 == 60 || $0 == 62 || $0 == 0 }) else { return s }
-    var out: [UInt8] = []
+    var out = ""
     out.reserveCapacity(s.utf8.count + 32)
-    for b in s.utf8 {
-        switch b {
-        case 38: out += [38, 97, 109, 112, 59]
-        case 60: out += [38, 108, 116, 59]
-        case 62: out += [38, 103, 116, 59]
-        case 0: continue
-        default: out.append(b)
-        }
-    }
-    return String(decoding: out, as: UTF8.self)
+    appendEscapedText(s, to: &out)
+    return out
 }
 
 func escapeAttribute(_ s: String) -> String {
     guard s.utf8.contains(where: { $0 == 38 || $0 == 60 || $0 == 62 || $0 == 34 || $0 == 39 || $0 == 0 }) else { return s }
-    var out: [UInt8] = []
+    var out = ""
     out.reserveCapacity(s.utf8.count + 32)
-    for b in s.utf8 {
-        switch b {
-        case 38: out += [38, 97, 109, 112, 59]
-        case 60: out += [38, 108, 116, 59]
-        case 62: out += [38, 103, 116, 59]
-        case 34: out += [38, 113, 117, 111, 116, 59]
-        case 39: out += [38, 35, 51, 57, 59]
-        case 0: continue
-        default: out.append(b)
-        }
-    }
-    return String(decoding: out, as: UTF8.self)
+    appendEscapedAttribute(s, to: &out)
+    return out
 }

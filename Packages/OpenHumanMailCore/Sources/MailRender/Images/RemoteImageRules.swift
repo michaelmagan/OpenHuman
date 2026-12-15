@@ -16,19 +16,23 @@ public enum RemoteImageRules {
     }
 
     public static func isAllowed(sender: String, allowedSenders: [String]) -> Bool {
-        guard let address = normalizedAddress(sender) else { return false }
-        let domain = String(address[address.index(after: address.lastIndex(of: "@")!)...])
+        matchingEntry(forSender: sender, in: allowedSenders) != nil
+    }
+
+    public static func matchingEntry(forSender sender: String, in allowedSenders: [String]) -> String? {
+        guard let address = normalizedAddress(sender), let at = address.lastIndex(of: "@") else { return nil }
+        let domain = address[address.index(after: at)...]
         for raw in allowedSenders {
             let entry = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             if entry.hasPrefix("@") {
-                let d = String(entry.dropFirst())
+                let d = entry.dropFirst()
                 guard !d.isEmpty, d.contains(".") else { continue }
-                if domain == d || domain.hasSuffix("." + d) { return true }
+                if domain == d || domain.hasSuffix(".\(d)") { return raw }
             } else if entry == address {
-                return true
+                return raw
             }
         }
-        return false
+        return nil
     }
 
     public static func domainEntry(forSender sender: String) -> String? {

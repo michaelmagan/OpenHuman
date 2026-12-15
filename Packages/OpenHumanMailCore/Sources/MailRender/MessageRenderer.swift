@@ -101,7 +101,7 @@ public struct MessageRenderer: Sendable {
     }
 
     public func render(_ content: MessageContent, context: RenderContext) -> RenderedBody {
-        if let html = content.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let html = content.html, hasNonWhitespaceContent(html) {
             var options = self.options
             options.allowRemoteImages = context.allowRemoteImages
             options.mode = .reader
@@ -122,7 +122,7 @@ public struct MessageRenderer: Sendable {
                 suspiciousLinks: sanitized.suspiciousLinks, inlineContentIDs: sanitized.inlineContentIDs,
                 trackerDomains: sanitized.trackerDomains, isTruncated: sanitized.isTruncated))
         }
-        if let text = content.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let text = content.text, hasNonWhitespaceContent(text) {
             return .plain(PlainTextDocument.parse(text, format: context.textFormat, maxBytes: options.limits.maxInputBytes))
         }
         return .empty
@@ -144,6 +144,16 @@ public struct MessageRenderer: Sendable {
     }
 
     static func fnv1a(_ s: String) -> UInt64 {
+        if let hash = s.utf8.withContiguousStorageIfAvailable({ bytes in
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in bytes {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01B3
+            }
+            return hash
+        }) {
+            return hash
+        }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in s.utf8 {
             hash ^= UInt64(byte)

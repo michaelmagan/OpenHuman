@@ -39,21 +39,48 @@ public enum ReaderDocument {
                             appearance: ThemeAppearance = .light, underlineLinks: Bool = false,
                             keepOriginalSpacing: Bool = false) -> String {
         let scheme = DarkModePolicy.colorScheme(for: sanitized.treatment, appearance: appearance)
-        var html = "<!doctype html><html><head><meta charset=\"utf-8\">"
-        html += "<meta http-equiv=\"Content-Security-Policy\" content=\""
-        html += escapeAttribute(contentSecurityPolicy(allowRemoteImages: allowRemoteImages)) + "\">"
-        html += "<meta name=\"referrer\" content=\"no-referrer\">"
-        html += "<style id=\"oh-base\">" + ReaderCSS.stylesheet(tokens: theme, colorScheme: scheme, underlineLinks: underlineLinks)
-            + "</style>"
-        html += "<style id=\"oh-structure\">" + structureCSS(theme: theme) + "</style>"
+        let csp = contentSecurityPolicy(allowRemoteImages: allowRemoteImages)
+        let baseCSS = ReaderCSS.stylesheet(tokens: theme, colorScheme: scheme, underlineLinks: underlineLinks)
+        let structCSS = structureCSS(theme: theme)
+        let headCSSBytes = sanitized.headCSS.reduce(0) { $0 + $1.utf8.count + 15 }
+        var capacity = 256 + csp.utf8.count + baseCSS.utf8.count + structCSS.utf8.count
+            + sanitized.bodyAttributeCSS.utf8.count + headCSSBytes
+            + sanitized.bodyClass.utf8.count + sanitized.bodyAttributes.utf8.count + sanitized.bodyHTML.utf8.count
+        if !sanitized.bodyAttributeCSS.isEmpty { capacity += 40 }
+        var html = ""
+        html.reserveCapacity(capacity)
+        html.append("<!doctype html><html><head><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"")
+        appendEscapedAttribute(csp, to: &html)
+        html.append("\"><meta name=\"referrer\" content=\"no-referrer\"><style id=\"oh-base\">")
+        html.append(baseCSS)
+        html.append("</style><style id=\"oh-structure\">")
+        html.append(structCSS)
+        html.append("</style>")
         if !sanitized.bodyAttributeCSS.isEmpty {
-            html += "<style id=\"oh-body-attributes\">" + sanitized.bodyAttributeCSS + "</style>"
+            html.append("<style id=\"oh-body-attributes\">")
+            html.append(sanitized.bodyAttributeCSS)
+            html.append("</style>")
         }
-        for css in sanitized.headCSS { html += "<style>" + css + "</style>" }
-        let classes = (["oh-body"] + (keepOriginalSpacing ? ["oh-original-spacing"] : []) + wrapperClasses(sanitized.treatment, appearance: appearance)
-            + (sanitized.bodyClass.isEmpty ? [] : [sanitized.bodyClass])).joined(separator: " ")
-        html += "</head><body><div id=\"oh-root\"><div class=\"" + escapeAttribute(classes) + "\"" + sanitized.bodyAttributes
-            + ">" + sanitized.bodyHTML + "</div></div></body></html>"
+        for css in sanitized.headCSS {
+            html.append("<style>")
+            html.append(css)
+            html.append("</style>")
+        }
+        html.append("</head><body><div id=\"oh-root\"><div class=\"oh-body")
+        if keepOriginalSpacing { html.append(" oh-original-spacing") }
+        for cls in wrapperClasses(sanitized.treatment, appearance: appearance) {
+            html.append(" ")
+            html.append(cls)
+        }
+        if !sanitized.bodyClass.isEmpty {
+            html.append(" ")
+            appendEscapedAttribute(sanitized.bodyClass, to: &html)
+        }
+        html.append("\"")
+        html.append(sanitized.bodyAttributes)
+        html.append(">")
+        html.append(sanitized.bodyHTML)
+        html.append("</div></div></body></html>")
         return html
     }
 }

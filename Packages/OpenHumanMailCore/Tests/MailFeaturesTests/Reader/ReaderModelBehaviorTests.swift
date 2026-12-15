@@ -519,6 +519,109 @@ struct ReaderModelBehaviorTests {
         #expect(html(model, key)?.html.contains(Self.chart) == false, "a render retired by stop is not shown")
         #expect(model.message(key)?.body != .failed("late"), "nor is a failure that arrives after stop")
     }
+
+    @Test func largeThreadSenderResolutionMatchesPolicyAndOverridesForEveryRow() async throws {
+        let desk = EmailAddress(name: "Desk", email: "desk@news.example.com")
+        let count = 400
+        let summaries: [MessageSummary] = (0..<count).map { i in
+            let from: EmailAddress? = switch i % 4 {
+            case 0: F.dana
+            case 1: F.gmailUser
+            case 2: desk
+            default: nil
+            }
+            return MessageSummary(
+                id: F.message(Int64(5_000 + i)), from: from, to: [F.me], cc: [], bcc: [],
+                date: Date(timeIntervalSince1970: 1_791_000_000 - Double((count - i) * 60)),
+                snippet: "Message \(i)", isUnread: i >= count - 2, attachments: [])
+        }
+        let detail = ConversationDetail(id: F.thread(50), subject: "Long thread", messages: summaries)
+        let source = ReaderTestSource(details: [detail], bodies: [:])
+        let queue = RenderQueue(settings: nil)
+        let model = ReaderModel(thread: detail.id, data: source, renderQueue: queue,
+                                accessorySlot: ReaderHeaderAccessoryStore())
+        defer { model.stop() }
+
+        model.apply(detail)
+        #expect(model.messages.count == count)
+        #expect(model.message(F.message(999_999)) == nil)
+
+        let danaKey = summaries[0].id
+        let samKey = summaries[1].id
+        let deskKey = summaries[2].id
+        await model.alwaysLoadImages(danaKey)
+        await model.setColorOverride(.darkColors, for: samKey)
+        model.loadImagesOnce(deskKey)
+
+        for summary in summaries {
+            let row = try #require(model.message(summary.id))
+            #expect(row.summary == summary)
+            let expectedImage = RemoteContentPolicy.decision(
+                policy: model.imagePolicy, allowedSenders: model.allowedSenders,
+                sender: summary.from?.email, loadOnce: summary.id == deskKey)
+            let expectedColor = RemoteContentPolicy.colorOverride(
+                forSender: summary.from?.email, in: model.colorOverrides)
+            #expect(model.imageDecision(summary.id) == expectedImage)
+            #expect(row.imagesShown == expectedImage.1)
+            #expect(row.colorOverride == expectedColor)
+            let context = model.renderContext(summary.id)
+            #expect(context.allowRemoteImages == (expectedImage.0 == .load))
+            #expect(context.colorOverride == expectedColor)
+        }
+
+        model.hideImages(deskKey)
+        #expect(model.message(deskKey)?.imagesShown == nil)
+        #expect(model.message(danaKey)?.imagesShown == .allowlist("dana@news.example.com"))
+        #expect(model.message(samKey)?.colorOverride == .darkColors)
+
+        model.focus(summaries[10].id)
+        #expect(model.replyTarget == summaries[10].id)
+        #expect(model.focusNext())
+        #expect(model.focusedMessage == summaries[11].id)
+        #expect(model.focusPrevious())
+        #expect(model.focusedMessage == summaries[10].id)
+
+        model.apply(nil)
+        #expect(model.state == .missing)
+        #expect(model.messages.isEmpty)
+        #expect(model.message(danaKey) == nil)
+    }
+
+    @Test func duplicateMessageIDsDeduplicateDeterministicallyWithoutCrashing() {
+        let m1Old = F.summary(6_001, from: F.dana, unread: true, minutesAgo: 30, snippet: "first copy")
+        let m2 = F.summary(6_002, from: F.gmailUser, unread: false, minutesAgo: 20, snippet: "middle")
+        let m1New = F.summary(6_001, from: F.dana, unread: false, minutesAgo: 30, snippet: "updated copy")
+        let detail = ConversationDetail(id: F.thread(60), subject: "Duplicates",
+                                        messages: [m1Old, m2, m1New, m2])
+        let source = ReaderTestSource(details: [detail], bodies: [:])
+        let queue = RenderQueue(settings: nil)
+        let model = ReaderModel(thread: detail.id, data: source, renderQueue: queue,
+                                accessorySlot: ReaderHeaderAccessoryStore())
+        defer { model.stop() }
+
+        model.apply(detail)
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+        #expect(model.message(m1Old.id)?.summary.snippet == "updated copy")
+        #expect(model.message(m1Old.id)?.summary.isUnread == false)
+
+        // Applying a second snapshot (and marking read locally) must not trap on duplicate keys.
+        model.apply(detail)
+        model.markReadLocally(through: Date(timeIntervalSince1970: 1_791_000_000))
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+
+        model.focus(m1Old.id)
+        let m3Old = F.summary(6_003, from: F.dana, unread: true, minutesAgo: 1, snippet: "arrived v1")
+        let m3New = F.summary(6_003, from: F.dana, unread: true, minutesAgo: 1, snippet: "arrived v2")
+        let withArrival = ConversationDetail(id: detail.id, subject: detail.subject,
+                                             messages: [m1New, m2, m3Old, m3New])
+        model.apply(withArrival)
+        #expect(model.pendingMessages == [m3Old.id])
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+
+        model.showNewMessages()
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id, m3Old.id])
+        #expect(model.message(m3Old.id)?.summary.snippet == "arrived v2")
+    }
 }
 
 @MainActor
