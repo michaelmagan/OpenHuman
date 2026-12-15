@@ -184,15 +184,15 @@ import Testing
         #expect(!OAuthFlow.isErrorCode("Access Denied") && !OAuthFlow.isErrorCode(String(repeating: "a", count: 65)))
     }
 
-    @Test func theManualFlowKeepsTheReadOnlyScopeGuard() async throws {
-        let transport = googleFake(scope: "\(GmailScope.readonly) \(GmailScope.modify)")
-        let f = flow(transport, scopes: [GmailScope.readonly])
+    @Test func theManualFlowKeepsTheBroaderScopeGuard() async throws {
+        let transport = googleFake(scope: "\(GmailScope.modify) https://mail.google.com/")
+        let f = flow(transport, scopes: [GmailScope.modify])
         let session = try f.beginManual(redirectURI: Self.redirect)
         do {
             _ = try await f.completeManual(pasted: pasted(session, query: "code=c&state=\(session.state)"), session)
             Issue.record("expected a refusal")
         } catch let OAuthError.denied(reason) {
-            #expect(reason.hasPrefix("read-only sign-in refused"))
+            #expect(reason.hasPrefix("write sign-in refused"))
         }
         #expect(transport.requests.count == 1)
     }

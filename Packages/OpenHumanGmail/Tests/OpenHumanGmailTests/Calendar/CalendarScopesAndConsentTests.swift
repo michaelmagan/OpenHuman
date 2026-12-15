@@ -62,7 +62,7 @@ import Testing
                                         stored: [GmailScope.readonly]) == [CalendarScope.eventsReadonly, CalendarScope.freebusy])
         #expect(OAuthScopes.beyondGrant([GmailScope.modify, CalendarScope.events], stored: [GmailScope.modify])
                     == [CalendarScope.events])
-        #expect(!OAuthScopes.carriesMailWrite(CalendarScopes.request.write))
+        #expect(Set(CalendarScopes.request.write).isDisjoint(with: OAuthScopes.mailWrite))
     }
 
     @Test func theCalendarTokenItemIsItsOwnFamily() {

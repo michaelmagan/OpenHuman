@@ -13,12 +13,11 @@ import Testing
     @Test func theMailRequestIsExactlyGmailModify() {
         #expect(OAuthScopes.mailRequest == [GmailScope.modify])
         #expect(OAuthScopes.mailRequest == ["https://www.googleapis.com/auth/gmail.modify"])
-        #expect(OAuthScopes.carriesMailWrite(OAuthScopes.mailRequest))
+        #expect(OAuthScopes.mailRequest.allSatisfy(OAuthScopes.mailWrite.contains))
     }
 
-    @Test func mailWriteDetectionAndScopeChecks() {
-        #expect(!OAuthScopes.carriesMailWrite([GmailScope.readonly, "openid", "email"]))
-        for scope in OAuthScopes.mailWrite { #expect(OAuthScopes.carriesMailWrite([GmailScope.readonly, scope])) }
+    @Test func mailWriteSetAndScopeChecks() {
+        #expect(!OAuthScopes.mailWrite.contains(GmailScope.readonly))
         #expect(OAuthScopes.mailWrite.contains("https://mail.google.com/"))
         #expect(OAuthScopes.missing(OAuthScopes.mailRequest, in: [GmailScope.readonly]) == [GmailScope.modify])
         #expect(OAuthScopes.missing(OAuthScopes.mailRequest, in: [GmailScope.modify, "openid"]).isEmpty)

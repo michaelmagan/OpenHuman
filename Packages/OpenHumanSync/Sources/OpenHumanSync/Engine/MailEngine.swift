@@ -88,7 +88,7 @@ public actor MailEngine {
         await draftDebouncer?.flushAll()
         let flushStart = configuration.clock.now
         var waiting: [OperationID] = []
-        for (account, runtime) in runtimes where runtime.writable {
+        for (account, runtime) in runtimes {
             let pending = (try? store.operations(account: account, statuses: [.pending], limit: 500)) ?? []
             for op in pending where op.kind == .sendDraft {
                 guard case let .sendDraft(draftID) = op.payload else { continue }
@@ -137,14 +137,13 @@ public actor MailEngine {
         reconcileAtLaunch(account)
         guard let runtime = makeRuntime(account) else { return }
         runtimes[account.id] = runtime
-        log.notice("account \(account.id.rawValue): owned (drainer \(runtime.writable), schedulers \(runtime.schedulerKinds.map(\.rawValue).sorted()))")
+        log.notice("account \(account.id.rawValue): owned (schedulers \(runtime.schedulerKinds.map(\.rawValue).sorted()))")
         if !isActive { await runtime.setActive(false) }
         if inBackground { await runtime.syncer.pauseBackfill() }
         await runtime.start()
     }
 
     func reconcileAtLaunch(_ account: AccountItem) {
-        guard EnginePolicy.runsDrainer(account: account) else { return }
         let now = configuration.clock.now
         do {
             let requeued = try store.requeueStaleInFlight(account: account.id, claimedBefore: now)
@@ -161,6 +160,13 @@ public actor MailEngine {
             log.notice("account \(account.id.rawValue): no Gmail client factory, local only")
             return nil
         }
+        guard EnginePolicy.grantAllowsWrites(account) else {
+            log.notice("account \(account.id.rawValue): needs reauth (gmail.modify not granted)")
+            try? store.setAccountStatus(account.id, .needsReauth)
+            connectivity.set(account.id, .needsReauth)
+            eventSink.yield(.accountNeedsReauth(account.id))
+            return nil
+        }
         let api: any GmailAPI
         do { api = try gmailFactory.client(for: account.email) } catch {
             log.notice("account \(account.id.rawValue): no Gmail client (\(AccountSyncer.code(error)))")
@@ -172,9 +178,8 @@ public actor MailEngine {
             }
             return nil
         }
-        let kinds = EnginePolicy.schedulerKinds(configured: configuration.schedulers, account: account)
-        return AccountRuntime(account: account, api: api, writable: EnginePolicy.runsDrainer(account: account),
-                              schedulerKinds: kinds, env: runtimeEnvironment())
+        return AccountRuntime(account: account, api: api, schedulerKinds: configuration.schedulers,
+                              env: runtimeEnvironment())
     }
 
     func runtimeEnvironment() -> RuntimeEnvironment {
@@ -215,7 +220,7 @@ public actor MailEngine {
     }
 
     func requeueLeftovers() async {
-        for (account, runtime) in runtimes where runtime.writable {
+        for (account, runtime) in runtimes {
             let requeued = (try? store.requeueStaleInFlight(account: account, claimedBefore: configuration.clock.now)) ?? 0
             guard requeued > 0 else { continue }
             log.notice("account \(account.rawValue): requeued \(requeued) op(s) a process that ended left in flight")

@@ -17,17 +17,10 @@ import Testing
             AccountItem(id: AccountID(1), email: "me@example.com", position: 0, status: status, sendAs: [],
                         grantedScopes: scopes)
         }
-        let modify = account([GmailScope.modify]), readonly = account([GmailScope.readonly])
-        let all = Set(ScheduleKind.allCases)
-        #expect(EnginePolicy.runsDrainer(account: modify))
-        #expect(EnginePolicy.runsDrainer(account: account([GmailScope.modify], .needsReauth)))
-        #expect(!EnginePolicy.runsDrainer(account: readonly))
-        #expect(!EnginePolicy.runsDrainer(account: account([])))
-        #expect(!EnginePolicy.runsDrainer(account: account([GmailScope.modify], .removing)))
-        #expect(EnginePolicy.schedulerKinds(configured: all, account: modify) == all)
-        #expect(EnginePolicy.schedulerKinds(configured: [.reminder], account: modify) == [.reminder])
-        #expect(EnginePolicy.schedulerKinds(configured: all, account: readonly).isEmpty)
-        #expect(EnginePolicy.schedulerKinds(configured: all, account: account([GmailScope.modify], .removing)).isEmpty)
+        #expect(EnginePolicy.grantAllowsWrites(account([GmailScope.modify])))
+        #expect(EnginePolicy.grantAllowsWrites(account([GmailScope.modify], .needsReauth)))
+        #expect(!EnginePolicy.grantAllowsWrites(account([GmailScope.readonly])))
+        #expect(!EnginePolicy.grantAllowsWrites(account([])))
 
         #expect(throws: EngineError.requiresApp("x on a read-only engine")) {
             try EnginePolicy.checkMailWrite(role: .readOnly, what: "x")
@@ -46,14 +39,14 @@ import Testing
         }
     }
 
-    @Test func anAccountWithoutModifyRunsNoDrainerAndItsWritesThrowWriteAccessMissing() async throws {
+    @Test func anAccountWithoutModifyNeedsSigningInAgainAndItsWritesThrowWriteAccessMissing() async throws {
         let h = try await EngineHarness(scopes: [GmailScope.readonly])
+        try await AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock).sync(reason: "test")
         let engine = h.engine()
         await engine.start()
-        try await h.waitForSyncs(engine)
-        #expect(await engine.runtime(for: h.account) != nil)
-        #expect(await engine.drainer(for: h.account) == nil)
-        #expect(await engine.scheduler(for: h.account) == nil)
+        #expect(await engine.runtime(for: h.account) == nil, "no sync runs on a grant that cannot write")
+        #expect(try h.store.accounts().first { $0.id == h.account }?.status == .needsReauth)
+        #expect(engine.connectivity.current[h.account] == .needsReauth)
 
         let account = h.account
         func missing(_ what: String) -> EngineError {

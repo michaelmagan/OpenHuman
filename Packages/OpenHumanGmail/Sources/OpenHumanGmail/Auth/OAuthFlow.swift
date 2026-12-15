@@ -36,8 +36,6 @@ public struct OAuthFlow: Sendable {
         self.randomBytes = randomBytes
     }
 
-    public var isReadOnlyProfile: Bool { !OAuthScopes.carriesMailWrite(scopes) }
-
     public var toleratedExtraScopes: Set<String> {
         scopes.contains(GmailScope.modify) ? OAuthScopes.identity.union([GmailScope.readonly]) : OAuthScopes.identity
     }
@@ -267,10 +265,6 @@ public struct OAuthFlow: Sendable {
         if !missing.isEmpty { throw OAuthError.insufficientScopes(missing: missing) }
         let extra = Set(OAuthScopes.extra(granted, beyond: scopes)).subtracting(toleratedExtraScopes).sorted()
         guard extra.isEmpty else {
-            if isReadOnlyProfile {
-                Log(.oauth).error("read-only sign-in refused: Google granted extra scopes \(extra)")
-                throw OAuthError.denied("read-only sign-in refused: token carries scopes beyond gmail.readonly")
-            }
             Log(.oauth).error("write sign-in refused: Google granted extra scopes \(extra)")
             throw OAuthError.denied("write sign-in refused: token carries scopes beyond gmail.modify")
         }

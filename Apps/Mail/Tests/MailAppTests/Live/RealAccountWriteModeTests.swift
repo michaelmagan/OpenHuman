@@ -197,7 +197,7 @@ private final class RealLaunch {
         return
     }
     #expect(signIn.notice == LiveBackend.writeAccessNotice)
-    #expect(signIn.notice?.hasPrefix("To make changes, sign in again") == true && signIn.notice?.contains("gmail.") == false,
+    #expect(signIn.notice?.hasPrefix("Sign in again to let Mail change your mail") == true && signIn.notice?.contains("gmail.") == false,
             "user words, no scope names")
     #expect(signIn.loginHint == f.corpus.account.email)
     #expect(f.session == nil && f.gmailWrites.isEmpty)

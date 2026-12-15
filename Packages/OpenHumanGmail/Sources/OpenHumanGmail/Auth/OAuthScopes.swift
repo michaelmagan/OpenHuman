@@ -27,10 +27,6 @@ public enum OAuthScopes {
         Array(Set(scopes.filter { !$0.isEmpty })).sorted()
     }
 
-    public static func carriesMailWrite(_ scopes: [String]) -> Bool {
-        scopes.contains(where: mailWrite.contains)
-    }
-
     public static func missing(_ requested: [String], in granted: [String]) -> [String] {
         let grantedSet = Set(granted)
         return requested.filter { !grantedSet.contains($0) }

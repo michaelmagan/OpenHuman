@@ -24,14 +24,6 @@ enum EnginePolicy {
         account.grantedScopes.contains(GmailScope.modify)
     }
 
-    static func runsDrainer(account: AccountItem) -> Bool {
-        grantAllowsWrites(account) && (account.status == .active || account.status == .needsReauth)
-    }
-
-    static func schedulerKinds(configured: Set<ScheduleKind>, account: AccountItem) -> Set<ScheduleKind> {
-        runsDrainer(account: account) ? configured : []
-    }
-
     static func settingKey(_ kind: ScheduleKind) -> SettingKey<Bool> {
         switch kind {
         case .reminder: return .schedulerRemindersEnabled

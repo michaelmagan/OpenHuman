@@ -27,6 +27,12 @@ private final class RecordingEngine: MailEngineWriting {
     func createLabel(account: AccountID, name: String, applyTo: [ThreadRef]) async throws -> ActionReceipt {
         record("createLabel"); return Self.receipt
     }
+    func renameLabel(account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditReceipt {
+        record("renameLabel"); return LabelEditReceipt(receipt: Self.receipt, name: "", affectedThreads: 0)
+    }
+    func deleteLabel(account: AccountID, labelID: GmailLabelID) async throws -> LabelEditReceipt {
+        record("deleteLabel"); return LabelEditReceipt(receipt: Self.receipt, name: "", affectedThreads: 0)
+    }
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
                   initial: DraftContent?) async throws -> NewDraft {
         record("newDraft"); return NewDraft(id: DraftID("d1"), version: 1)

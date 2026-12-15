@@ -39,7 +39,6 @@ import Testing
     @Test func theMailRequestIsExactlyGmailModifyAndNoEarlierGrants() {
         let f = flow(transport: ScriptedTransport())
         #expect(f.scopes == ["https://www.googleapis.com/auth/gmail.modify"])
-        #expect(!f.isReadOnlyProfile)
         let url = f.authorizationURL(redirectURI: URL(string: "http://127.0.0.1:5000/oauth2callback")!,
                                      challenge: "chal", state: "st", loginHint: "first+tag@example.com")
         #expect(url.host == "accounts.example.invalid")

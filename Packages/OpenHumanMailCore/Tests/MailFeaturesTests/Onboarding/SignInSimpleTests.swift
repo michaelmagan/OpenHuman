@@ -129,7 +129,7 @@ struct SignInSimpleTests {
     }
 
     @Test func aNoticeTakesTheSentencesPlace() async {
-        let notice = "To make changes, sign in again and allow Mail to change your mail."
+        let notice = "Sign in again to let Mail change your mail."
         let (model, runner) = await model(SimpleSignInFake(.configured(source: .file)), notice: notice)
         defer { runner.cancel() }
         #expect(model.screen.sentence == notice && model.screen.action == .signIn)

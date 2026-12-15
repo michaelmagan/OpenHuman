@@ -42,7 +42,6 @@ actor AccountRuntime {
     nonisolated let api: any GmailAPI
     nonisolated let syncer: AccountSyncer
     nonisolated let gate: BackfillGate
-    nonisolated let writable: Bool
     nonisolated let schedulerKinds: Set<ScheduleKind>
     private let env: RuntimeEnvironment
     private let log = Log(.sync)
@@ -66,12 +65,10 @@ actor AccountRuntime {
     private var refreshStop: StopFlag?
     private var offlineSkipStartedAt: Date?
 
-    init(account: AccountItem, api: any GmailAPI, writable: Bool, schedulerKinds: Set<ScheduleKind>,
-         env: RuntimeEnvironment) {
+    init(account: AccountItem, api: any GmailAPI, schedulerKinds: Set<ScheduleKind>, env: RuntimeEnvironment) {
         self.account = account.id
         self.email = account.email
         self.api = api
-        self.writable = writable
         self.schedulerKinds = schedulerKinds
         self.env = env
         let reachability = env.reachability
@@ -82,7 +79,7 @@ actor AccountRuntime {
         syncer = AccountSyncer(account: account.id, store: env.store, api: api, clock: env.clock,
                                settings: env.syncSettings, metrics: env.metrics(account.email), gate: gate,
                                bodyPolicy: { Self.bodyPolicy(store, downloadBodies: downloadBodies) },
-                               muting: writable ? env.store : nil, blocking: writable ? env.store : nil)
+                               muting: env.store, blocking: env.store)
     }
 
     static func bodyPolicy(_ store: MailStore, downloadBodies: SettingKey<Bool> = .downloadBodies) -> BodyDownloadPolicy {
@@ -95,11 +92,9 @@ actor AccountRuntime {
         pollState = .running
         let last = (try? env.store.syncStatus(account: account))?.lastSuccessAt
         env.connectivity.set(account, .online(syncing: true, lastSyncAt: last))
-        if writable {
-            let drainer = makeDrainer()
-            self.drainer = drainer
-            await drainer.start()
-        }
+        let drainer = makeDrainer()
+        self.drainer = drainer
+        await drainer.start()
         if !schedulerKinds.isEmpty { scheduler = makeScheduler() }
         startWatchers()
         pollTask = Task { await self.pollLoop() }
@@ -169,7 +164,6 @@ actor AccountRuntime {
         func open() -> Bool { pollState != .stopped && clock.now < deadline && !Task.isCancelled }
         guard open() else { return outcome }
         outcome.sync = await Self.racing(deadline, clock: clock) { await self.backgroundSync() }
-        guard writable else { return outcome }
         if !schedulerKinds.isEmpty, open() {
             if let scheduler {
                 await scheduler.poke()
@@ -299,7 +293,7 @@ actor AccountRuntime {
             pollState = .running
             if pollTask == nil { pollTask = Task { await self.pollLoop() } }
         }
-        if writable { await resumeWrites(pollWasStopped: pollWasStopped) }
+        await resumeWrites(pollWasStopped: pollWasStopped)
         let online = AccountConnectivity.online(syncing: false, lastSyncAt: status?.lastSuccessAt ?? env.clock.now)
         let reachability = env.reachability
         env.connectivity.update { states in
@@ -398,17 +392,15 @@ actor AccountRuntime {
     private func startWatchers() {
         let store = env.store
         let account = self.account
-        if writable {
-            watchers.append(Task { [weak self] in
-                var last = -1
-                do {
-                    for try await status in store.observeSyncStatus(account: account).values() {
-                        if status.pendingOperations > last { await self?.pokeDrainer() }
-                        last = status.pendingOperations
-                    }
-                } catch {}
-            })
-        }
+        watchers.append(Task { [weak self] in
+            var last = -1
+            do {
+                for try await status in store.observeSyncStatus(account: account).values() {
+                    if status.pendingOperations > last { await self?.pokeDrainer() }
+                    last = status.pendingOperations
+                }
+            } catch {}
+        })
         if scheduler != nil {
             watchers.append(Self.watch(store.observeReminders(account: account)) { [weak self] in await self?.pokeScheduler() })
             watchers.append(Self.watch(store.observeDrafts(account: account, states: [.scheduled])) { [weak self] in

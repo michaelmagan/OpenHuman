@@ -150,7 +150,7 @@ public final class LiveBackend {
 
     nonisolated static let signInAgainNotice = "Mail needs you to sign in again on \(DeviceWording.thisDevice). Your mail here is kept."
 
-    nonisolated static let writeAccessNotice = "To make changes, sign in again and allow Mail to change your mail."
+    nonisolated static let writeAccessNotice = "Sign in again to let Mail change your mail."
 
     nonisolated static let broadAccessNotice = "This account gave Mail more access than it needs. Sign in again and Mail will ask "
         + "only for what it uses."

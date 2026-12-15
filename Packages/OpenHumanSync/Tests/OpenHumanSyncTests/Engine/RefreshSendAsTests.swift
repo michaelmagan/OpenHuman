@@ -7,9 +7,8 @@ import Testing
 @testable import OpenHumanSync
 
 @Suite struct RefreshSendAsTests {
-    @Test(arguments: [GmailScope.modify, GmailScope.readonly])
-    func aRefreshRequestReReadsSendAsOnce(_ grant: String) async throws {
-        let h = try await EngineHarness(scopes: [grant])
+    @Test func aRefreshRequestReReadsSendAsOnce() async throws {
+        let h = try await EngineHarness()
         let engine = h.engine()
         await engine.start()
         try await h.waitForSyncs(engine)
