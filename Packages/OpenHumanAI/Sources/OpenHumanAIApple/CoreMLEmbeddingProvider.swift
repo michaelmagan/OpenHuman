@@ -15,6 +15,7 @@ public actor CoreMLEmbeddingProvider: TextEmbeddingProvider {
     private var model: MLModel?
     private var tokenizer: WordPieceTokenizer?
     private var dimension: Int?
+    private nonisolated let admission = EmbeddingAdmission()
 
     public init(manifest: EmbeddingModelManifest, modelDirectory: URL, computeUnits: MLComputeUnits = .all) {
         self.id = .local(manifest.model.id)
@@ -49,7 +50,14 @@ public actor CoreMLEmbeddingProvider: TextEmbeddingProvider {
         return tokenizer?.count(text) ?? TokenHeuristic.count(text)
     }
 
-    public func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+    /// Query embeddings go ahead of the remaining slices of a document batch; see `EmbeddingAdmission`.
+    public nonisolated func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+        try await admission.embed(texts, role: role) { slice in
+            try await self.embedSlice(slice, role: role)
+        }
+    }
+
+    private func embedSlice(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
         try await load()
         guard let model, let tokenizer, let dimension else { throw AIError.unavailable(.modelNotReady) }
         let prefix = role == .query ? manifest.queryPrefix : manifest.documentPrefix

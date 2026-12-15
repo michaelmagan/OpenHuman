@@ -11,6 +11,11 @@ public final class DefaultAIFeatures: AIFeatures {
     let now: @Sendable () -> Date
     let makeNonce: @Sendable () -> String
     let makeTraceID: @Sendable () -> UUID
+    // Why: concurrent identical cache misses share one generation instead of each running inference
+    let classifierFlights = AISingleFlight<TriageResult>()
+    let triageFlights = AISingleFlight<SharedAIResult<TriageResult>>()
+    let lineFlights = AISingleFlight<SharedAIResult<String>>()
+    let summaryStepFlights = AISingleFlight<SharedAIResult<SummaryStepOutput>>()
 
     public init(
         registry: ProviderRegistry,
@@ -56,6 +61,19 @@ public final class DefaultAIFeatures: AIFeatures {
                 providerName: candidate?.displayName, dataLocation: candidate?.dataLocation)
         }
     }
+}
+
+/// A result computed once for several concurrent callers, with the cache entry that followers report as a hit.
+struct SharedAIResult<Value: Sendable>: Sendable {
+    var value: Value
+    var entry: CachedAIResult
+    /// The trace of the caller that ran the generation.
+    var traceID: UUID? = nil
+}
+
+struct SummaryStepOutput: Sendable, Hashable {
+    var text: String
+    var suspicious: Bool
 }
 
 struct Engine: Sendable {
