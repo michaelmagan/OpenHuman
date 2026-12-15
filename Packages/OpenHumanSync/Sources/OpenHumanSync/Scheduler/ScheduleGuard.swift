@@ -62,7 +62,16 @@ struct ScheduleGuard: Sendable {
         case stop(String)
     }
 
+    static func labelNamesByID(_ context: RunnerContext) throws -> [String: String] {
+        let rows = try context.store.labels(account: context.account)
+        var nameByID: [String: String] = [:]
+        nameByID.reserveCapacity(rows.count)
+        for row in rows where nameByID[row.key] == nil { nameByID[row.key] = row.name }
+        return nameByID
+    }
+
     func confirmSnooze(_ ref: ThreadRef,
+                       labelNames: [String: String]? = nil,
                        select: @Sendable ([ScheduleLabel]) -> [ScheduleLabel]) async throws -> SnoozeCheck {
         let thread: GmailThread
         do {
@@ -71,9 +80,7 @@ struct ScheduleGuard: Sendable {
         } catch GmailError.notFound {
             return .stop("thread gone")
         }
-        let rows = try context.store.labels(account: context.account)
-        var nameByID: [String: String] = [:]
-        for row in rows where nameByID[row.key] == nil { nameByID[row.key] = row.name }
+        let nameByID: [String: String] = if let labelNames { labelNames } else { try Self.labelNamesByID(context) }
         let local = try context.store.threadDetail(ref.rowID)?.messages ?? []
         let localIDs = Set(local.flatMap { $0.labelIDs.map(\.rawValue) })
 

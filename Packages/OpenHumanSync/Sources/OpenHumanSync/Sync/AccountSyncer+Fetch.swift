@@ -38,10 +38,12 @@ extension AccountSyncer {
                 out.firstError = out.firstError ?? error
             }
         }
-        let result = try store.upsertMessages(upserts, account: account, generation: generation)
-        out.counts.added += result.inserted
-        out.counts.changed += result.updated
-        if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+        if !upserts.isEmpty {
+            let result = try store.upsertMessages(upserts, account: account, generation: generation)
+            out.counts.added += result.inserted
+            out.counts.changed += result.updated
+            if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+        }
         if sweep {
             for (id, thread) in out.threads {
                 let present = Set((thread.messages ?? []).map(\.id))
@@ -53,13 +55,15 @@ extension AccountSyncer {
                 }
             }
         }
-        if sweep || priority != .interactive {
+        if (sweep || priority != .interactive), !out.gone.isEmpty {
+            var goneMessages: [GmailMessageID] = []
             for id in out.gone {
-                let local = try localMessageIDs(thread: id)
-                if !local.isEmpty {
-                    out.counts.deleted += try store.deleteMessages(local.map { GmailMessageID($0) }, account: account,
-                                                                   historyID: tombstone).updated
+                for messageID in try localMessageIDs(thread: id) {
+                    goneMessages.append(GmailMessageID(messageID))
                 }
+            }
+            if !goneMessages.isEmpty {
+                out.counts.deleted += try store.deleteMessages(goneMessages, account: account, historyID: tombstone).updated
             }
         }
         return out
@@ -91,11 +95,13 @@ extension AccountSyncer {
             }
         }
         counts += try await fetchThreadsFirstSeen(upserts, generation: generation, tombstone: tombstone)
-        let result = try store.upsertMessages(upserts, account: account, generation: generation)
-        fetched += stored
-        counts.added += result.inserted
-        counts.changed += result.updated
-        if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+        if !upserts.isEmpty {
+            let result = try store.upsertMessages(upserts, account: account, generation: generation)
+            fetched += stored
+            counts.added += result.inserted
+            counts.changed += result.updated
+            if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
+        }
         if !gone.isEmpty {
             counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
         }

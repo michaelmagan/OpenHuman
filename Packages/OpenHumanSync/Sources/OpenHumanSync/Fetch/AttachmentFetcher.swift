@@ -88,9 +88,19 @@ public struct AttachmentFetcher: Sendable {
     }
 
     static func safeComponent(_ raw: String, fallback: String) -> String {
-        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-_")
-        let cleaned = String(raw.filter { allowed.contains($0) }.drop { $0 == "." }.prefix(64))
-        return cleaned.isEmpty ? fallback : cleaned
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(min(raw.utf8.count, 64))
+        for byte in raw.utf8 {
+            let ok = (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+                || (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+                || (byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9"))
+                || byte == UInt8(ascii: ".") || byte == UInt8(ascii: "-") || byte == UInt8(ascii: "_")
+            guard ok else { continue }
+            if bytes.isEmpty, byte == UInt8(ascii: ".") { continue }
+            bytes.append(byte)
+            if bytes.count == 64 { break }
+        }
+        return bytes.isEmpty ? fallback : String(decoding: bytes, as: UTF8.self)
     }
 
     static func part(_ id: String, in root: GmailMessagePart) -> GmailMessagePart? {

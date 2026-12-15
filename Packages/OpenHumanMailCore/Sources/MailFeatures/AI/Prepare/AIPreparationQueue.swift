@@ -61,11 +61,18 @@ public final class AIPreparationQueue {
     @ObservationIgnored public var now: @MainActor () -> Date = { Date() }
     @ObservationIgnored var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
+    static let maxPrepared = 500
+    static let maxFollowUpChecked = 500
+
     @ObservationIgnored var runs: [Date] = []
     @ObservationIgnored private(set) var prepared: Set<ThreadKey> = []
+    @ObservationIgnored private var preparedOrder: [ThreadKey] = []
+    @ObservationIgnored private var followUpChecked: [ThreadKey: MessageKey] = [:]
+    @ObservationIgnored private var followUpOrder: [ThreadKey] = []
     @ObservationIgnored private weak var center: AICenter?
     @ObservationIgnored private var tasks: [Job: Task<Void, Never>] = [:]
     @ObservationIgnored private var startTask: Task<Void, Never>?
+    @ObservationIgnored private var fillTask: Task<Void, Never>?
     @ObservationIgnored private var budgetTask: Task<Void, Never>?
     @ObservationIgnored private var watchers: [AccountID: Task<Void, Never>] = [:]
     @ObservationIgnored private var seen: [ThreadKey: Date] = [:]
@@ -86,6 +93,7 @@ public final class AIPreparationQueue {
     isolated deinit {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         startTask?.cancel()
+        fillTask?.cancel()
         budgetTask?.cancel()
         for task in tasks.values { task.cancel() }
         for task in watchers.values { task.cancel() }
@@ -119,26 +127,41 @@ public final class AIPreparationQueue {
         let sleep = self.sleep
         startTask = Task { [weak self] in
             do { try await sleep(delay) } catch { return }
-            await self?.fill()
+            guard let self, !Task.isCancelled else { return }
+            self.startTask = nil
+            self.scheduleFill()
         }
     }
 
     func fill() async {
+        startTask?.cancel()
+        startTask = nil
         guard isStarted, isEnabled, let center, let environment = center.environment else {
             pump()
             return
         }
         let ready = await center.onDeviceStatus().available
+        guard !Task.isCancelled else { return }
         onDeviceReady = ready
         guard ready, isEnabled else {
             pump()
             return
         }
         let accounts = await AIThreadLoader.first(environment.data.accounts()) ?? []
+        guard !Task.isCancelled else { return }
         for account in accounts where watchers[account.id] == nil {
             watch(account.id, data: environment.data)
         }
         pump()
+    }
+
+    private func scheduleFill() {
+        startTask?.cancel()
+        startTask = nil
+        fillTask?.cancel()
+        fillTask = Task { [weak self] in
+            await self?.fill()
+        }
     }
 
     public func bump(_ thread: ThreadKey) {
@@ -152,13 +175,17 @@ public final class AIPreparationQueue {
     public func settingsChanged() {
         if isEnabled {
             guard isStarted else { return }
-            Task { await fill() }
+            scheduleFill()
         } else {
             cancelAll()
         }
     }
 
     public func cancelAll() {
+        startTask?.cancel()
+        startTask = nil
+        fillTask?.cancel()
+        fillTask = nil
         for task in tasks.values { task.cancel() }
         tasks = [:]
         running = []
@@ -168,9 +195,11 @@ public final class AIPreparationQueue {
         seeded = []
         seen = [:]
         rows = [:]
+        followUpChecked = [:]
+        followUpOrder = []
         budgetTask?.cancel()
         budgetTask = nil
-        pause = nil
+        if pause != nil { pause = nil }
         publishLine()
     }
 
@@ -182,6 +211,9 @@ public final class AIPreparationQueue {
         guard let center else { return }
         let threads = prepared
         prepared = []
+        preparedOrder = []
+        followUpChecked = [:]
+        followUpOrder = []
         for thread in threads {
             for model in center.allQuickReplies(in: thread) { model.reset() }
             await center.cache?.invalidate(threadKey: AIThreadLoader.threadKey(thread))
@@ -193,7 +225,7 @@ public final class AIPreparationQueue {
 
     public func systemDidWake() {
         guard isStarted else { return }
-        Task { await fill() }
+        scheduleFill()
     }
 
     private func watch(_ account: AccountID, data: any MailDataSource) {
@@ -257,20 +289,22 @@ public final class AIPreparationQueue {
     func pump() {
         defer { publishLine() }
         guard isStarted, isEnabled, onDeviceReady == true else {
-            pause = nil
+            if pause != nil { pause = nil }
             return
         }
         let thermal = thermalState()
+        let nextPause: Pause?
         if isLowPowerMode() {
-            pause = .lowPower
+            nextPause = .lowPower
         } else if thermal == .serious || thermal == .critical {
-            pause = .thermal
+            nextPause = .thermal
         } else if budgetSpent {
-            pause = .budget
+            nextPause = .budget
             waitForBudget()
         } else {
-            pause = nil
+            nextPause = nil
         }
+        if pause != nextPause { pause = nextPause }
         guard pause == nil else { return }
         let room = max(1, min(2, maxConcurrent))
         while running.count < room, let job = takeNext() {
@@ -317,23 +351,56 @@ public final class AIPreparationQueue {
     }
 
     private func publishLine() {
-        center?.environment?.status.preparingLine = statusLine
+        let line = statusLine
+        if center?.environment?.status.preparingLine != line {
+            center?.environment?.status.preparingLine = line
+        }
     }
 
     func run(_ job: Job) async -> Bool {
         guard let center, isEnabled, prepares(job.kind), !Task.isCancelled else { return false }
+        switch job.kind {
+        case .replies:
+            guard center.showsInlineReplies, !center.settings.agentCLIAutoQuickReplies else { return false }
+        case .summaryLine:
+            guard await center.threadLines.isEnabled(), !Task.isCancelled else { return false }
+        case .classification:
+            guard center.settings.backgroundTriage else { return false }
+        case .followUp:
+            break
+        }
         guard let context = await center.context(for: job.thread, trigger: .automatic),
               let newest = context.messageKeys.last, !Task.isCancelled else { return false }
         if let date = context.input.messages.last?.date, now().timeIntervalSince(date) > maxAge { return false }
         let ran: Bool
         switch job.kind {
         case .replies: ran = await prepareReplies(job.thread, context: context, newest: newest, center: center)
-        case .summaryLine: ran = await center.threadLines.prepare(job.thread)
+        case .summaryLine: ran = await center.threadLines.prepare(job.thread, context: context, newest: newest)
         case .classification: ran = await classify(job.thread, context: context, newest: newest, center: center)
         case .followUp: ran = await checkFollowUp(job.thread, context: context, newest: newest, center: center)
         }
         Self.log("prepare job=\(job.kind.name) ranModel=\(ran)")
         return ran
+    }
+
+    private func rememberPrepared(_ thread: ThreadKey) {
+        if prepared.insert(thread).inserted {
+            preparedOrder.append(thread)
+            while preparedOrder.count > Self.maxPrepared {
+                prepared.remove(preparedOrder.removeFirst())
+            }
+        }
+    }
+
+    private func rememberFollowUpChecked(_ thread: ThreadKey, newest: MessageKey) {
+        let isNew = followUpChecked[thread] == nil
+        followUpChecked[thread] = newest
+        if isNew {
+            followUpOrder.append(thread)
+            while followUpOrder.count > Self.maxFollowUpChecked {
+                followUpChecked[followUpOrder.removeFirst()] = nil
+            }
+        }
     }
 
     private func prepareReplies(_ thread: ThreadKey, context: AIThreadContext, newest: MessageKey,
@@ -350,7 +417,7 @@ public final class AIPreparationQueue {
         model.request(trigger: .automatic)
         guard model.phase == .loading else { return false }
         await model.settled()
-        if model.phase == .ready { prepared.insert(thread) }
+        if model.phase == .ready { rememberPrepared(thread) }
         return !model.fromCache
     }
 
@@ -359,25 +426,48 @@ public final class AIPreparationQueue {
         guard center.settings.backgroundTriage, center.classification(of: thread, newest: newest) == nil else {
             return false
         }
-        guard let result = try? await center.features.classify(context.input), !Task.isCancelled else { return true }
-        center.remember(result.category, of: thread, newest: newest)
-        return true
+        do {
+            let result = try await center.features.classify(context.input)
+            guard !Task.isCancelled else { return false }
+            center.remember(result.category, of: thread, newest: newest)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch AIError.cancelled, AIError.unavailable {
+            return false
+        } catch {
+            return true
+        }
     }
 
     private func checkFollowUp(_ thread: ThreadKey, context: AIThreadContext, newest: MessageKey,
                                center: AICenter) async -> Bool {
-        guard context.lastIsFromMe, let environment = center.environment,
+        guard context.lastIsFromMe, followUpChecked[thread] != newest,
+              let environment = center.environment,
               let account = center.account(thread.account) else { return false }
         let rule = await SentMailReminderRule.load(from: environment.settings)
         guard rule.scope == .needsFollowUp,
               let detail = await AIThreadLoader.first(environment.data.threadDetail(thread)) ?? nil,
               let message = detail.messages.last, message.id == newest else { return false }
         let recipients = (message.to + message.cc + message.bcc).map(\.email)
-        guard SentMailReminderRule.mayNeedFollowUp(recipients, myAddresses: account.myAddresses) else { return false }
+        guard SentMailReminderRule.mayNeedFollowUp(recipients, myAddresses: account.myAddresses) else {
+            rememberFollowUpChecked(thread, newest: newest)
+            return false
+        }
         let input = FollowUpReminders.input(for: message, thread: thread, subject: detail.subject, account: account,
                                             accountKey: center.policyKey(thread.account), loaded: context.input.messages)
-        _ = try? await center.features.detectFollowUp(input)
-        return true
+        do {
+            _ = try await center.features.detectFollowUp(input)
+            guard !Task.isCancelled else { return false }
+            rememberFollowUpChecked(thread, newest: newest)
+            return true
+        } catch is CancellationError {
+            return false
+        } catch AIError.cancelled, AIError.unavailable {
+            return false
+        } catch {
+            return true
+        }
     }
 
     private nonisolated static let logger = Log(.ai)

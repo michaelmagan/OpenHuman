@@ -230,4 +230,42 @@ import Testing
         #expect(queue.onDeviceReady == true && queue.pause == .lowPower, "wake: the Inbox is watched and queued again")
         queue.cancelAll()
     }
+
+    @Test func disabledJobKindsSkipLoadingThreadContext() async throws {
+        let settings = AISettings(draftReplies: .off, prepareInAdvance: true, backgroundTriage: false)
+        let f = AskFixture(settings: settings)
+        await f.loaded()
+        try await f.store.set(AppSettings.aiSummarizeEveryConversation, false)
+        let thread = try await f.conversation(matching: "hiring loop").id
+        let queue = f.center.preparation
+        queue.now = { fixedNow }
+        queue.sleep = { _ in throw CancellationError() }
+        queue.isLowPowerMode = { false }
+        queue.thermalState = { .nominal }
+        queue.isStarted = true
+        queue.onDeviceReady = true
+
+        f.source.resetReads()
+        #expect(await queue.run(.init(thread: thread, kind: .replies)) == false)
+        #expect(await queue.run(.init(thread: thread, kind: .summaryLine)) == false)
+        #expect(await queue.run(.init(thread: thread, kind: .classification)) == false)
+        #expect(f.source.detailReads.isEmpty && f.source.bodyReads.isEmpty)
+    }
+
+    @Test func startFillsAndWatchesInboxAfterStartDelay() async throws {
+        let provider = ScriptedProvider()
+        let f = AIFixture(settings: AIInlineTests.drafts, providers: [provider])
+        await f.loaded()
+        let queue = f.center.preparation
+        queue.now = { fixedNow }
+        queue.startDelay = .zero
+        queue.sleep = { _ in }
+        queue.isLowPowerMode = { true }
+        queue.thermalState = { .nominal }
+
+        queue.start()
+        await eventually { queue.onDeviceReady == true && !queue.pending.isEmpty }
+        #expect(queue.onDeviceReady == true && queue.pause == .lowPower)
+        queue.cancelAll()
+    }
 }

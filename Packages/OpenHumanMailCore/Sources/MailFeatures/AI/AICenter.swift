@@ -29,6 +29,8 @@ public final class AICenter {
     @ObservationIgnored private var replies: [ReplyKey: QuickRepliesModel] = [:]
     @ObservationIgnored private var contexts: [ReplyKey: AIThreadContext] = [:]
     @ObservationIgnored private var contextOrder: [ReplyKey] = []
+    @ObservationIgnored private var inFlightContexts: [ContextLoadKey: InFlightContextLoad] = [:]
+    @ObservationIgnored private var cacheEpoch: UInt64 = 0
     @ObservationIgnored private var unlisted: [QuickRepliesModel] = []
     private(set) var hiddenQuickReplies: Set<ThreadKey> = []
     @ObservationIgnored private var recent: [ThreadKey] = []
@@ -113,6 +115,8 @@ public final class AICenter {
     }
 
     public func clearCache() async {
+        cacheEpoch &+= 1
+        inFlightContexts = [:]
         await cache?.removeAll()
         for model in summaries.values { model.reset() }
         for model in allReplies { model.reset() }
@@ -203,22 +207,66 @@ public final class AICenter {
     func context(for thread: ThreadKey, upTo target: MessageKey? = nil, trigger: AITrigger) async -> AIThreadContext? {
         let account = self.account(thread.account)
         let key = account.map { Self.policyKey(email: $0.email) }
-        if var cached = contexts[ReplyKey(thread: thread, message: target)], let data = environment?.data {
+        if var cached = contexts[ReplyKey(thread: thread, message: target)],
+           trigger == .automatic || cached.input.trigger == .user,
+           let data = environment?.data {
             let detail = await AIThreadLoader.first(data.threadDetail(thread)) ?? nil
+            guard !Task.isCancelled else { return nil }
             if let detail, let window = AIThreadLoader.window(detail.messages, upTo: target),
-               window.map(\.id) == cached.messageKeys, trigger == .automatic || cached.input.trigger == .user {
+               window.map(\.id) == cached.messageKeys {
                 cached.input.trigger = trigger
                 cached.isNewest = window.last?.id == detail.messages.last?.id
                 return cached
             }
         }
+        guard !Task.isCancelled else { return nil }
+        let loadKey = ContextLoadKey(thread: thread, target: target, allBodies: trigger == .user)
+        if let existing = inFlightContexts[loadKey]
+            ?? (trigger == .automatic
+                ? inFlightContexts[ContextLoadKey(thread: thread, target: target, allBodies: true)]
+                : nil) {
+            guard var loaded = await join(existing) else { return nil }
+            loaded.input.trigger = trigger
+            return loaded
+        }
         guard let data = environment?.data else { return nil }
-        let loader = AIThreadLoader(data: data, bodyTimeout: bodyTimeout)
-        guard let loaded = await loader.load(thread, upTo: target, account: account, accountKey: key, trigger: trigger,
-                                             bodies: trigger == .user ? .all : .readerDefault) else { return nil }
-        store(loaded, thread: thread)
-        touch(thread)
+        let load = InFlightContextLoad()
+        inFlightContexts[loadKey] = load
+        let epoch = cacheEpoch
+        let bodyTimeout = self.bodyTimeout
+        let allBodies = loadKey.allBodies
+        load.onCancelAll = { [weak self] in
+            if self?.inFlightContexts[loadKey] === load { self?.inFlightContexts[loadKey] = nil }
+        }
+        load.task = Task { [weak self, load] in
+            let loader = AIThreadLoader(data: data, bodyTimeout: bodyTimeout)
+            let loaded = await loader.load(thread, upTo: target, account: account, accountKey: key, trigger: trigger,
+                                           bodies: allBodies ? .all : .readerDefault)
+            if let self {
+                if self.inFlightContexts[loadKey] === load { self.inFlightContexts[loadKey] = nil }
+                if let loaded, !Task.isCancelled, self.cacheEpoch == epoch {
+                    self.store(loaded, thread: thread)
+                    self.touch(thread)
+                }
+            }
+            load.complete(with: Task.isCancelled ? nil : loaded)
+        }
+        guard var loaded = await join(load) else { return nil }
+        loaded.input.trigger = trigger
         return loaded
+    }
+
+    private func join(_ load: InFlightContextLoad) async -> AIThreadContext? {
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                load.addWaiter(waiterID, continuation)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                load.cancelWaiter(waiterID)
+            }
+        }
     }
 
     private func store(_ context: AIThreadContext, thread: ThreadKey) {
@@ -259,18 +307,29 @@ public final class AICenter {
         -> QuickReplyExclusion.Facts
     {
         var facts = context.facts
-        if let active = environment?.router.active, active.id == thread.account,
-           let row = active.list?.row(for: thread) ?? given {
-            let labels = Dictionary(active.labels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            facts.categories = row.categoryLabelIDs.compactMap { labels[$0] }.filter { $0.kind == .category }.map(\.labelID)
-            if active.list?.row(for: thread) != nil {
-                switch active.location {
-                case .system(.spam)?, .system(.trash)?: facts.inSpamOrTrash = true
-                case .system(.inbox)?, .split?, .splitOther?: facts.inInbox = true
-                default: break
+        if let active = environment?.router.active, active.id == thread.account {
+            let listRow = active.list?.row(for: thread)
+            if let row = listRow ?? given {
+                if row.categoryLabelIDs.isEmpty {
+                    facts.categories = []
+                } else {
+                    var categories: [GmailLabelID] = []
+                    for id in row.categoryLabelIDs {
+                        if let label = active.labels.first(where: { $0.id == id }), label.kind == .category {
+                            categories.append(label.labelID)
+                        }
+                    }
+                    facts.categories = categories
                 }
-            } else {
-                facts.inInbox = true
+                if listRow != nil {
+                    switch active.location {
+                    case .system(.spam)?, .system(.trash)?: facts.inSpamOrTrash = true
+                    case .system(.inbox)?, .split?, .splitOther?: facts.inInbox = true
+                    default: break
+                    }
+                } else {
+                    facts.inInbox = true
+                }
             }
         }
         return facts
@@ -312,7 +371,10 @@ public final class AICenter {
     }
 
     func allQuickReplies(in thread: ThreadKey) -> [QuickRepliesModel] {
-        allReplies.filter { $0.thread == thread }
+        var out: [QuickRepliesModel] = []
+        for model in replies.values where model.thread == thread { out.append(model) }
+        for model in unlisted where model.thread == thread { out.append(model) }
+        return out
     }
 
     @discardableResult
@@ -442,6 +504,70 @@ public final class AICenter {
 struct ReplyKey: Hashable {
     let thread: ThreadKey
     let message: MessageKey?
+}
+
+struct ContextLoadKey: Hashable {
+    let thread: ThreadKey
+    let target: MessageKey?
+    let allBodies: Bool
+}
+
+@MainActor
+private final class InFlightContextLoad {
+    var task: Task<Void, Never>?
+    var onCancelAll: (@MainActor () -> Void)?
+    private var waiters: [UUID: CheckedContinuation<AIThreadContext?, Never>] = [:]
+    private var cancelledWaiters: Set<UUID> = []
+    private var finished = false
+    private var result: AIThreadContext?
+
+    func addWaiter(_ id: UUID, _ continuation: CheckedContinuation<AIThreadContext?, Never>) {
+        if finished {
+            continuation.resume(returning: result)
+            return
+        }
+        if cancelledWaiters.remove(id) != nil || Task.isCancelled {
+            continuation.resume(returning: nil)
+            cancelIfEmpty()
+            return
+        }
+        waiters[id] = continuation
+    }
+
+    func cancelWaiter(_ id: UUID) {
+        if let continuation = waiters.removeValue(forKey: id) {
+            continuation.resume(returning: nil)
+            cancelIfEmpty()
+        } else if !finished {
+            cancelledWaiters.insert(id)
+        }
+    }
+
+    func complete(with value: AIThreadContext?) {
+        guard !finished else { return }
+        finished = true
+        result = value
+        task = nil
+        onCancelAll = nil
+        let pending = waiters
+        waiters = [:]
+        cancelledWaiters = []
+        for continuation in pending.values {
+            continuation.resume(returning: value)
+        }
+    }
+
+    private func cancelIfEmpty() {
+        guard waiters.isEmpty, !finished else { return }
+        finished = true
+        result = nil
+        let cleanup = onCancelAll
+        onCancelAll = nil
+        task?.cancel()
+        task = nil
+        cancelledWaiters = []
+        cleanup?()
+    }
 }
 
 public struct AIProviderRow: Identifiable, Hashable, Sendable {

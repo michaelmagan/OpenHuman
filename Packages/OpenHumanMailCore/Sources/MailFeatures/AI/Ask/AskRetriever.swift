@@ -248,11 +248,12 @@ public struct MailAskRetriever: AskRetrieving {
         }
         let loader = AIThreadLoader(data: data, bodyTimeout: conversationBodyTimeout)
         guard let context = await loader.load(thread, account: account, accountKey: policyKey, trigger: .user,
-                                              bodies: .all) else {
+                                              bodies: .all, detail: detail,
+                                              maxMessages: Self.conversationMessages) else {
             throw AskRetrievalError.conversationGone
         }
-        let inputs = Array(context.input.messages.suffix(Self.conversationMessages))
-        let messageKeys = Array(context.messageKeys.suffix(Self.conversationMessages))
+        let inputs = context.input.messages
+        let messageKeys = context.messageKeys
         let summaries = Dictionary(detail.messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var keys: [String: MessageKey] = [:]
         var sources: [String: AskSource] = [:]

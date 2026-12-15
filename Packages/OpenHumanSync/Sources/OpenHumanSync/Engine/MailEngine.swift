@@ -28,7 +28,13 @@ public actor MailEngine {
     static let maintenanceEvery: TimeInterval = 600
     var lastMaintenanceAt: Date?
     private(set) var activationLabelRefreshes: Set<ObjectIdentifier> = []
+    struct MessageBodyFetchKey: Hashable {
+        let account: AccountID
+        let message: GmailMessageID
+    }
+
     var threadBodyFetches: [ThreadRowID: Task<Int, Error>] = [:]
+    var messageBodyFetches: [MessageBodyFetchKey: Task<Bool, Error>] = [:]
     var background: [Task<Void, Never>] = []
     var draftDebouncer: DraftSaveDebouncer?
 
