@@ -95,6 +95,8 @@ public final class AIPreparationQueue {
 
     public var remaining: Int { Set(pending.map(\.thread)).union(running.map(\.thread)).count }
 
+    var cachedThreadCount: (rows: Int, seen: Int) { (rows.count, seen.count) }
+
     public var statusLine: String? {
         guard pause == nil, !running.isEmpty else { return nil }
         return String(localized: "Preparing replies… \(remaining) left")
@@ -165,6 +167,7 @@ public final class AIPreparationQueue {
         watchers = [:]
         seeded = []
         seen = [:]
+        rows = [:]
         budgetTask?.cancel()
         budgetTask = nil
         pause = nil
@@ -208,10 +211,11 @@ public final class AIPreparationQueue {
     func inboxChanged(_ list: [ThreadRow], account: AccountID) {
         guard isEnabled else { return }
         let cutoff = now().addingTimeInterval(-maxAge)
+        let window = list.prefix(inboxLimit).filter { $0.lastMessageAt >= cutoff }
         var newest: [ThreadKey] = []
         var fresh: [ThreadKey] = []
         let first = !seeded.contains(account)
-        for row in list.prefix(inboxLimit) where row.lastMessageAt >= cutoff {
+        for row in window {
             rows[row.id] = row
             if let known = seen[row.id] {
                 if row.lastMessageAt > known { fresh.append(row.id) }
@@ -222,6 +226,11 @@ public final class AIPreparationQueue {
             }
             seen[row.id] = row.lastMessageAt
         }
+        seen = seen.filter { $0.value >= cutoff }
+        var retainedThreads = Set(window.map(\.id))
+        retainedThreads.formUnion(pending.map(\.thread))
+        retainedThreads.formUnion(running.map(\.thread))
+        rows = rows.filter { $0.key.account != account || retainedThreads.contains($0.key) }
         seeded.insert(account)
         for thread in fresh {
             remove(thread)

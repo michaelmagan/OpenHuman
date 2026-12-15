@@ -25,6 +25,9 @@ public actor OperationDrainer {
     public static let maxSendAttempts = 5
     public static let unconfirmedRetry: Duration = .seconds(30)
     public static let staleScheduleAge: Duration = .seconds(120)
+    public static let offlineRecheck: Duration = .seconds(900)
+    public static let noProgressFloor: Duration = .seconds(1)
+    public static let noProgressCap: Duration = .seconds(60)
     static let perMessageConcurrency = 4
 
     public let account: AccountID
@@ -45,6 +48,8 @@ public actor OperationDrainer {
     private var loops = false
     public private(set) var state: State = .idle
     public private(set) var passes = 0
+    private(set) var offlineSkips = 0
+    private var idleStreak = 0
 
     public init(account: AccountID, store: MailStore, api: any GmailAPI, clock: any OHClock,
                 storeClock: any OHClock = SystemClock(), ownerID: String? = nil,
@@ -102,21 +107,48 @@ public actor OperationDrainer {
     private func loop() async {
         while !Task.isCancelled {
             poked = false
-            await drainOnce()
+            // Why: offline every claim fails after in-request retries; the network-up poke resumes draining
+            if gate?.isOffline == true {
+                offlineSkips += 1
+                idleStreak = 0
+                await nap(until: nil, idle: Self.offlineRecheck)
+                continue
+            }
+            let report = await drainOnce()
             if Task.isCancelled || state == .pausedNeedsReauth { break }
             if poked { continue }
-            let wake = (try? store.nextWakeTime(account: account)) ?? nil
-            let clock = self.clock
-            // Nothing queued: wait for a poke on real time, not the injected clock, so a virtual clock cannot spin
-            let nap = Task {
-                if let wake { try await clock.sleep(until: wake) } else { try await Task.sleep(for: .seconds(86_400)) }
+            var wake = (try? store.nextWakeTime(account: account)) ?? nil
+            // Why: a failed claim or release can leave work due now with nothing done, and the loop must not spin on it
+            if let due = wake, due <= clock.now, !Self.progressed(report) {
+                idleStreak += 1
+                wake = clock.now.addingTimeInterval(Self.noProgressDelay(streak: idleStreak).timeInterval)
+            } else {
+                idleStreak = 0
             }
-            sleeper = nap
-            _ = try? await nap.value
-            sleeper = nil
+            await nap(until: wake, idle: .seconds(86_400))
         }
         loopTask = nil
         if state == .running { state = .idle }
+    }
+
+    // Without a wake time, waits on real time, not the injected clock, so a virtual clock cannot spin
+    private func nap(until wake: Date?, idle: Duration) async {
+        let clock = self.clock
+        let task = Task {
+            if let wake { try await clock.sleep(until: wake) } else { try await Task.sleep(for: idle) }
+        }
+        sleeper = task
+        _ = try? await task.value
+        sleeper = nil
+    }
+
+    static func progressed(_ report: PassReport) -> Bool {
+        report.succeeded + report.failed + report.retried + report.cancelled > 0
+    }
+
+    static func noProgressDelay(streak: Int) -> Duration {
+        let doublings = min(max(streak - 1, 0), 16)
+        return min(noProgressFloor * (1 << doublings), noProgressCap)
     }
 
     @discardableResult

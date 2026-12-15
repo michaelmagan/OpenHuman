@@ -1,0 +1,15 @@
+{
+  "id": "reader.plain-dates-survive-quotes",
+  "area": "Reader",
+  "title": "Dates in a plain-text message stay underlined after showing quoted text or zooming",
+  "steps": [
+    "Launch Mail with -UseFakeData -UseFakeCalendar and open a plain-text reply that quotes \"before Friday\"",
+    "Press . to hide or show the quoted text, then press . again",
+    "With the quoted text showing, press Command-+",
+    "Click the underlined date"
+  ],
+  "deepLink": null,
+  "expected": "Dates are underlined shortly after the message opens and stay underlined after each step. Clicking one opens it on the calendar.",
+  "requires": "fake",
+  "addedIn": "2026-12-11"
+}

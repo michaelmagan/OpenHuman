@@ -36,6 +36,12 @@ let package = Package(
                 "OpenHumanAIMLX",
                 .product(name: "OpenHumanAITesting", package: "OpenHumanAI"),
             ]),
+        .testTarget(
+            name: "OpenHumanAIMLXRuntimeTests",
+            dependencies: [
+                "OpenHumanAIMLXRuntime",
+                .product(name: "OpenHumanAI", package: "OpenHumanAI"),
+            ]),
     ],
     swiftLanguageModes: [.v6]
 )
