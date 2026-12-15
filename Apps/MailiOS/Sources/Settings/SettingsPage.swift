@@ -4,7 +4,7 @@ import SwiftUI
 /// `Settings/Pages/`; adding a page is a case here and a line in `destination`.
 enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
     case accounts, general, appearance, notifications
-    case inboxSplits, importance, snippets, calendar
+    case inboxSplits, sidebar, importance, blocked, vip, cleanup, labels, snippets, search, calendar
     case privacy, icloud, advanced
 
     var id: String { rawValue }
@@ -15,7 +15,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
         var pages: [SettingsPage] {
             switch self {
             case .account: [.accounts, .general, .appearance, .notifications]
-            case .mail: [.inboxSplits, .importance, .snippets, .calendar]
+            case .mail: [.inboxSplits, .sidebar, .importance, .blocked, .vip, .cleanup, .labels, .snippets, .search, .calendar]
             case .data: [.privacy, .icloud, .advanced]
             }
         }
@@ -28,8 +28,14 @@ enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
         case .appearance: "Appearance"
         case .notifications: "Notifications"
         case .inboxSplits: "Inbox and splits"
-        case .importance: "Importance and blocking"
+        case .sidebar: "Mailboxes"
+        case .importance: "Importance"
+        case .blocked: "Blocked senders"
+        case .vip: "VIPs"
+        case .cleanup: "Cleanup"
+        case .labels: "Labels"
         case .snippets: "Snippets"
+        case .search: "Search"
         case .calendar: "Calendar"
         case .privacy: "Privacy"
         case .icloud: "iCloud sync"
@@ -44,8 +50,14 @@ enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
         case .appearance: "paintbrush"
         case .notifications: "bell"
         case .inboxSplits: "tray.2"
+        case .sidebar: "sidebar.left"
         case .importance: "exclamationmark.bubble"
+        case .blocked: "nosign"
+        case .vip: "star"
+        case .cleanup: "archivebox"
+        case .labels: "tag"
         case .snippets: "text.badge.plus"
+        case .search: "magnifyingglass"
         case .calendar: "calendar"
         case .privacy: "hand.raised"
         case .icloud: "icloud"
@@ -61,8 +73,14 @@ enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
         case .appearance: AppearanceSettingsPage(phone: phone)
         case .notifications: NotificationsSettingsPage(phone: phone)
         case .inboxSplits: InboxSplitsSettingsPage(phone: phone)
+        case .sidebar: InboxSidebarSettingsPage(phone: phone)
         case .importance: ImportanceSettingsPage(phone: phone)
+        case .blocked: InboxBlockedSettingsPage(phone: phone)
+        case .vip: InboxVIPSettingsPage(phone: phone)
+        case .cleanup: InboxCleanupSettingsPage(phone: phone)
+        case .labels: InboxLabelsSettingsPage(phone: phone)
         case .snippets: SnippetsSettingsPage(phone: phone)
+        case .search: InboxSearchSettingsPage(phone: phone)
         case .calendar: CalendarSettingsPhonePage(phone: phone)
         case .privacy: PrivacySettingsPage(phone: phone)
         case .icloud: ICloudSettingsPage(phone: phone)
