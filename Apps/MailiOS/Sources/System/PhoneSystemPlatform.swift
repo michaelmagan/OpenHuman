@@ -55,6 +55,7 @@ extension SystemPlatform {
             })
         platform.copyToClipboard = { UIPasteboard.general.string = $0 }
         platform.currentFocusFilter = { await MailFocusFilter.currentState() }
+        platform.confirmDomainWideRule = { await PhoneDomainRuleAsker.shared.ask($0) }
         return platform
     }
 }

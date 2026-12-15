@@ -7,6 +7,11 @@ struct ThreadRowView: View {
     let chips: [ThreadRowChip]
     let location: MailLocation
     let formatting: ThreadRowFormatting
+    /// Shows a check circle in place of the unread dot while rows are picked
+    var isSelecting = false
+    var isChecked = false
+    /// The account's name on a row of All Inboxes
+    var accountName: String?
     @ScaledMetric(relativeTo: .body) private var dotSize: CGFloat = 9
     @Environment(\.touch) private var theme
 
@@ -15,22 +20,36 @@ struct ThreadRowView: View {
         let date = formatting.dateColumn(row, location: location, now: now)
         let subject = formatting.subject(row)
         HStack(alignment: .top, spacing: 0) {
-            Circle()
-                .fill(row.isUnread ? theme.unreadDot : .clear)
-                .frame(width: dotSize, height: dotSize)
-                .frame(width: theme.gutter + theme.tokens.space1)
-                .padding(.top, theme.tokens.space3)
+            Group {
+                if isSelecting {
+                    SelectCheck(isChecked: isChecked)
+                } else {
+                    Circle()
+                        .fill(row.isUnread ? theme.unreadDot : .clear)
+                        .frame(width: dotSize, height: dotSize)
+                }
+            }
+            .frame(width: theme.gutter + theme.tokens.space1)
+            .padding(.top, theme.tokens.space3)
             VStack(alignment: .leading, spacing: theme.tokens.space1) {
                 HStack(alignment: .firstTextBaseline, spacing: theme.tokens.space2) {
                     senderLine
                         .lineLimit(1)
                     Spacer(minLength: theme.tokens.space2)
-                    Text(date.text)
-                        .font(theme.date)
-                        .foregroundStyle(date.isUpcoming ? theme.textWarning
-                                         : (row.isUnread ? theme.tokens.component.row.dateUnread.color
-                                            : theme.tokens.component.row.date.color))
-                        .fixedSize()
+                    HStack(spacing: theme.tokens.space1) {
+                        ForEach(glyphs, id: \.self) { glyph in
+                            Image(systemName: glyph.symbol)
+                                .font(theme.caption)
+                                .foregroundStyle(theme.textTertiary)
+                                .accessibilityHidden(true)
+                        }
+                        Text(date.text)
+                            .font(theme.date)
+                            .foregroundStyle(date.isUpcoming ? theme.textWarning
+                                             : (row.isUnread ? theme.tokens.component.row.dateUnread.color
+                                                : theme.tokens.component.row.date.color))
+                    }
+                    .fixedSize()
                 }
                 Text(subject ?? "(no subject)")
                     .font(row.isUnread ? theme.subject.weight(.medium) : theme.subject)
@@ -41,9 +60,28 @@ struct ThreadRowView: View {
                     .foregroundStyle(theme.tokens.component.row.snippet.color)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                if !chips.isEmpty {
-                    ChipRow(chips: chips)
-                        .padding(.top, theme.tokens.space1)
+                if !chips.isEmpty || accountName != nil || scheduledBadge {
+                    HStack(spacing: theme.tokens.space2) {
+                        if let accountName {
+                            Text(accountName)
+                                .font(theme.chip)
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, theme.tokens.space2)
+                                .padding(.vertical, 2)
+                                .overlay(Capsule().strokeBorder(theme.hairline, lineWidth: theme.tokens.borderWidthHairline))
+                        }
+                        if scheduledBadge {
+                            Text("Scheduled")
+                                .font(theme.chip)
+                                .foregroundStyle(theme.textWarning)
+                                .padding(.horizontal, theme.tokens.space2)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(theme.warningSubtle))
+                        }
+                        if !chips.isEmpty { ChipRow(chips: chips) }
+                    }
+                    .padding(.top, theme.tokens.space1)
                 }
             }
         }
@@ -57,7 +95,31 @@ struct ThreadRowView: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(formatting.accessibilityLabel(row, chips: chips, location: location, now: now))
+        .accessibilityLabel(accessibilityText(now: now))
+    }
+
+    private var scheduledBadge: Bool { row.scheduledSendAt != nil && location != .system(.scheduled) }
+
+    /// Small marks next to the date: attachment, reminder and snooze.
+    private var glyphs: [RowGlyph] {
+        var marks: [RowGlyph] = []
+        if row.attachmentCount > 0 { marks.append(RowGlyph(symbol: "paperclip", words: "Has attachment")) }
+        if row.reminderAt != nil, location != .system(.reminders) {
+            marks.append(RowGlyph(symbol: "bell", words: "Reminder set"))
+        }
+        if row.snoozedUntil != nil, location != .system(.snoozed) {
+            marks.append(RowGlyph(symbol: "clock", words: "Snoozed"))
+        }
+        return marks
+    }
+
+    private func accessibilityText(now: Date) -> String {
+        var parts = [formatting.accessibilityLabel(row, chips: chips, location: location, now: now)]
+        parts += glyphs.map(\.words)
+        if scheduledBadge { parts.append("Scheduled to send") }
+        if let accountName { parts.append(accountName) }
+        if isSelecting { parts.append(isChecked ? "Selected" : "Not selected") }
+        return parts.joined(separator: ", ")
     }
 
     private var senderLine: Text {
@@ -73,6 +135,11 @@ struct ThreadRowView: View {
             .foregroundStyle(theme.tokens.component.row.draft.color)
         return Text("\(name)\(count)\(draft)")
     }
+}
+
+struct RowGlyph: Hashable {
+    let symbol: String
+    let words: String
 }
 
 struct ChipRow: View {

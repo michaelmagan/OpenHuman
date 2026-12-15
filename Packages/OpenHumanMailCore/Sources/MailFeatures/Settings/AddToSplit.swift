@@ -174,7 +174,7 @@ final class SplitEditUndoer: MailUndoing {
 
 extension SuperhumanCoreActionHandler {
     @discardableResult
-    func addToSplit(_ choice: SplitRuleChoice, into split: SplitKey?, account: AccountID) async -> Bool {
+    public func addToSplit(_ choice: SplitRuleChoice, into split: SplitKey?, account: AccountID) async -> Bool {
         guard let split else {
             return await createSplit(named: choice.value, ruleText: choice.fragment, account: account,
                                      title: "New split \(choice.value)")

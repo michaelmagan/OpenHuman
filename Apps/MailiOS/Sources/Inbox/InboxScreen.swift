@@ -1,3 +1,4 @@
+import MailActions
 import MailFeatures
 import MailModel
 import SwiftUI
@@ -9,44 +10,115 @@ struct InboxScreen: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(spacing: 0) {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 if let banner = phone.router.banner() {
                     PhoneStatusBanner(phone: phone, banner: banner)
                 }
-                if phone.isSearching {
-                    InboxSearchHeader(phone: phone)
-                } else if let title = phone.locationTitle {
-                    LocationHeader(title: title) { phone.goToFirstTab() }
-                }
-                if let list = phone.list {
-                    rows(list)
+                PhoneStatusLine(status: phone.environment.status)
+                SuggestionBanners(phone: phone)
+                if let unified = phone.router.unifiedInbox {
+                    LocationHeader(title: "All inboxes") { phone.goToFirstTab() }
+                    UnifiedInboxRows(phone: phone, model: unified)
+                } else {
+                    if phone.isSearching {
+                        InboxSearchHeader(phone: phone)
+                    } else if let title = phone.locationTitle {
+                        LocationHeader(title: title) { phone.goToFirstTab() }
+                    }
+                    if let list = phone.list {
+                        rows(list)
+                    }
                 }
             }
             .padding(.bottom, phone.chromeHeight + theme.tokens.space4)
         }
         .scrollIndicators(.hidden)
         .refreshable { await phone.refresh() }
-        .safeAreaInset(edge: .top, spacing: 0) { InboxTopBar(phone: phone) }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if phone.triage.isSelecting {
+                SelectTopBar(phone: phone)
+            } else {
+                InboxTopBar(phone: phone)
+            }
+        }
         .background(theme.window)
         .accessibilityIdentifier("inbox.list")
+        .task { phone.triage.install(on: phone) }
+        .onChange(of: phone.isUnified) { _, _ in phone.endSelecting() }
     }
 
     @ViewBuilder
     private func rows(_ list: ThreadListModel) -> some View {
+        let selecting = phone.triage.isSelecting
+        Color.clear
+            .frame(height: 0)
+            .onChange(of: ObjectIdentifier(list), initial: true) { _, _ in
+                list.groupsByDate = true
+                if phone.triage.isSelecting { phone.endSelecting() }
+            }
         if list.state == .loaded, list.rows.isEmpty {
             EmptyListView(isSplit: phone.showsSplitStrip, isSearch: phone.isSearching)
         } else if case .failed(let reason) = list.state {
             EmptyListView(isSplit: false, isSearch: false, failure: reason)
         }
-        ForEach(Array(list.rows.enumerated()), id: \.element.id) { index, row in
-            SwipeRow(phone: phone, row: row) {
-                ThreadRowView(row: row, chips: list.chips(for: row), location: list.location,
-                              formatting: phone.formatting)
+        ForEach(RowSection.sections(of: list)) { section in
+            Section {
+                ForEach(section.range, id: \.self) { index in
+                    if list.rows.indices.contains(index) {
+                        let row = list.rows[index]
+                        SwipeRow(phone: phone, row: row) {
+                            ThreadRowView(row: row, chips: list.chips(for: row), location: list.location,
+                                          formatting: phone.formatting, isSelecting: selecting,
+                                          isChecked: selecting && list.isChecked(row.id))
+                        }
+                        .transition(reduceMotion ? AnyTransition.opacity
+                                    : .asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
+                        .onAppear { list.visibleRowsDidChange(lastVisibleIndex: index) }
+                    }
+                }
+            } header: {
+                if let title = section.title { DateHeader(title: title) }
             }
-            .transition(reduceMotion ? AnyTransition.opacity
-                        : .asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
-            .onAppear { list.visibleRowsDidChange(lastVisibleIndex: index) }
         }
+    }
+}
+
+/// A run of rows under one date header. The first run has none when the list starts with today's mail.
+struct RowSection: Identifiable {
+    let id: Int
+    let title: String?
+    let range: Range<Int>
+
+    @MainActor static func sections(of list: ThreadListModel) -> [RowSection] {
+        let headers = list.groups.headers
+        let count = list.rows.count
+        guard !headers.isEmpty else { return [RowSection(id: 0, title: nil, range: 0..<count)] }
+        var result: [RowSection] = []
+        if let first = headers.first, first.row > 0 {
+            result.append(RowSection(id: -1, title: String(localized: "Today"), range: 0..<min(first.row, count)))
+        }
+        for (index, header) in headers.enumerated() {
+            let end = index + 1 < headers.count ? headers[index + 1].row : count
+            result.append(RowSection(id: index, title: header.title, range: min(header.row, count)..<min(end, count)))
+        }
+        return result
+    }
+}
+
+struct DateHeader: View {
+    let title: String
+    @Environment(\.touch) private var theme
+
+    var body: some View {
+        Text(title)
+            .font(theme.caption.weight(.semibold))
+            .foregroundStyle(theme.textSecondary)
+            .textCase(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, theme.gutter + theme.tokens.space2)
+            .padding(.vertical, theme.tokens.space1)
+            .background(theme.window)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
@@ -67,6 +139,17 @@ struct InboxTopBar: View {
                     .accessibilityIdentifier("inbox.search")
                 PillIconButton(systemImage: "square.and.pencil", label: "New message") { phone.newMessage() }
                     .accessibilityIdentifier("inbox.compose")
+                Menu {
+                    InboxOverflowMenu(phone: phone)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(theme.icon)
+                        .foregroundStyle(theme.textPrimary)
+                        .frame(minWidth: 46, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("More")
+                .accessibilityIdentifier("inbox.more")
             }
         }
         .padding(.horizontal, theme.tokens.space4)

@@ -9,11 +9,26 @@ struct BottomChrome: View {
 
     var body: some View {
         HStack(spacing: theme.tokens.space3) {
-            if phone.showsSplitStrip, !phone.tabs.isEmpty {
+            if phone.triage.isSelecting {
+                SelectBulkBar(phone: phone)
+            } else if phone.showsSplitStrip, !phone.tabs.isEmpty {
                 SplitStrip(phone: phone)
             } else {
                 Spacer(minLength: 0)
             }
+            if !phone.triage.isSelecting {
+                settingsButton
+            }
+        }
+        .padding(.horizontal, theme.tokens.space4)
+        .padding(.top, theme.tokens.space2)
+        .padding(.bottom, theme.tokens.space1)
+        .bottomBarBackground(theme.window)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { phone.chromeHeight = $0 }
+    }
+
+    private var settingsButton: some View {
+        Group {
             Button { phone.presentSettings() } label: {
                 let account = phone.active?.account
                 let side = min(avatar, 72)
@@ -26,11 +41,6 @@ struct BottomChrome: View {
             .accessibilityLabel("Settings and account")
             .accessibilityIdentifier("chrome.settings")
         }
-        .padding(.horizontal, theme.tokens.space4)
-        .padding(.top, theme.tokens.space2)
-        .padding(.bottom, theme.tokens.space1)
-        .bottomBarBackground(theme.window)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { phone.chromeHeight = $0 }
     }
 }
 

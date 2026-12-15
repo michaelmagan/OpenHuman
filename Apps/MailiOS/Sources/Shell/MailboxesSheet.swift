@@ -4,6 +4,9 @@ import SwiftUI
 
 struct MailboxesSheet: View {
     let phone: PhoneMail
+    @State private var collapsed: Set<MailLocation> = []
+    @State private var namingLabel = false
+    @State private var newLabelName = ""
     @Environment(\.touch) private var theme
 
     var body: some View {
@@ -21,12 +24,35 @@ struct MailboxesSheet: View {
                     }
                 }
                 Section {
-                    ForEach(phone.active?.sidebarItems ?? []) { item in
-                        Button { phone.go(to: item.location) } label: {
-                            row(title: item.title, symbol: item.symbol, count: item.count,
-                                selected: item.location == phone.active?.location, depth: item.depth)
+                    if phone.router.showsAllInboxes {
+                        Button {
+                            if phone.router.goToAllInboxes() { phone.dismiss(.mailboxes) }
+                        } label: {
+                            row(title: "All inboxes", symbol: "tray.2", count: phone.router.allInboxesUnread,
+                                selected: phone.router.isAllInboxesShown)
                         }
                         .listRowBackground(theme.sidebar)
+                        .accessibilityIdentifier("mailboxes.allInboxes")
+                    }
+                    ForEach(visibleItems) { entry in
+                        let item = entry.item
+                        HStack(spacing: 0) {
+                            Button { phone.go(to: item.location) } label: {
+                                row(title: item.title, symbol: item.symbol, count: item.count,
+                                    selected: item.location == phone.active?.location && !phone.router.isAllInboxesShown,
+                                    depth: item.depth)
+                            }
+                            .buttonStyle(.borderless)
+                            if entry.isParent { foldButton(item) }
+                        }
+                        .listRowBackground(theme.sidebar)
+                    }
+                    if phone.active != nil, phone.environment.actions.threadActions != nil {
+                        Button { namingLabel = true } label: {
+                            row(title: "New label", symbol: "plus", count: nil, selected: false)
+                        }
+                        .listRowBackground(theme.sidebar)
+                        .accessibilityIdentifier("mailboxes.newLabel")
                     }
                 }
                 Section {
@@ -39,6 +65,11 @@ struct MailboxesSheet: View {
             }
             .scrollContentBackground(.hidden)
             .background(theme.sidebar)
+            .alert("New label", isPresented: $namingLabel) {
+                TextField("Name", text: $newLabelName)
+                Button("Create") { createLabel() }
+                Button("Cancel", role: .cancel) { newLabelName = "" }
+            }
             .navigationTitle("Mailboxes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -47,6 +78,45 @@ struct MailboxesSheet: View {
                 }
             }
         }
+    }
+
+    /// The sidebar items with the children of a folded label left out.
+    private var visibleItems: [SidebarEntry] {
+        let items = phone.active?.sidebarItems ?? []
+        var result: [SidebarEntry] = []
+        var hiddenBelow: Int?
+        for (index, item) in items.enumerated() {
+            if let depth = hiddenBelow {
+                if item.depth > depth { continue }
+                hiddenBelow = nil
+            }
+            let isParent = index + 1 < items.count && items[index + 1].depth > item.depth
+            result.append(SidebarEntry(item: item, isParent: isParent))
+            if isParent, collapsed.contains(item.location) { hiddenBelow = item.depth }
+        }
+        return result
+    }
+
+    private func foldButton(_ item: SidebarItem) -> some View {
+        let folded = collapsed.contains(item.location)
+        return Button {
+            if folded { collapsed.remove(item.location) } else { collapsed.insert(item.location) }
+        } label: {
+            Image(systemName: folded ? "chevron.right" : "chevron.down")
+                .font(theme.caption)
+                .foregroundStyle(theme.textSecondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(folded ? "Show labels in \(item.title)" : "Hide labels in \(item.title)")
+    }
+
+    private func createLabel() {
+        let name = newLabelName.trimmingCharacters(in: .whitespacesAndNewlines)
+        newLabelName = ""
+        guard !name.isEmpty, let account = phone.active?.id else { return }
+        phone.environment.actions.threadActions?.createLabel(named: name, account: account, applyTo: [], host: phone.router)
     }
 
     private func row(title: String, symbol: String, count: Int?, selected: Bool, depth: Int = 0) -> some View {
@@ -73,4 +143,10 @@ struct MailboxesSheet: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
+}
+
+private struct SidebarEntry: Identifiable {
+    let item: SidebarItem
+    let isParent: Bool
+    var id: MailLocation { item.location }
 }
