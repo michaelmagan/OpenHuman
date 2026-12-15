@@ -27,20 +27,24 @@ extension DefaultAIFeatures {
                let schema = output.schema, let reminder = try? prompts.repairSuffix(schema: schema),
                let window = engine.capabilities.contextTokens {
                 // Leave room for both the chat template and the longer system turn on a repair request.
-                let fixed = await engine.count(prepared.request.system + "\n\n" + reminder)
-                    + (await engine.count(Untrusted.renderTrusted(trusted, nonce: nonce)))
+                let fixed = await engine.count(prepared.request.system + "\n\n" + reminder) + prepared.trustedTokens
                 let available = window - fixed - output.maxTokens - 32
                 guard available > 0 else { throw AIError.contextOverflow(counted: fixed + output.maxTokens + 32, limit: window) }
                 prepared.budget = Int(Double(available) * shrink)
             }
             let whole = threadParts(thread)
-            if await engine.tokens(of: whole, nonce: nonce) <= prepared.budget {
+            let wholeTokens = await engine.tokens(of: whole, nonce: nonce)
+            let used: Int
+            if wholeTokens <= prepared.budget {
                 prepared.request.untrusted = whole
+                used = wholeTokens
             } else if AIModelDefaults.writingModels.contains(engine.provider.id) {
                 let budget = prepared.budget
-                prepared.request.untrusted = try await recentReplyParts(thread, last: last) { parts in
-                    await engine.tokens(of: parts, nonce: nonce) <= budget
+                let selected = try await recentReplyParts(thread, last: last, budget: budget) { parts in
+                    await engine.tokens(of: parts, nonce: nonce)
                 }
+                prepared.request.untrusted = selected.parts
+                used = try checkFits(selected.tokens, budget: prepared.budget)
             } else {
                 let summary = try await produceSummary(thread, engine: engine)
                 let head = [
@@ -55,8 +59,8 @@ extension DefaultAIFeatures {
                     return await engine.tokens(of: head + [part], nonce: nonce) <= budget
                 }
                 prepared.request.untrusted = head + [bodyPart(last, text: body)]
+                used = try await requireFits(prepared, engine: engine)
             }
-            let used = try await requireFits(prepared, engine: engine)
             let sources = prepared.request.untrusted.map(\.text)
 
             let key = cacheKey(prepared, engine: engine, extra: Self.replyKeyComponents(answering: last))
@@ -101,20 +105,24 @@ extension DefaultAIFeatures {
     }
 
     /// Keep the newest complete turns, shortening the message being answered only when it alone exceeds the budget.
-    private func recentReplyParts(_ thread: AIThreadInput, last: AIMessageInput,
-                                  fits: ([UntrustedPart]) async -> Bool) async throws -> [UntrustedPart] {
+    private func recentReplyParts(
+        _ thread: AIThreadInput, last: AIMessageInput, budget: Int, count: ([UntrustedPart]) async -> Int
+    ) async throws -> (parts: [UntrustedPart], tokens: Int) {
         let subject = subjectPart(thread)
         let sender = senderPart(last)
         let body = try await Chunker.truncate(cappedBody(last)) { text in
-            await fits([subject, sender, self.bodyPart(last, text: text)])
+            await count([subject, sender, self.bodyPart(last, text: text)]) <= budget
         }
         var kept = [sender, bodyPart(last, text: body)]
+        var used = await count([subject] + kept)
         for message in thread.messages.dropLast().reversed() {
             let candidate = [senderPart(message), bodyPart(message, text: cappedBody(message))] + kept
-            guard await fits([subject] + candidate) else { break }
+            let candidateTokens = await count([subject] + candidate)
+            guard candidateTokens <= budget else { break }
             kept = candidate
+            used = candidateTokens
         }
-        return [subject] + kept
+        return ([subject] + kept, used)
     }
 
     static func replyKeyComponents(answering message: AIMessageInput) -> [String] {

@@ -134,10 +134,25 @@ public struct PromptLibrary: Sendable {
     public static let sharedNames = [preambleName, repairName, languageMatchName, languageFixedName]
 
     public let templates: [String: PromptTemplate]
+    private let cachedDigests: [PromptName: String]
 
     public static let standard: PromptLibrary = (try? loadBundled()) ?? PromptLibrary(templates: [:])
 
-    public init(templates: [String: PromptTemplate]) { self.templates = templates }
+    public init(templates: [String: PromptTemplate]) {
+        self.templates = templates
+        if let preamble = templates[Self.preambleName] {
+            var digests: [PromptName: String] = [:]
+            digests.reserveCapacity(PromptName.allCases.count)
+            for name in PromptName.allCases {
+                if let task = templates[name.rawValue] {
+                    digests[name] = Digest.sha256Hex([preamble.id.description, preamble.body, task.id.description, task.body])
+                }
+            }
+            self.cachedDigests = digests
+        } else {
+            self.cachedDigests = [:]
+        }
+    }
 
     public init(files: [String: String]) throws {
         var templates: [String: PromptTemplate] = [:]
@@ -203,6 +218,7 @@ public struct PromptLibrary: Sendable {
     }
 
     public func digest(_ name: PromptName) throws -> String {
+        if let cached = cachedDigests[name] { return cached }
         let preamble = try template(named: Self.preambleName)
         let task = try template(named: name.rawValue)
         return Digest.sha256Hex([preamble.id.description, preamble.body, task.id.description, task.body])

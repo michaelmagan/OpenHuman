@@ -30,11 +30,13 @@ extension DefaultAIFeatures {
             var prepared = try await prepare(.followUp, engine: engine, nonce: nonce, trusted: [],
                                              untrusted: [subject] + context + sent, output: output, shrink: shrink)
             var kept = context
-            while !kept.isEmpty, await engine.tokens(of: prepared.request.untrusted, nonce: nonce) > prepared.budget {
+            var used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
+            while !kept.isEmpty, used > prepared.budget {
                 kept.removeFirst(min(2, kept.count))
                 prepared.request.untrusted = [subject] + kept + sent
+                used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
             }
-            if await engine.tokens(of: prepared.request.untrusted, nonce: nonce) > prepared.budget {
+            if used > prepared.budget {
                 let head = [subject, sent[0]]
                 let body = sent[1]
                 let budget = prepared.budget
@@ -43,8 +45,8 @@ extension DefaultAIFeatures {
                     return await engine.tokens(of: head + [part], nonce: nonce) <= budget
                 }
                 prepared.request.untrusted = head + [UntrustedPart(kind: body.kind, id: body.id, text: cut, date: body.date)]
+                used = try await requireFits(prepared, engine: engine)
             }
-            let used = try await requireFits(prepared, engine: engine)
             let (answer, outcome, raw) = try await structuredAnswer(prepared, engine: engine, untrustedTokens: used) {
                 try OutputGuard.followUp(from: $0)
             }

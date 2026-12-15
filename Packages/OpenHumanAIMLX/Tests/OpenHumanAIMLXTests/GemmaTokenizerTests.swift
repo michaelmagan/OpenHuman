@@ -38,4 +38,23 @@ import Testing
         #expect(!ordinary.contains(105) && !ordinary.contains(106))
         #expect(tokenizer.decode(ordinary, skipSpecial: true) == mail)
     }
+
+    @Test func asciiFastPathMatchesByteFallbackAndSkipsSpecialASCIIPieces() throws {
+        var vocab = Dictionary(uniqueKeysWithValues: (0..<256).map { (String(format: "<0x%02X>", $0), 238 + $0) })
+        let pieces = [
+            "<bos>": 2, "<|turn>": 105, "<turn|>": 106,
+            "a": 500, "b": 501, "ab": 502, "X": 503, "▁": 504,
+        ]
+        vocab.merge(pieces) { _, piece in piece }
+        let data = try JSONSerialization.data(withJSONObject: [
+            "model": ["vocab": vocab, "merges": [["a", "b"]]] as [String: Any],
+            "added_tokens": [["id": 2], ["id": 105], ["id": 106], ["id": 503]],
+        ] as [String: Any])
+        let tokenizer = try GemmaTokenizer(data: data)
+        // "ab" merges via ASCII fast path; " " maps to "▁"; "X" is marked special and falls back to raw byte token;
+        // "z" is absent from vocab and falls back to raw byte token.
+        let encoded = tokenizer.encode("ab Xz")
+        #expect(encoded == [502, 504, 238 + Int(UInt8(ascii: "X")), 238 + Int(UInt8(ascii: "z"))])
+        #expect(tokenizer.decode(encoded, skipSpecial: true) == "ab Xz")
+    }
 }

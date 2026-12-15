@@ -19,29 +19,40 @@ extension DefaultAIFeatures {
                     .askInbox, engine: engine, nonce: nonce, trusted: trusted, untrusted: [],
                     output: .text(maxTokens: AIPolicy.generationMinimumOutputTokens), shrink: shrink)
                 let limit = Int(Double(sizing.budget) * AIPolicy.askInboxInputBudgetFraction)
-                let width = await self.askExcerptWidth(candidates, keywords: keywords, engine: engine, nonce: nonce,
-                                                       limit: limit)
-                var parts: [UntrustedPart] = []
-                var included = Set<String>()
-                for candidate in candidates {
-                    let candidateParts = self.askParts(candidate, keywords: keywords, width: width)
-                    if await engine.tokens(of: parts + candidateParts, nonce: nonce) <= limit {
-                        parts += candidateParts
-                        included.insert(candidate.messageKey)
+                let selection = try await self.askExcerptWidth(
+                    candidates, keywords: keywords, engine: engine, nonce: nonce, limit: limit)
+                var parts: [UntrustedPart]
+                var included: Set<String>
+                var untrustedTokens: Int
+                if let allParts = selection.allParts, let allTokens = selection.allTokens {
+                    parts = allParts
+                    included = Set(candidates.map(\.messageKey))
+                    untrustedTokens = allTokens
+                } else {
+                    parts = []
+                    included = []
+                    untrustedTokens = 0
+                    for candidate in candidates {
+                        try Task.checkCancellation()
+                        let candidateParts = self.askParts(candidate, keywords: keywords, width: selection.width)
+                        let candidateTokens = await engine.tokens(of: parts + candidateParts, nonce: nonce)
+                        if candidateTokens <= limit {
+                            parts += candidateParts
+                            included.insert(candidate.messageKey)
+                            untrustedTokens = candidateTokens
+                        }
                     }
                 }
                 if parts.isEmpty, let first = candidates.first {
                     let alone = await engine.tokens(of: [self.senderPart(first)], nonce: nonce)
                     throw AIError.contextOverflow(counted: alone, limit: limit)
                 }
-                let inputTokens = sizing.fixedTokens + (await engine.tokens(of: parts, nonce: nonce))
+                let inputTokens = sizing.fixedTokens + untrustedTokens
                 let output = OutputSpec.text(
                     maxTokens: AIPolicy.generationOutputBudget(
                         contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
-                let prepared = try await self.prepare(
-                    .askInbox, engine: engine, nonce: nonce, trusted: trusted, untrusted: parts, output: output,
-                    shrink: 1)
-                let used = try await self.requireFits(prepared, engine: engine)
+                let prepared = try self.rebudget(sizing, engine: engine, untrusted: parts, output: output, shrink: 1)
+                let used = try self.checkFits(untrustedTokens, budget: prepared.budget)
                 if !started {
                     continuation.yield(.started(engine.provenance(prepared)))
                     started = true
@@ -94,23 +105,36 @@ extension DefaultAIFeatures {
     }
 
     func askExcerptWidth(_ candidates: [AIMessageInput], keywords: [String], engine: Engine, nonce: String, limit: Int)
-        async -> Int
+        async throws -> (width: Int, allParts: [UntrustedPart]?, allTokens: Int?)
     {
+        try Task.checkCancellation()
         let floor = AIPolicy.askInboxExcerptCharacters
-        let longest = candidates.map(\.bodyText.count).max() ?? 0
-        guard longest > floor else { return floor }
-        func fits(_ width: Int) async -> Bool {
+        guard !candidates.isEmpty else { return (floor, [], 0) }
+        func measure(_ width: Int) async throws -> (parts: [UntrustedPart], tokens: Int)? {
+            try Task.checkCancellation()
             let parts = candidates.flatMap { askParts($0, keywords: keywords, width: width) }
-            return await engine.tokens(of: parts, nonce: nonce) <= limit
+            let tokens = await engine.tokens(of: parts, nonce: nonce)
+            try Task.checkCancellation()
+            return tokens <= limit ? (parts, tokens) : nil
         }
-        if await fits(longest) { return longest }
-        guard await fits(floor) else { return floor }
+        let longest = candidates.map(\.bodyText.count).max() ?? 0
+        guard longest > floor else {
+            if let fit = try await measure(floor) { return (floor, fit.parts, fit.tokens) }
+            return (floor, nil, nil)
+        }
+        if let fit = try await measure(longest) { return (longest, fit.parts, fit.tokens) }
+        guard var best = try await measure(floor) else { return (floor, nil, nil) }
         var low = floor
         var high = longest
         while high - low > AIPolicy.askInboxExcerptStep {
             let middle = (low + high) / 2
-            if await fits(middle) { low = middle } else { high = middle }
+            if let fit = try await measure(middle) {
+                low = middle
+                best = fit
+            } else {
+                high = middle
+            }
         }
-        return low
+        return (low, best.parts, best.tokens)
     }
 }
