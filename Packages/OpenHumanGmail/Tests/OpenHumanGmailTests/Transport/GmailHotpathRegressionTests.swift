@@ -92,27 +92,38 @@ import Testing
         let isoFrac = ISO8601DateFormatter()
         isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
-        let valid = [
+        // The fast path must give exactly what the formatters give, including dates they roll over or reject
+        let samples = [
             "1970-01-01T00:00:00Z",
             "1969-12-31T23:59:59Z",
             "2024-02-29T12:34:56Z",
             "2026-10-15T09:30:00+02:00",
             "2026-10-15T09:30:00-07:00",
+            "2026-10-15T09:30:00.1Z",
             "2026-10-15T09:30:00.123Z",
+            "2026-10-15T09:30:00.9999Z",
             "2026-10-15T09:30:00.123456+05:30",
+            "2026-10-15T09:30:00.123456789Z",
+            "2026-10-15T09:30:00.9999999999Z",
+            "2026-10-15T09:30:00z",
             "2026-10-15t09:30:00z",
+            "2026-10-15T09:30:00.Z",
+            "2026-10-15T24:00:00Z",
+            "2026-10-15T23:59:60Z",
+            "2026-10-15T09:30:00+24:00",
+            "2026-10-15T09:30:00+0530",
+            "2023-02-29T00:00:00Z",
+            "2026-02-30T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "1500-01-01T00:00:00Z",
+            "not-a-date",
         ]
-        for text in valid {
+        for text in samples {
             let expected = iso.date(from: text) ?? isoFrac.date(from: text)
-            let got = RFC3339.date(text)
-            #expect(got != nil && expected != nil, "\(text)")
-            if let got, let expected {
-                #expect(abs(got.timeIntervalSince(expected)) < 0.000001, "\(text): got \(got) vs \(expected)")
-            }
+            #expect(RFC3339.date(text) == expected, "\(text)")
         }
-        #expect(RFC3339.date("2023-02-29T00:00:00Z") == nil)
-        #expect(RFC3339.date("2026-13-01T00:00:00Z") == nil)
-        #expect(RFC3339.date("not-a-date") == nil)
+        #expect(RFC3339.date("2026-10-15T09:30:00Z") == Date(timeIntervalSince1970: 1_792_056_600))
+        #expect(RFC3339.date("2026-10-15T09:30:00.123456+05:30") == Date(timeIntervalSince1970: 1_792_036_800.123))
         #expect(RFC3339.day("2026-10-16", in: .gmt) == Date(timeIntervalSince1970: 1_792_108_800))
     }
 

@@ -368,10 +368,16 @@ public enum MIMEBuilder {
 
     static func rfc5322Date(_ date: Date) -> String {
         let interval = date.timeIntervalSince1970
-        guard interval.isFinite, interval >= -62_135_596_800, interval <= 253_402_300_799 else {
+        // Why: the formatter uses the Julian calendar before the 1582 reform, and it rounds to milliseconds before
+        // dropping the fraction, so dates before 1600 and instants within a few milliseconds of a whole second
+        // are left to it
+        let whole = interval.rounded(.down)
+        let fraction = interval - whole
+        guard interval.isFinite, interval >= -11_676_096_000, interval <= 253_402_300_799,
+              fraction == 0 || (fraction > 0.002 && fraction < 0.998) else {
             return fallbackDateFormatter.withLock { $0.string(from: date) }
         }
-        let secs = Int64(floor(interval))
+        let secs = Int64(whole)
         let days = secs >= 0 ? secs / 86_400 : (secs - 86_399) / 86_400
         let rem = Int(secs - days * 86_400)
         let hour = rem / 3600

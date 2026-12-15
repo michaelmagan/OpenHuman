@@ -11,14 +11,6 @@ public enum HeaderDecoder {
         return table
     }()
 
-    private static let base64Strict: [UInt8] = {
-        var table = [UInt8](repeating: 0xFF, count: 256)
-        for (i, b) in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".utf8.enumerated() {
-            table[Int(b)] = UInt8(i)
-        }
-        return table
-    }()
-
     public static func decode(_ value: String) -> String {
         guard value.contains("=?") else { return value }
         var out = ""
@@ -96,19 +88,39 @@ public enum HeaderDecoder {
 
     private static func encodedWord(in s: String, at start: String.Index) -> (charset: String, bytes: Data, end: String.Index)? {
         let utf8 = s.utf8
+        // examinedEnd is the last byte the ASCII scan looked at
+        var examinedEnd = start
+        let fast = asciiEncodedWord(in: s, at: start, examinedEnd: &examinedEnd)
+        // Why: the byte scan only matches the Character-based scan while every byte it looked at, and the one after,
+        // is ASCII; a combining mark can join "?", "=" or a space into another Character
+        var checkEnd = examinedEnd
+        for _ in 0..<2 where checkEnd < utf8.endIndex { checkEnd = utf8.index(after: checkEnd) }
+        for b in utf8[start..<checkEnd] where b >= 0x80 {
+            return characterEncodedWord(in: s, at: start)
+        }
+        return fast
+    }
+
+    private static func asciiEncodedWord(in s: String, at start: String.Index,
+                                         examinedEnd: inout String.Index) -> (charset: String, bytes: Data, end: String.Index)? {
+        let utf8 = s.utf8
         let qMark = UInt8(ascii: "?")
         let eq = UInt8(ascii: "=")
         let space = UInt8(ascii: " ")
         let open2 = utf8.index(after: start)
+        examinedEnd = open2
         guard open2 < utf8.endIndex, utf8[open2] == qMark else { return nil }
         let afterOpen = utf8.index(after: open2)
         var q1 = afterOpen
         while q1 < utf8.endIndex, utf8[q1] != qMark { q1 = utf8.index(after: q1) }
+        examinedEnd = q1
         guard q1 < utf8.endIndex, q1 > afterOpen else { return nil }
         let encStart = utf8.index(after: q1)
+        examinedEnd = encStart
         guard encStart < utf8.endIndex else { return nil }
         let encByte = utf8[encStart]
         let q2 = utf8.index(after: encStart)
+        examinedEnd = q2
         guard q2 < utf8.endIndex, utf8[q2] == qMark else { return nil }
         let isB = encByte == UInt8(ascii: "B") || encByte == UInt8(ascii: "b")
         let isQ = encByte == UInt8(ascii: "Q") || encByte == UInt8(ascii: "q")
@@ -118,7 +130,7 @@ public enum HeaderDecoder {
         var closeStart: String.Index?
         while cursor < utf8.endIndex {
             let b = utf8[cursor]
-            if b == space { return nil }
+            if b == space { examinedEnd = cursor; return nil }
             if b == qMark {
                 let next = utf8.index(after: cursor)
                 if next < utf8.endIndex, utf8[next] == eq {
@@ -128,66 +140,50 @@ public enum HeaderDecoder {
             }
             cursor = utf8.index(after: cursor)
         }
+        examinedEnd = cursor
         guard let close = closeStart else { return nil }
         let closeEnd = utf8.index(close, offsetBy: 2)
-        guard s.index(after: utf8.index(after: close)) == closeEnd else { return nil }
+        examinedEnd = utf8.index(after: close)
         let textSlice = utf8[textStart..<close]
-        let bytes: Data? = isB ? decodeStrictBase64(textSlice) : decodeQ(textSlice)
+        let bytes: Data? = isB ? decodeBase64(textSlice) : decodeQ(textSlice)
         guard let bytes else { return nil }
         let charset = String(decoding: utf8[afterOpen..<q1], as: UTF8.self)
         return (charset, bytes, closeEnd)
     }
 
-    private static func decodeStrictBase64(_ bytes: Substring.UTF8View) -> Data? {
-        let count = bytes.count
-        if count == 0 { return Data() }
-        var out = Data()
-        out.reserveCapacity(count / 4 * 3 + 3)
-        var block: UInt32 = 0
-        var pending = 0
-        var padCount = 0
-        var totalChars = 0
-        for b in bytes {
-            totalChars += 1
-            if b == UInt8(ascii: "=") {
-                padCount += 1
-                if padCount > 2 { return nil }
-                continue
-            }
-            if padCount > 0 { return nil }
-            let v = base64Strict[Int(b)]
-            if v == 0xFF { return nil }
-            block = (block << 6) | UInt32(v)
-            pending += 1
-            if pending == 4 {
-                out.append(UInt8(truncatingIfNeeded: block >> 16))
-                out.append(UInt8(truncatingIfNeeded: block >> 8))
-                out.append(UInt8(truncatingIfNeeded: block))
-                block = 0
-                pending = 0
-            }
+    // Why: Character-based reference scan, used when a non-ASCII byte could change where Characters begin and end
+    private static func characterEncodedWord(in s: String, at start: String.Index) -> (charset: String, bytes: Data, end: String.Index)? {
+        guard s[start...].hasPrefix("=?") else { return nil }
+        let afterOpen = s.index(start, offsetBy: 2)
+        guard let q1 = s[afterOpen...].firstIndex(of: "?") else { return nil }
+        let charset = String(s[afterOpen..<q1])
+        let encStart = s.index(after: q1)
+        guard encStart < s.endIndex, let q2 = s[encStart...].firstIndex(of: "?"), s.distance(from: encStart, to: q2) == 1
+        else { return nil }
+        let encoding = s[encStart].uppercased()
+        let textStart = s.index(after: q2)
+        guard let close = s[textStart...].range(of: "?=") else { return nil }
+        let text = s[textStart..<close.lowerBound]
+        if charset.isEmpty || text.contains(" ") { return nil }
+        let bytes: Data?
+        switch encoding {
+        case "B": bytes = decodeBase64(text.utf8)
+        case "Q": bytes = decodeQ(text.utf8)
+        default: return nil
         }
-        if padCount > 0 {
-            let rem = totalChars % 4
-            let paddedTotal = rem == 0 ? totalChars : totalChars + (4 - rem)
-            let totalPad = padCount + (paddedTotal - totalChars)
-            if totalPad > 2 { return nil }
-        }
-        switch pending {
-        case 0:
-            return padCount == 0 ? out : nil
-        case 1:
-            return nil
-        case 2:
-            out.append(UInt8(truncatingIfNeeded: block >> 4))
-            return out
-        case 3:
-            out.append(UInt8(truncatingIfNeeded: block >> 10))
-            out.append(UInt8(truncatingIfNeeded: block >> 2))
-            return out
-        default:
-            return nil
-        }
+        guard let bytes else { return nil }
+        return (charset, bytes, close.upperBound)
+    }
+
+    // Why: Foundation's decoder accepts surplus padding ("QQ===" decodes), so the word is padded to a multiple of
+    // four and handed to it unchanged rather than reimplemented
+    private static func decodeBase64(_ bytes: Substring.UTF8View) -> Data? {
+        let rem = bytes.count % 4
+        guard rem != 0 else { return Data(base64Encoded: Data(bytes)) }
+        var padded = Data(capacity: bytes.count + 4 - rem)
+        padded.append(contentsOf: bytes)
+        padded.append(contentsOf: repeatElement(UInt8(ascii: "="), count: 4 - rem))
+        return Data(base64Encoded: padded)
     }
 
     private static func decodeQ(_ bytes: Substring.UTF8View) -> Data? {
@@ -203,13 +199,20 @@ public enum HeaderDecoder {
                 out.append(0x20)
             case UInt8(ascii: "="):
                 guard idx < end else { return nil }
-                let h = hexNibble[Int(bytes[idx])]
+                let hi = bytes[idx]
                 idx = bytes.index(after: idx)
-                guard h != 0xFF, idx < end else { return nil }
-                let l = hexNibble[Int(bytes[idx])]
+                guard idx < end else { return nil }
+                let lo = bytes[idx]
                 idx = bytes.index(after: idx)
-                guard l != 0xFF else { return nil }
-                out.append((h << 4) | l)
+                let h = hexNibble[Int(hi)]
+                let l = hexNibble[Int(lo)]
+                if h != 0xFF, l != 0xFF {
+                    out.append((h << 4) | l)
+                } else {
+                    // Why: integer parsing also takes a sign, so "=+F" decodes to 0x0F
+                    guard let v = UInt8(String(decoding: [hi, lo], as: UTF8.self), radix: 16) else { return nil }
+                    out.append(v)
+                }
             default:
                 out.append(b)
             }
@@ -422,17 +425,9 @@ public enum MIMEDate {
             s = String(s[s.index(after: comma)...]).trimmingCharacters(in: .whitespaces)
         }
         guard !s.isEmpty else { return nil }
-        switch parseFast(s) {
-        case .parsed(let date): return date
-        case .invalid: return nil
-        case .useFallback: return parseWithFallback(s)
-        }
-    }
-
-    private enum FastResult {
-        case parsed(Date)
-        case invalid
-        case useFallback
+        // Why: the fast path only answers for shapes it decodes exactly as the formatters do; anything else,
+        // including every date it would reject, goes to the formatters so the result never differs
+        return parseFast(s) ?? parseWithFallback(s)
     }
 
     private static func stripComments(_ raw: String) -> String {
@@ -473,9 +468,9 @@ public enum MIMEDate {
         return out
     }
 
-    private static func parseFast(_ s: String) -> FastResult {
+    private static func parseFast(_ s: String) -> Date? {
         var mutable = s
-        return mutable.withUTF8 { bytes -> FastResult in
+        return mutable.withUTF8 { bytes -> Date? in
             let count = bytes.count
             // Collect up to 6 space-separated token ranges
             var starts = (0, 0, 0, 0, 0, 0)
@@ -493,11 +488,11 @@ public enum MIMEDate {
                 case 2: starts.2 = start; ends.2 = i
                 case 3: starts.3 = start; ends.3 = i
                 case 4: starts.4 = start; ends.4 = i
-                default: return .invalid
+                default: return nil
                 }
                 tokenCount += 1
             }
-            guard tokenCount == 4 || tokenCount == 5 else { return .invalid }
+            guard tokenCount == 4 || tokenCount == 5 else { return nil }
 
             func parseUInt(_ start: Int, _ end: Int, minDigits: Int, maxDigits: Int) -> Int? {
                 let len = end - start
@@ -515,13 +510,11 @@ public enum MIMEDate {
 
             guard let day = parseUInt(starts.0, ends.0, minDigits: 1, maxDigits: 2),
                   let month = parseMonth(bytes, starts.1, ends.1),
-                  let rawYear = parseUInt(starts.2, ends.2, minDigits: 2, maxDigits: 4) else {
-                return .useFallback
+                  let year = parseUInt(starts.2, ends.2, minDigits: 4, maxDigits: 4) else {
+                return nil
             }
-            let yearLen = ends.2 - starts.2
-            guard yearLen == 2 || yearLen == 4 else { return .useFallback }
-            let year = rawYear < 100 ? (rawYear < 50 ? rawYear + 2000 : rawYear + 1900) : rawYear
-            guard day >= 1, day <= daysInMonth(year: year, month: month) else { return .invalid }
+            // Why: two-digit years and years before the 1582 Gregorian reform follow the formatter's calendar rules
+            guard year >= 1600, day >= 1, day <= daysInMonth(year: year, month: month) else { return nil }
 
             // Parse HH:mm or HH:mm:ss
             let tStart = starts.3
@@ -531,21 +524,21 @@ public enum MIMEDate {
             var k = tStart
             while k < tEnd {
                 if bytes[k] == UInt8(ascii: ":") {
-                    if c1 == -1 { c1 = k } else if c2 == -1 { c2 = k } else { return .useFallback }
+                    if c1 == -1 { c1 = k } else if c2 == -1 { c2 = k } else { return nil }
                 }
                 k += 1
             }
-            guard c1 > tStart else { return .useFallback }
+            guard c1 > tStart else { return nil }
             let hasSeconds = c2 != -1
             guard let hour = parseUInt(tStart, c1, minDigits: 1, maxDigits: 2),
                   let minute = parseUInt(c1 + 1, hasSeconds ? c2 : tEnd, minDigits: 1, maxDigits: 2),
                   hour <= 23, minute <= 59 else {
-                return .useFallback
+                return nil
             }
             let second: Int
             if hasSeconds {
                 guard let sec = parseUInt(c2 + 1, tEnd, minDigits: 1, maxDigits: 2), sec <= 59 else {
-                    return .useFallback
+                    return nil
                 }
                 second = sec
             } else {
@@ -554,7 +547,7 @@ public enum MIMEDate {
 
             let offsetSeconds: Int
             if tokenCount == 4 {
-                guard yearLen == 4 && hasSeconds else { return .useFallback }
+                guard hasSeconds else { return nil }
                 offsetSeconds = 0
             } else {
                 let tzStart = starts.4
@@ -566,16 +559,19 @@ public enum MIMEDate {
                    tzH <= 23, tzM <= 59 {
                     let sign = bytes[tzStart] == UInt8(ascii: "-") ? -1 : 1
                     offsetSeconds = sign * (tzH * 3600 + tzM * 60)
-                } else if let knownOffset = parseTimezoneAbbrev(bytes, tzStart, tzEnd) {
-                    offsetSeconds = knownOffset
+                } else if let known = parseTimezoneAbbrev(bytes, tzStart, tzEnd),
+                          known.isUniversal || (1970...2100).contains(year) {
+                    // Why: the formatters read US zone names through the region's history (local mean time before
+                    // 1883, Chicago's 1936 change), so fixed offsets are only used for years checked against them
+                    offsetSeconds = known.offset
                 } else {
-                    return .useFallback
+                    return nil
                 }
             }
 
             let days = daysFromCivil(year: year, month: month, day: day)
             let epoch = days * 86_400 + Int64(hour * 3600 + minute * 60 + second - offsetSeconds)
-            return .parsed(Date(timeIntervalSince1970: TimeInterval(epoch)))
+            return Date(timeIntervalSince1970: TimeInterval(epoch))
         }
     }
 
@@ -601,24 +597,24 @@ public enum MIMEDate {
         }
     }
 
-    private static func parseTimezoneAbbrev(_ b: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> Int? {
+    private static func parseTimezoneAbbrev(_ b: UnsafeBufferPointer<UInt8>, _ start: Int, _ end: Int) -> (offset: Int, isUniversal: Bool)? {
         let len = end - start
-        if len == 1, (b[start] | 0x20) == 0x7A { return 0 } // Z
-        if len == 2, (b[start] | 0x20) == 0x75, (b[start + 1] | 0x20) == 0x74 { return 0 } // UT
+        if len == 1, (b[start] | 0x20) == 0x7A { return (0, true) } // Z
+        if len == 2, (b[start] | 0x20) == 0x75, (b[start + 1] | 0x20) == 0x74 { return (0, true) } // UT
         guard len == 3 else { return nil }
         let c0 = b[start] | 0x20
         let c1 = b[start + 1] | 0x20
         let c2 = b[start + 2] | 0x20
         switch (c0, c1, c2) {
-        case (0x67, 0x6D, 0x74), (0x75, 0x74, 0x63): return 0        // gmt, utc
-        case (0x65, 0x73, 0x74): return -5 * 3600                     // est
-        case (0x65, 0x64, 0x74): return -4 * 3600                     // edt
-        case (0x63, 0x73, 0x74): return -6 * 3600                     // cst
-        case (0x63, 0x64, 0x74): return -5 * 3600                     // cdt
-        case (0x6D, 0x73, 0x74): return -7 * 3600                     // mst
-        case (0x6D, 0x64, 0x74): return -6 * 3600                     // mdt
-        case (0x70, 0x73, 0x74): return -8 * 3600                     // pst
-        case (0x70, 0x64, 0x74): return -7 * 3600                     // pdt
+        case (0x67, 0x6D, 0x74), (0x75, 0x74, 0x63): return (0, true)   // gmt, utc
+        case (0x65, 0x73, 0x74): return (-5 * 3600, false)              // est
+        case (0x65, 0x64, 0x74): return (-4 * 3600, false)              // edt
+        case (0x63, 0x73, 0x74): return (-6 * 3600, false)              // cst
+        case (0x63, 0x64, 0x74): return (-5 * 3600, false)              // cdt
+        case (0x6D, 0x73, 0x74): return (-7 * 3600, false)              // mst
+        case (0x6D, 0x64, 0x74): return (-6 * 3600, false)              // mdt
+        case (0x70, 0x73, 0x74): return (-8 * 3600, false)              // pst
+        case (0x70, 0x64, 0x74): return (-7 * 3600, false)              // pdt
         default: return nil
         }
     }

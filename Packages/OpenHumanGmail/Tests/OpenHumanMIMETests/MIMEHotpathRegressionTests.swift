@@ -33,15 +33,15 @@ import Testing
         let words = (0..<300).map { _ in "=?UTF-8?B?w6k=?=" }.joined(separator: " ")
         #expect(HeaderDecoder.decode(words) == String(repeating: "é", count: 300))
 
-        // Strict base64 padding & malformed cases
+        // Base64 words are padded to a multiple of four and decoded by Foundation, which takes surplus padding
         #expect(HeaderDecoder.decode("=?UTF-8?B?QQ?=") == "A")
         #expect(HeaderDecoder.decode("=?UTF-8?B?QQ=?=") == "A")
         #expect(HeaderDecoder.decode("=?UTF-8?B?QQ==?=") == "A")
         #expect(HeaderDecoder.decode("=?UTF-8?B?QUI?=") == "AB")
         #expect(HeaderDecoder.decode("=?UTF-8?B?QUI=?=") == "AB")
         #expect(HeaderDecoder.decode("=?UTF-8?B?Q?=") == "=?UTF-8?B?Q?=")
-        #expect(HeaderDecoder.decode("=?UTF-8?B?QUJDRA=?=") == "=?UTF-8?B?QUJDRA=?=")
-        #expect(HeaderDecoder.decode("=?UTF-8?B?QQ===?=") == "=?UTF-8?B?QQ===?=")
+        #expect(HeaderDecoder.decode("=?UTF-8?B?QUJDRA=?=") == "ABCD")
+        #expect(HeaderDecoder.decode("=?UTF-8?B?QQ===?=") == "A")
         #expect(HeaderDecoder.decode("=?UTF-8?B?QQ\t==?=") == "=?UTF-8?B?QQ\t==?=")
         #expect(HeaderDecoder.decode("=?UTF-8?B??=") == "")
 
@@ -50,6 +50,14 @@ import Testing
         #expect(HeaderDecoder.decode("=?UTF-8?Q?bad=ZZ?=") == "=?UTF-8?Q?bad=ZZ?=")
         #expect(HeaderDecoder.decode("=?UTF-8?Q?cut=2?=") == "=?UTF-8?Q?cut=2?=")
         #expect(HeaderDecoder.decode("=?UTF-8?Q?end=?=") == "=?UTF-8?Q?end=?=")
+        // Hex pairs are read as integers, which also take a sign
+        #expect(HeaderDecoder.decode("=?UTF-8?Q?a=+9?=") == "a\t")
+        #expect(HeaderDecoder.decode("=?UTF-8?Q?a=-0b?=") == "a\0b")
+
+        // A combining mark joins the following "?" into one Character, so no encoded word starts there
+        #expect(HeaderDecoder.decode("=?\u{301}UTF-8?Q?x?=") == "=?\u{301}UTF-8?Q?x?=")
+        // A combining mark after a space makes it a different Character, so the word still decodes
+        #expect(HeaderDecoder.decode("=?UTF-8?Q?a \u{301}?=") == "a \u{301}")
     }
 
     @Test func mimeDateFastPathMatchesEdgeCasesAndFallbackZones() {
@@ -69,7 +77,13 @@ import Testing
         #expect(MIMEDate.parse("Sat, 1 Jul 00 08:52:37 GMT") == MIMEDate.parse("Sat, 1 Jul 2000 08:52:37 GMT"))
         #expect(MIMEDate.parse("Thu, 1 Jul 49 08:52:37 GMT") == MIMEDate.parse("Thu, 1 Jul 2049 08:52:37 GMT"))
         #expect(MIMEDate.parse("Sat, 1 Jul 50 08:52:37 GMT") == MIMEDate.parse("Sat, 1 Jul 1950 08:52:37 GMT"))
-        #expect(MIMEDate.parse("1 Jul 2003 17:52:37 JST") == Date(timeIntervalSince1970: 1_057_049_557))
+        // Zone names the formatters do not know stay unparsed
+        #expect(MIMEDate.parse("1 Jul 2003 17:52:37 JST") == nil)
+        #expect(MIMEDate.parse("1 Jul 2003 08:52:37 +2400") == nil)
+        #expect(MIMEDate.parse("1 Jul 2003 8:52:37 GMT") == Date(timeIntervalSince1970: 1_057_049_557))
+        #expect(MIMEDate.parse("1 JUL 2003 08:52:37 GMT") == Date(timeIntervalSince1970: 1_057_049_557))
+        // US zone names before 1883 are read as local mean time, which the fast path leaves to the formatters
+        #expect(MIMEDate.parse("1 Jan 1850 08:52:37 EST") == Date(timeIntervalSince1970: -3_786_775_881))
         #expect(MIMEDate.parse("") == nil)
         #expect(MIMEDate.parse("not a date at all here") == nil)
     }
@@ -82,6 +96,8 @@ import Testing
 
         let timestamps: [Double] = [
             -86_400, -1, -0.5, 0, 0.9, 1_057_049_557, 1_709_208_000, 1_791_617_400, 2_524_608_000,
+            // Within a millisecond of a whole second the formatter rounds up; before 1582 it is Julian
+            0.9996, -0.0004, 1_791_617_400.9996, 28_098_216_732.99994, -14_000_000_000, -62_135_596_800,
         ]
         for ts in timestamps {
             let date = Date(timeIntervalSince1970: ts)

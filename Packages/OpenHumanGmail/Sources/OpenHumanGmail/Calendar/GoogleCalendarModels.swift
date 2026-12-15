@@ -475,31 +475,20 @@ enum RFC3339 {
     }
 
     static func date(_ text: String) -> Date? {
-        switch parseFast(text) {
-        case .parsed(let date):
-            return date
-        case .invalid:
-            return nil
-        case .useFallback:
-            return isoFormatters.withLock { $0.internet.date(from: text) ?? $0.fractional.date(from: text) }
-        }
+        // Why: the fast path only answers for shapes it decodes exactly as the formatters do; anything else, including
+        // dates the formatters roll over (Feb 30, 24:00) or reject, goes to them so the result never differs
+        if let date = parseFast(text) { return date }
+        return isoFormatters.withLock { $0.internet.date(from: text) ?? $0.fractional.date(from: text) }
     }
 
-    private enum FastParseResult {
-        case parsed(Date)
-        case invalid
-        case useFallback
-    }
-
-    private static func parseFast(_ text: String) -> FastParseResult {
+    private static func parseFast(_ text: String) -> Date? {
         var mutable = text
-        return mutable.withUTF8 { b -> FastParseResult in
+        return mutable.withUTF8 { b -> Date? in
             let count = b.count
             // Minimum RFC3339 length: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
-            guard count >= 20 else { return .useFallback }
-            guard b[4] == 0x2D, b[7] == 0x2D,
-                  (b[10] == 0x54 || b[10] == 0x74),
-                  b[13] == 0x3A, b[16] == 0x3A else { return .useFallback }
+            guard count >= 20, b[4] == 0x2D, b[7] == 0x2D, b[10] == 0x54, b[13] == 0x3A, b[16] == 0x3A else {
+                return nil
+            }
 
             func digit(_ index: Int) -> Int? {
                 let c = b[index]
@@ -514,49 +503,50 @@ enum RFC3339 {
             guard let y0 = twoDigits(0), let y1 = twoDigits(2),
                   let month = twoDigits(5), let day = twoDigits(8),
                   let hour = twoDigits(11), let minute = twoDigits(14), let second = twoDigits(17) else {
-                return .useFallback
+                return nil
             }
             let year = y0 * 100 + y1
-            guard (1...12).contains(month), day >= 1, day <= daysInMonth(year: year, month: month),
-                  hour <= 23, minute <= 59 else {
-                return .invalid
+            // Why: years before 1600 follow the formatter's Julian calendar
+            guard year >= 1600, (1...12).contains(month), day >= 1, day <= daysInMonth(year: year, month: month),
+                  hour <= 23, minute <= 59, second <= 59 else {
+                return nil
             }
-            if second > 59 { return .useFallback }
 
             var pos = 19
-            var fracSeconds = 0.0
+            // Why: the fractional formatter keeps whole milliseconds and drops further digits
+            var milliseconds = 0
             if pos < count, b[pos] == 0x2E { // '.'
                 pos += 1
                 let fracStart = pos
-                var fracInt: Int64 = 0
-                var divisor: Int64 = 1
                 while pos < count, let d = digit(pos) {
-                    if pos - fracStart < 9 {
-                        fracInt = fracInt * 10 + Int64(d)
-                        divisor *= 10
-                    }
+                    if pos - fracStart < 3 { milliseconds = milliseconds * 10 + d }
                     pos += 1
                 }
-                guard pos > fracStart else { return .useFallback }
-                fracSeconds = Double(fracInt) / Double(divisor)
+                var digits = pos - fracStart
+                // Why: past nine digits the formatter's own arithmetic overflows; its result is left to it
+                guard digits > 0, digits <= 9 else { return nil }
+                while digits < 3 {
+                    milliseconds *= 10
+                    digits += 1
+                }
             }
 
-            guard pos < count else { return .useFallback }
+            guard pos < count else { return nil }
             let offsetSeconds: Int
             let tz = b[pos]
             if tz == 0x5A || tz == 0x7A { // 'Z' or 'z'
-                guard pos + 1 == count else { return .useFallback }
+                guard pos + 1 == count else { return nil }
                 offsetSeconds = 0
             } else if tz == 0x2B || tz == 0x2D { // '+' or '-'
                 guard pos + 6 == count, b[pos + 3] == 0x3A,
                       let tzH = twoDigits(pos + 1), let tzM = twoDigits(pos + 4),
                       tzH <= 23, tzM <= 59 else {
-                    return .useFallback
+                    return nil
                 }
                 let sign = tz == 0x2D ? -1 : 1
                 offsetSeconds = sign * (tzH * 3600 + tzM * 60)
             } else {
-                return .useFallback
+                return nil
             }
 
             let y = Int64(year - (month <= 2 ? 1 : 0))
@@ -567,7 +557,8 @@ enum RFC3339 {
             let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
             let days = era * 146_097 + doe - 719_468
             let epoch = days * 86_400 + Int64(hour * 3600 + minute * 60 + second - offsetSeconds)
-            return .parsed(Date(timeIntervalSince1970: TimeInterval(epoch) + fracSeconds))
+            guard milliseconds > 0 else { return Date(timeIntervalSince1970: TimeInterval(epoch)) }
+            return Date(timeIntervalSince1970: TimeInterval(epoch) + Double(milliseconds) / 1000)
         }
     }
 
