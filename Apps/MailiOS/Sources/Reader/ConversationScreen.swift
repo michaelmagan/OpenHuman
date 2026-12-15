@@ -29,52 +29,77 @@ struct ConversationScreen: View {
 struct ConversationContent: View {
     let phone: PhoneMail
     let reader: ReaderModel
+    @State private var find = ReaderFindRouter()
     @Environment(\.touch) private var theme
 
     private var me: Set<String> { reader.myAddresses }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: theme.tokens.space3) {
-                Text(subject)
-                    .font(theme.title)
-                    .foregroundStyle(theme.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, theme.tokens.space2)
-                    .padding(.top, theme.tokens.space2)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("reader.subject")
-                switch reader.state {
-                case .loading where reader.messages.isEmpty:
-                    ProgressView()
-                        .tint(theme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, theme.tokens.space8)
-                case .missing:
-                    ReaderNotice(text: ReaderFormatting.missingConversationText)
-                case .failed where reader.messages.isEmpty:
-                    ReaderNotice(text: ReaderFormatting.failedConversationText)
-                default:
-                    EmptyView()
-                }
-                ForEach(reader.items, id: \.self) { item in
-                    switch item {
-                    case .message(let key):
-                        if let message = reader.message(key) {
-                            MessageCard(phone: phone, reader: reader, message: message, me: me)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: theme.tokens.space3) {
+                    Text(subject)
+                        .font(theme.title)
+                        .foregroundStyle(theme.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, theme.tokens.space2)
+                        .padding(.top, theme.tokens.space2)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("reader.subject")
+                    switch reader.state {
+                    case .loading where reader.messages.isEmpty:
+                        ProgressView()
+                            .tint(theme.textSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, theme.tokens.space8)
+                    case .missing:
+                        ReaderNotice(text: ReaderFormatting.missingConversationText)
+                    case .failed where reader.messages.isEmpty:
+                        ReaderNotice(text: ReaderFormatting.failedConversationText)
+                    default:
+                        EmptyView()
+                    }
+                    ForEach(reader.items, id: \.self) { item in
+                        switch item {
+                        case .message(let key):
+                            if let message = reader.message(key) {
+                                MessageCard(phone: phone, reader: reader, message: message, me: me, find: find)
+                                    .id(key)
+                            }
+                        case .olderMessages(let keys):
+                            OlderMessagesButton(count: keys.count) { reader.showAllMessages() }
                         }
-                    case .olderMessages(let keys):
-                        OlderMessagesButton(count: keys.count) { reader.showAllMessages() }
+                    }
+                    ForEach(phone.compose.draftCards(reader.drafts, in: reader.thread), id: \.id) { draft in
+                        DraftCard(phone: phone, draft: draft)
                     }
                 }
+                .padding(.horizontal, theme.tokens.space3)
+                .padding(.bottom, theme.tokens.space6)
             }
-            .padding(.horizontal, theme.tokens.space3)
-            .padding(.bottom, theme.tokens.space6)
+            .scrollIndicators(.hidden)
+            .onChange(of: reader.focusScrollRequest, initial: true) { _, _ in
+                guard let focused = reader.focusedMessage, reader.message(focused) != nil else { return }
+                proxy.scrollTo(focused, anchor: .top)
+            }
         }
-        .scrollIndicators(.hidden)
         .safeAreaInset(edge: .top, spacing: 0) { topBar }
-        .safeAreaInset(edge: .bottom, spacing: 0) { ReaderBottomBars(phone: phone, reader: reader) }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            ReaderBottomBars(phone: phone, reader: reader)
+                .overlay(alignment: .top) {
+                    if !reader.pendingMessages.isEmpty {
+                        NewMessagesPill(count: reader.pendingMessages.count) { reader.showNewMessages() }
+                            .offset(y: -(44 + theme.tokens.space3))
+                    }
+                }
+        }
         .background(theme.window)
+        .onChange(of: reader.findRequest) { _, _ in
+            let found = find.present(preferring: reader.focusedMessage, order: reader.messages.map(\.id))
+            if !found {
+                phone.notices.post("Find isn't available in this message", style: .info, duration: NoticeCenter.infoDuration)
+            }
+        }
     }
 
     private var subject: String {
@@ -93,25 +118,47 @@ struct ConversationContent: View {
         HStack(spacing: theme.tokens.space3) {
             CircleIconButton(systemImage: "chevron.left", label: "Back") { phone.back() }
                 .accessibilityIdentifier("reader.back")
-            HStack(spacing: theme.tokens.space3) {
-                let other = counterpart
-                AvatarView(name: other?.name, email: other?.email ?? "", size: 32)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(other.map { $0.name ?? $0.email } ?? " ")
-                        .font(theme.bodyStrong)
-                        .foregroundStyle(theme.textPrimary)
-                    Text(subject)
-                        .font(theme.date)
-                        .foregroundStyle(theme.textSecondary)
+            Button { phone.present(.contextSheet(reader.thread)) } label: {
+                HStack(spacing: theme.tokens.space3) {
+                    let other = counterpart
+                    AvatarView(name: other?.name, email: other?.email ?? "", size: 32)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(other.map { $0.name ?? $0.email } ?? " ")
+                            .font(theme.bodyStrong)
+                            .foregroundStyle(theme.textPrimary)
+                        Text(subject)
+                            .font(theme.date)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                    .lineLimit(1)
+                    Spacer(minLength: 0)
                 }
-                .lineLimit(1)
-                Spacer(minLength: 0)
+                .padding(.horizontal, theme.tokens.space2)
+                .frame(minHeight: 48)
+                .background(Capsule().fill(theme.pill))
+                .overlay(Capsule().strokeBorder(theme.elevatedBorder, lineWidth: theme.tokens.borderWidthHairline))
+                .contentShape(Capsule())
             }
-            .padding(.horizontal, theme.tokens.space2)
-            .frame(minHeight: 48)
-            .background(Capsule().fill(theme.pill))
-            .overlay(Capsule().strokeBorder(theme.elevatedBorder, lineWidth: theme.tokens.borderWidthHairline))
+            .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
+            .accessibilityHint("Shows who this is with")
+            .accessibilityIdentifier("reader.context")
+            PillGroup(height: 48) {
+                let previous = phone.router.isEnabledForClick(.previousThread)
+                PillIconButton(systemImage: "chevron.up", label: "Previous conversation") {
+                    phone.router.performClick(.previousThread)
+                }
+                .disabled(!previous)
+                .opacity(previous ? 1 : 0.35)
+                .accessibilityIdentifier("reader.previous")
+                let next = phone.router.isEnabledForClick(.nextThread)
+                PillIconButton(systemImage: "chevron.down", label: "Next conversation") {
+                    phone.router.performClick(.nextThread)
+                }
+                .disabled(!next)
+                .opacity(next ? 1 : 0.35)
+                .accessibilityIdentifier("reader.next")
+            }
         }
         .padding(.horizontal, theme.tokens.space4)
         .padding(.top, theme.tokens.space1)
@@ -202,6 +249,30 @@ struct ReaderBottomBars: View {
                 Menu {
                     Button("Reply", systemImage: "arrowshape.turn.up.left") { phone.reply(all: false) }
                     Button("Forward", systemImage: "arrowshape.turn.up.right") { phone.forward() }
+                    Divider()
+                    Button("Label", systemImage: "tag") { phone.perform(.label, on: thread, source: .toolbar) }
+                    Button("Move", systemImage: "folder") { phone.perform(.move, on: thread, source: .toolbar) }
+                    Button("Snooze", systemImage: "clock") { phone.perform(.snooze, on: thread, source: .toolbar) }
+                    if reader.messages.contains(where: { $0.accessory != nil }) {
+                        Divider()
+                        Button("Unsubscribe", systemImage: "envelope.badge.shield.half.filled") {
+                            if let key = reader.messages.last(where: { $0.accessory != nil })?.id { reader.activateAccessory(key) }
+                        }
+                        Button("Unsubscribe and mark done", systemImage: "checkmark.circle") {
+                            phone.perform(.unsubscribeAndDone, on: thread, source: .menu)
+                        }
+                    }
+                    Divider()
+                    Button("Find in message", systemImage: "magnifyingglass") { reader.requestFind() }
+                    Button("Expand all", systemImage: "arrow.up.and.down.text.horizontal") { reader.expandAll() }
+                    Menu("Share", systemImage: "square.and.arrow.up") {
+                        Button("Share as .eml", systemImage: "envelope") { phone.present(.share(PhoneShareRequest(thread: thread, kind: .eml))) }
+                        Button("Share as PDF", systemImage: "doc.richtext") { phone.present(.share(PhoneShareRequest(thread: thread, kind: .pdf))) }
+                        Button("Share link", systemImage: "link") { phone.present(.share(PhoneShareRequest(thread: thread, kind: .link))) }
+                        Button("Copy link", systemImage: "doc.on.doc") { ConversationOutput.copyLink(thread, phone: phone) }
+                    }
+                    Button("Print", systemImage: "printer") { Task { await ConversationOutput.print(thread, phone: phone) } }
+                    Divider()
                     Button("Mark as spam", systemImage: "xmark.bin") { phone.perform(.spam, on: thread, source: .toolbar) }
                     Button("Trash", systemImage: "trash", role: .destructive) {
                         phone.perform(.trash, on: thread, source: .toolbar)

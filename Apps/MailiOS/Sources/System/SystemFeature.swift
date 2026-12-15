@@ -40,6 +40,7 @@ enum SystemFeature {
     static func mailReady(_ phone: PhoneMail) {
         guard !isTestHost else { return }
         let system = phone.environment.system
+        system.startUnsubscribe()
         Task { _ = await system.notifications?.requestPermissionIfNeeded() }
     }
 

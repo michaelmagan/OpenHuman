@@ -30,7 +30,7 @@ struct FeedbackSheet: View {
         .task { if model == nil { model = makeModel() } }
         .onDisappear { model?.close() }
         .sheet(item: $shared) { file in
-            ActivityView(url: file.url).presentationDetents([.medium, .large])
+            FeedbackActivityView(url: file.url).presentationDetents([.medium, .large])
         }
     }
 
@@ -68,7 +68,7 @@ struct FeedbackSheet: View {
     }
 }
 
-private struct ActivityView: UIViewControllerRepresentable {
+private struct FeedbackActivityView: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
