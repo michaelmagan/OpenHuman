@@ -76,7 +76,7 @@ extension MailStore {
         report.maintenanceTasks = try advanceMaintenanceTasks(now: now)
 
         do {
-            try writeOutsideTransaction { db in try db.execute(sql: Self.optimizeSQL) }
+            try writeOutsideTransaction { db in try Self.refreshPlannerStatistics(db) }
         } catch {
             Log(.store).error("planner statistics were not refreshed (\(storeLogCode(error)))")
         }

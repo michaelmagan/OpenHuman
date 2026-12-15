@@ -13,10 +13,6 @@ public final class MailStore: Sendable {
     static let maxCompatLevel = 1
     static let writerCacheKiB = 16_000
     static let readerCacheKiB = 4_000
-    // Run on the writer at open and in idle maintenance. 0x10000 also checks tables the writer has not queried: most
-    // reads run on pool readers. Only tables never analyzed or grown or shrunk about 10x are analyzed, each bounded
-    // by analysis_limit, so a run with fresh statistics costs almost nothing.
-    static let optimizeSQL = "PRAGMA analysis_limit = 400; PRAGMA optimize = 0x10002"
 
     init(location: StoreLocation, writerID: String, writer: any DatabaseWriter,
          readOnly: Bool = false, bumpsChangeFeed: Bool = false,
@@ -53,6 +49,7 @@ public final class MailStore: Sendable {
                 try db.execute(sql: "PRAGMA secure_delete = ON")
                 if !readOnly { try db.execute(sql: "PRAGMA journal_size_limit = 67108864") }
             }
+            if !options.readOnly { removeFullTextStatistics(at: location.databaseURL) }
             let pool = try DatabasePool(path: location.databaseURL.path, configuration: config)
             try checkCompat(pool)
             if !options.readOnly {
@@ -196,9 +193,37 @@ public final class MailStore: Sendable {
     // Planner statistics are an optimization: a failure (for example a busy writer in another process) never fails the open
     private static func refreshPlannerStatistics(_ pool: DatabasePool) {
         do {
-            try pool.writeWithoutTransaction { db in try db.execute(sql: optimizeSQL) }
+            try pool.writeWithoutTransaction { db in try refreshPlannerStatistics(db) }
         } catch {
             Log(.store).error("planner statistics were not refreshed on open (\(storeLogCode(error)))")
+        }
+    }
+
+    // Removes statistics an earlier build wrote for FTS5 shadow tables. Runs on its own connection before the pool
+    // opens: a connection loads statistics with the schema and keeps a stale row count even after the rows are deleted.
+    // The check is read-only, so an open that finds nothing to remove never waits for another process's writer.
+    private static func removeFullTextStatistics(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            var config = Configuration()
+            config.busyMode = .timeout(5)
+            config.readonly = true
+            let check = try DatabaseQueue(path: url.path, configuration: config)
+            let stale = try check.read(fullTextStatisticsTables)
+            try check.close()
+            guard !stale.isEmpty else { return }
+            config.readonly = false
+            let queue = try DatabaseQueue(path: url.path, configuration: config)
+            try queue.write { db in
+                for table in stale {
+                    try db.execute(sql: """
+                        DELETE FROM \(table) WHERE tbl IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow')
+                        """)
+                }
+            }
+            try queue.close()
+        } catch {
+            Log(.store).error("full-text statistics were not checked on open (\(storeLogCode(error)))")
         }
     }
 
