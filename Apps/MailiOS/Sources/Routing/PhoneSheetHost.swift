@@ -28,6 +28,7 @@ struct PhoneSheetHost: ViewModifier {
             .fullScreenCover(item: binding(for: .fullScreen), onDismiss: { phone.sheetDidDismiss() }) { sheet in
                 presented(sheet)
             }
+            .phoneOverlayBridge(phone, enabled: slot == .root)
     }
 
     @ViewBuilder

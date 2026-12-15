@@ -120,13 +120,18 @@ public final class OverlayCenter: ActionPresenting {
         }
     }
 
-    private func showGetMeToZero(account: AccountID) {
-        let model = GetMeToZeroModel(account: account, now: now) { [weak self] keys in
+    /// A confirmation model wired to archive what it matches. The caller shows it and calls `load(from:)`.
+    public func makeGetMeToZero(account: AccountID) -> GetMeToZeroModel {
+        GetMeToZeroModel(account: account, now: now) { [weak self] keys in
             guard let self else { return }
             self.overlay = .none
             let environment = self.environment
             Task { await BulkArchive.archive(keys, account: account, environment: environment) }
         }
+    }
+
+    private func showGetMeToZero(account: AccountID) {
+        let model = makeGetMeToZero(account: account)
         overlay = .zero(model)
         let data = environment.data
         loadTask?.cancel()
@@ -258,6 +263,11 @@ public final class OverlayCenter: ActionPresenting {
     }
 
     private func showLabelPicker(targets: [ThreadKey], mode: LabelPickerMode) {
+        overlay = .label(makeLabelPicker(targets: targets, mode: mode))
+    }
+
+    /// A picker wired to the thread actions. The caller shows it; choosing a row applies the change.
+    public func makeLabelPicker(targets: [ThreadKey], mode: LabelPickerMode) -> LabelPickerModel {
         let router = self.router
         let registry = self.registry
         let account = targets.first?.account ?? router.active?.id
@@ -295,8 +305,8 @@ public final class OverlayCenter: ActionPresenting {
         let labels = environment.superhumanLabels.visible(state?.labels ?? [])
         let move = mode == .move && moveToSuperset.value
             ? moveOptions(targets: targets, account: account, splits: state?.splits ?? [], context: context) : nil
-        overlay = .label(LabelPickerModel(mode: mode, targets: targets, account: account, labels: labels,
-                                          targetRows: rows, actions: wrapped, move: move))
+        return LabelPickerModel(mode: mode, targets: targets, account: account, labels: labels,
+                                targetRows: rows, actions: wrapped, move: move)
     }
 
     private func moveOptions(targets: [ThreadKey], account: AccountID?, splits: [SplitInfo],

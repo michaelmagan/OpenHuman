@@ -1,5 +1,6 @@
 import Foundation
 import MailModel
+import OpenHumanCore
 import Synchronization
 import Testing
 @testable import MailFeatures

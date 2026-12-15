@@ -222,6 +222,17 @@ public final class LabelPickerModel {
         if mode == .label, case .label = row.kind { toggleCursor() } else { confirm() }
     }
 
+    /// Applies every checkmark change at once, or just closes when nothing changed.
+    public func applyChanges() {
+        guard mode == .label, !isClosed else { return }
+        let (add, remove) = changes
+        guard !add.isEmpty || !remove.isEmpty else {
+            close()
+            return
+        }
+        finish { $0.setLabels(add, remove) }
+    }
+
     public func close() { isClosed = true }
 
     private func finish(_ body: @MainActor (LabelPickerActions) -> Void) {
