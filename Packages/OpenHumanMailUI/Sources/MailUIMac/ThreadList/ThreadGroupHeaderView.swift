@@ -40,7 +40,7 @@ final class ThreadGroupHeaderView: NSTableCellView {
     }
 
     private func applyStyle() {
-        label.font = style.theme.typeLabel.font
+        label.font = style.headerFont
         label.textColor = style.tertiary
         needsLayout = true
     }
@@ -50,7 +50,7 @@ final class ThreadGroupHeaderView: NSTableCellView {
         let height = label.intrinsicContentSize.height
         let x = style.metrics.leading, trailing = style.metrics.trailing
         let inset = Self.textInset
-        let font = style.theme.typeLabel.font
+        let font = style.headerFont
         let baselineFromBottom: CGFloat = 9
         let y = (baselineFromBottom + font.descender).rounded()
         let width = max(0, bounds.width - x - trailing + 2 * inset)

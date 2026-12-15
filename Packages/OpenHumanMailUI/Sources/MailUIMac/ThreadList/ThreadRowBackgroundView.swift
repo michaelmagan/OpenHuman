@@ -6,7 +6,12 @@ public final class ThreadRowBackgroundView: NSTableRowView {
     public static let identifier = NSUserInterfaceItemIdentifier("ThreadRowBackground")
 
     var style: ThreadRowStyle {
-        didSet { if style !== oldValue { needsDisplay = true } }
+        didSet {
+            if style !== oldValue {
+                cachedPlate = nil
+                needsDisplay = true
+            }
+        }
     }
     var isChecked = false {
         didSet { if isChecked != oldValue { needsDisplay = true } }
@@ -96,8 +101,13 @@ public final class ThreadRowBackgroundView: NSTableRowView {
         outline.stroke()
     }
 
+    private var cachedPlate: (bounds: NSRect, path: NSBezierPath)?
+
     private var plate: NSBezierPath {
-        NSBezierPath(roundedRect: style.plateRect(in: bounds), xRadius: style.plateRadius, yRadius: style.plateRadius)
+        if let cached = cachedPlate, cached.bounds == bounds { return cached.path }
+        let path = NSBezierPath(roundedRect: style.plateRect(in: bounds), xRadius: style.plateRadius, yRadius: style.plateRadius)
+        cachedPlate = (bounds, path)
+        return path
     }
 
     public override func prepareForReuse() {

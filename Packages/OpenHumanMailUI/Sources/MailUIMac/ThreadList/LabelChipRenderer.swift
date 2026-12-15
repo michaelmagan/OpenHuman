@@ -19,7 +19,17 @@ final class LabelChipRenderer {
         let muted: Bool
     }
 
+    private struct ColorKey: Hashable {
+        let hue: LabelChipHue
+        let muted: Bool
+    }
+
+    static let imageCacheLimit = 512
+
     private var images: [Key: (image: NSImage, baseline: CGFloat)] = [:]
+    private var resolvedColors: [ColorKey: (fill: ThemeColor, ink: ThemeColor)] = [:]
+    private(set) var colorComputations = 0
+    private(set) var imageRenders = 0
 
     init(theme: ThemeTokens) {
         self.theme = theme
@@ -38,10 +48,14 @@ final class LabelChipRenderer {
     // A tinted capsule: the ink at a low opacity, so one image sits on the window and on every row plate. The ink
     // is deepened where it would not read on the tint over one of the plates; a muted chip stays quiet.
     func colors(hue: LabelChipHue, muted: Bool) -> (fill: ThemeColor, ink: ThemeColor) {
+        let key = ColorKey(hue: hue, muted: muted)
+        if let cached = resolvedColors[key] { return cached }
+        colorComputations += 1
         let base = muted ? theme.textTertiary : theme.labelChip(hue).text
         let fill = Self.tint(base)
-        guard !muted else { return (fill, base) }
-        return (fill, Self.readable(base, fill: fill, on: plates))
+        let result: (fill: ThemeColor, ink: ThemeColor) = muted ? (fill, base) : (fill, Self.readable(base, fill: fill, on: plates))
+        resolvedColors[key] = result
+        return result
     }
 
     static func readable(_ ink: ThemeColor, fill: ThemeColor, on plates: [ThemeColor]) -> ThemeColor {
@@ -65,7 +79,9 @@ final class LabelChipRenderer {
     func image(_ title: String, hue: LabelChipHue, muted: Bool) -> (image: NSImage, baseline: CGFloat) {
         let key = Key(title: title, hue: hue, muted: muted)
         if let cached = images[key] { return cached }
+        imageRenders += 1
         let made = make(title, colors: colors(hue: hue, muted: muted))
+        if images.count >= Self.imageCacheLimit { images.removeAll(keepingCapacity: true) }
         images[key] = made
         return made
     }

@@ -97,6 +97,11 @@ final class MessageContainerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    isolated deinit {
+        loadingTimer?.invalidate()
+        loadingTimer = nil
+    }
+
     var isExpanded: Bool { shownExpanded == true }
     var isFocused: Bool { focused }
 
@@ -434,6 +439,7 @@ final class MessageContainerView: NSView {
     private func setBody(_ body: ReaderModel.BodyState, quotesExpanded: Bool) {
         guard let controller else { return }
         loadingTimer?.invalidate()
+        loadingTimer = nil
         note.isHidden = true
         if case .rendered(.html(let rendered)) = body {
             plainBody?.removeFromSuperview()
@@ -542,6 +548,7 @@ final class MessageContainerView: NSView {
     func recycle() {
         recycleBody()
         loadingTimer?.invalidate()
+        loadingTimer = nil
     }
 
     private func recycleBody() {

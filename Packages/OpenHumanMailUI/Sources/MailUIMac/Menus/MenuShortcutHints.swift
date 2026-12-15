@@ -4,6 +4,7 @@ import MailActions
 @MainActor
 public final class MenuShortcutHints {
     private var observer: (any NSObjectProtocol)?
+    private weak var center: NotificationCenter?
     private let source: @MainActor () -> [ActionDescriptor]
 
     public init(descriptors: [ActionDescriptor] = ActionCatalog.all) {
@@ -29,6 +30,7 @@ public final class MenuShortcutHints {
 
     public func install(center: NotificationCenter = .default) {
         guard observer == nil else { return }
+        self.center = center
         observer = center.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let main = NSApp.mainMenu else { return }
@@ -38,7 +40,7 @@ public final class MenuShortcutHints {
     }
 
     isolated deinit {
-        if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let observer { (center ?? .default).removeObserver(observer) }
     }
 
     public func apply(to menu: NSMenu) {
@@ -47,20 +49,23 @@ public final class MenuShortcutHints {
 
     private func apply(to menu: NSMenu, hints: [String: String]) {
         let font: NSFont = menu.font ?? NSFont.menuFont(ofSize: 0)
+        let titleAttrs: [NSAttributedString.Key: Any] = [.font: font]
         var width: CGFloat = 0
         for item in menu.items where hints[item.title] != nil {
-            width = max(width, (item.title as NSString).size(withAttributes: [.font: font]).width)
+            width = max(width, (item.title as NSString).size(withAttributes: titleAttrs).width)
         }
+        let style = NSMutableParagraphStyle()
+        style.tabStops = [NSTextTab(textAlignment: .right, location: width + 64)]
+        let baseAttrs: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: style]
+        let hintAttrs: [NSAttributedString.Key: Any] = [.font: NSFont.menuFont(ofSize: font.pointSize), .paragraphStyle: style]
         for item in menu.items {
             if let submenu = item.submenu { apply(to: submenu, hints: hints) }
             guard let hint = hints[item.title], item.keyEquivalent.isEmpty else { continue }
-            let style = NSMutableParagraphStyle()
-            style.tabStops = [NSTextTab(textAlignment: .right, location: width + 64)]
-            let title = NSMutableAttributedString(string: item.title, attributes: [.font: font, .paragraphStyle: style])
-            title.append(NSAttributedString(string: "\t" + hint, attributes: [
-                .font: NSFont.menuFont(ofSize: font.pointSize), .paragraphStyle: style,
-            ]))
-            if item.attributedTitle?.string != title.string { item.attributedTitle = title }
+            let targetString = item.title + "\t" + hint
+            guard item.attributedTitle?.string != targetString else { continue }
+            let title = NSMutableAttributedString(string: item.title, attributes: baseAttrs)
+            title.append(NSAttributedString(string: "\t" + hint, attributes: hintAttrs))
+            item.attributedTitle = title
         }
     }
 

@@ -123,6 +123,8 @@ public final class MainContentViewController: NSViewController {
     }
 
     isolated deinit {
+        observation?.cancel()
+        keymapObservation?.cancel()
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
@@ -259,20 +261,23 @@ public final class MainContentViewController: NSViewController {
         view.window?.makeFirstResponder(mode == .reader ? readerController.focusView : listController.tableView)
     }
 
-    var topVisibleKey: ThreadKey? {
+    private func topVisibleRow() -> (key: ThreadKey, displayIndex: Int)? {
         guard let list = listController.model, !list.rows.isEmpty,
               let clip = listController.tableView.enclosingScrollView?.contentView else { return nil }
         let height = max(listController.tableView.rowHeight, 1)
-        let index = list.rowIndex(atOrAfterDisplay: max(0, Int((clip.bounds.origin.y / height).rounded(.down))))
-        return list.rows.indices.contains(index) ? list.rows[index].id : nil
+        let row = list.rowIndex(atOrAfterDisplay: max(0, Int((clip.bounds.origin.y / height).rounded(.down))))
+        guard list.rows.indices.contains(row) else { return nil }
+        return (list.rows[row].id, list.groups.displayIndex(ofRow: row))
     }
+
+    var topVisibleKey: ThreadKey? { topVisibleRow()?.key }
 
     private func captureScroll(into state: AccountState?) {
         guard let state, listController.model === state.list, pendingScrollTop == nil,
-              let key = topVisibleKey, let index = listController.model?.displayIndex(of: key),
+              let top = topVisibleRow(),
               let clip = listController.tableView.enclosingScrollView?.contentView else { return }
-        let offset = Double(clip.bounds.origin.y - CGFloat(index) * listController.tableView.rowHeight)
-        if state.selection.scrollTop != key { state.selection.scrollTop = key }
+        let offset = Double(clip.bounds.origin.y - CGFloat(top.displayIndex) * listController.tableView.rowHeight)
+        if state.selection.scrollTop != top.key { state.selection.scrollTop = top.key }
         if state.selection.scrollOffset != offset { state.selection.scrollOffset = offset }
     }
 

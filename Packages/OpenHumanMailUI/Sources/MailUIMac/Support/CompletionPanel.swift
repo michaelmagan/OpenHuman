@@ -20,6 +20,7 @@ final class CompletionPanel {
     private var observers: [NSObjectProtocol] = []
 
     var isVisible: Bool { panel?.isVisible == true && parent != nil }
+    var hasActiveList: Bool { content.list != nil || content.accessory != nil }
 
     var frame: NSRect? { isVisible ? panel?.frame : nil }
 
@@ -38,15 +39,16 @@ final class CompletionPanel {
             hide()
             return
         }
-        content.list = list
-        content.theme = theme
-        content.label = label
-        content.identifier = identifier
+        if content.list !== list { content.list = list }
+        if content.theme != theme { content.theme = theme }
+        if content.label != label { content.label = label }
+        if content.identifier != identifier { content.identifier = identifier }
         content.accessory = accessory
         content.accept = accept
         let panel = self.panel ?? makePanel()
         panel.list = list
-        panel.appearance = NSAppearance(named: theme.appearance == .dark ? .darkAqua : .aqua)
+        let appearance: NSAppearance.Name = theme.appearance == .dark ? .darkAqua : .aqua
+        if panel.appearance?.name != appearance { panel.appearance = NSAppearance(named: appearance) }
         if self.anchor !== anchor {
             self.anchor = anchor
             watch(anchor)
@@ -69,6 +71,9 @@ final class CompletionPanel {
         for observer in observers { NotificationCenter.default.removeObserver(observer) }
         observers = []
         anchor = nil
+        content.accessory = nil
+        content.accept = { _ in }
+        if content.list != nil { content.list = nil }
         guard let panel else { return }
         if let parent { parent.removeChildWindow(panel) }
         parent = nil

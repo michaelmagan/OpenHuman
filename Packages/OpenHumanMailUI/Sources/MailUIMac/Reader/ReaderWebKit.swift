@@ -159,6 +159,11 @@ public final class ReaderWebKit {
         self.imagesIdentifier = imagesIdentifier
     }
 
+    isolated deinit {
+        preparing?.cancel()
+        memoryPressure?.cancel()
+    }
+
     public var isPrepared: Bool { ruleList != nil || compileError != nil }
 
     public func prepare() async {

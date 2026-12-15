@@ -164,10 +164,12 @@ struct CalendarGuestAvatar: View {
     let guest: CalendarGuest
     @Environment(\.theme) private var theme
 
+    private static let initialsFormatter = ThreadRowFormatting()
+
     var body: some View {
         let avatar = theme.component.avatar
         let side = CalendarFormMetrics.avatarSize
-        Text(verbatim: ThreadRowFormatting().initials(name: guest.name, email: guest.email))
+        Text(verbatim: Self.initialsFormatter.initials(name: guest.name, email: guest.email))
             .themeFont(theme.typeCaption)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
@@ -214,9 +216,8 @@ struct CalendarTextAreaModifier: ViewModifier {
     static let textInset: CGFloat = 5
     static let radius: CGFloat = 6
 
-    @MainActor static var lineHeight: CGFloat {
-        NSLayoutManager().defaultLineHeight(for: .systemFont(ofSize: NSFont.systemFontSize))
-    }
+    @MainActor static let lineHeight: CGFloat = NSLayoutManager().defaultLineHeight(
+        for: .systemFont(ofSize: NSFont.systemFontSize))
 
     static func minimumLines(text: String, focused: Bool) -> Int {
         text.isEmpty && !focused ? restingLines : minLines
