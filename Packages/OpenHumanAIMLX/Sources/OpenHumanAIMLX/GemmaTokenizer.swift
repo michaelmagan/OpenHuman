@@ -9,6 +9,7 @@ public struct GemmaTokenizer: Sendable {
     private let merges: [Pair: Merge]
     private let byteIDs: [Int]
     private let bytesByID: [Int: UInt8]
+    private let asciiTokenIDs: [Int]
     private let special: Set<Int>
     private let bos: Int, turn: Int, end: Int
 
@@ -77,6 +78,12 @@ public struct GemmaTokenizer: Sendable {
         special = specials
         byteIDs = bytes
         bytesByID = Dictionary(uniqueKeysWithValues: bytes.enumerated().map { ($1, UInt8($0)) })
+        asciiTokenIDs = (0..<128).map { code in
+            let scalar = Unicode.Scalar(code)!
+            let piece = scalar == " " ? "▁" : String(scalar)
+            if let id = ids[Data(piece.utf8)], !specials.contains(id) { return id }
+            return -1
+        }
     }
 
     public func id(for text: String) -> Int? { vocabulary[Data(text.utf8)] }
@@ -84,7 +91,20 @@ public struct GemmaTokenizer: Sendable {
 
     public func encode(_ text: String) -> [Int] {
         var ids = [Int]()
+        ids.reserveCapacity(text.utf8.count)
         for scalar in text.unicodeScalars {
+            let value = scalar.value
+            if value < 128 {
+                let fast = asciiTokenIDs[Int(value)]
+                if fast >= 0 {
+                    ids.append(fast)
+                    continue
+                }
+                if scalar != " " {
+                    ids.append(byteIDs[Int(value)])
+                    continue
+                }
+            }
             let piece = scalar == " " ? "▁" : String(scalar)
             if let id = id(for: piece), !special.contains(id) {
                 ids.append(id)

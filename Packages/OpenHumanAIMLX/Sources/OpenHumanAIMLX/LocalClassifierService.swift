@@ -26,13 +26,14 @@ public final class LocalClassifierService: Sendable {
     public init(manifest: ModelManifest = LocalClassifierModels.offered, rootDirectory: URL = ModelStore.defaultRoot,
                 runtime: any LocalModelRuntime, transport: any DownloadTransport = URLSessionDownloadTransport(),
                 freeSpace: @escaping @Sendable (URL) throws -> Int64 = ModelStore.systemFreeSpace,
-                allowsLoading: @escaping @Sendable () -> Bool, gate: LocalClassifierGate) {
+                allowsLoading: @escaping @Sendable () -> Bool, gate: LocalClassifierGate,
+                residency: ModelResidencyCoordinator = .shared) {
         self.manifest = manifest
         self.rootDirectory = rootDirectory
         self.gate = gate
         self.store = ModelStore(rootDirectory: rootDirectory, transport: transport, freeSpace: freeSpace)
         self.provider = LocalModelProvider(manifest: manifest, store: store, runtime: runtime,
-                                           allowsModelLoading: allowsLoading)
+                                           allowsModelLoading: allowsLoading, residency: residency)
         self.classifier = PromptedClassifier(
             wrapping: provider, id: AIProviderID(LocalClassifierModels.classifierID(for: manifest)),
             displayName: manifest.displayName, gate: gate)!

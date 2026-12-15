@@ -1,36 +1,36 @@
-import Dispatch
 import Foundation
 import OpenHumanAI
 import OpenHumanAIModelStore
-import Synchronization
 
 public final class LocalModelProvider: AIProvider {
     public let manifest: ModelManifest
     private let store: ModelStore
     private let allowsModelLoading: @Sendable () -> Bool
+    let residency: ModelResidencyCoordinator
     let holder: SessionHolder
-    private let pressure = Mutex<DispatchSourceMemoryPressure?>(nil)
 
     public convenience init(
         manifest: ModelManifest, store: ModelStore, runtime: any LocalModelRuntime = UnlinkedLocalModelRuntime(),
-        allowsModelLoading: @escaping @Sendable () -> Bool = { false }, idleTimeout: Duration = .seconds(60)
+        allowsModelLoading: @escaping @Sendable () -> Bool = { false }, idleTimeout: Duration = .seconds(60),
+        residency: ModelResidencyCoordinator = .shared
     ) {
         self.init(
             manifest: manifest, store: store, runtime: runtime, allowsModelLoading: allowsModelLoading,
-            idleTimeout: idleTimeout, sleep: SessionHolder.taskSleep)
+            idleTimeout: idleTimeout, residency: residency, sleep: SessionHolder.taskSleep)
     }
 
     init(
         manifest: ModelManifest, store: ModelStore, runtime: any LocalModelRuntime,
-        allowsModelLoading: @escaping @Sendable () -> Bool, idleTimeout: Duration, sleep: @escaping SessionHolder.Sleeper
+        allowsModelLoading: @escaping @Sendable () -> Bool, idleTimeout: Duration,
+        residency: ModelResidencyCoordinator = .shared, sleep: @escaping SessionHolder.Sleeper
     ) {
         self.manifest = manifest
         self.store = store
         self.allowsModelLoading = allowsModelLoading
-        self.holder = SessionHolder(runtime: runtime, manifest: manifest, idleTimeout: idleTimeout, sleep: sleep)
+        self.residency = residency
+        self.holder = SessionHolder(
+            runtime: runtime, manifest: manifest, idleTimeout: idleTimeout, residency: residency, sleep: sleep)
     }
-
-    deinit { pressure.withLock { $0?.cancel() } }
 
     public var id: AIProviderID { .local(manifest.id) }
     public var displayName: String { manifest.displayName }
@@ -150,21 +150,11 @@ public final class LocalModelProvider: AIProvider {
     public var isLoaded: Bool { get async { await holder.isLoaded } }
 
     public func startMonitoringMemoryPressure() {
-        pressure.withLock { source in
-            guard source == nil else { return }
-            let created = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
-            created.setEventHandler { [weak self] in
-                guard let self else { return }
-                let critical = self.pressure.withLock { $0?.data.contains(.critical) ?? false }
-                Task { await self.handleMemoryPressure(critical: critical) }
-            }
-            created.resume()
-            source = created
-        }
+        residency.startMonitoringMemoryPressure()
     }
 }
 
-actor SessionHolder {
+actor SessionHolder: ResidencyParticipant {
     typealias Sleeper = @Sendable (Duration) async throws -> Void
 
     static let taskSleep: Sleeper = { try await Task.sleep(for: $0) }
@@ -200,6 +190,8 @@ actor SessionHolder {
     private let runtime: any LocalModelRuntime
     private let manifest: ModelManifest
     let idleTimeout: Duration
+    private let residency: ModelResidencyCoordinator
+    private let residencyID: UInt64
     private let sleep: Sleeper
     private var session: (any LocalModelSession)?
     private var load: LoadSlot?
@@ -214,11 +206,22 @@ actor SessionHolder {
     private var idleTask: Task<Void, Never>?
     private(set) var ignoredIdleWakes = 0
 
-    init(runtime: any LocalModelRuntime, manifest: ModelManifest, idleTimeout: Duration, sleep: @escaping Sleeper = SessionHolder.taskSleep) {
+    init(
+        runtime: any LocalModelRuntime, manifest: ModelManifest, idleTimeout: Duration,
+        residency: ModelResidencyCoordinator = .shared, sleep: @escaping Sleeper = SessionHolder.taskSleep
+    ) {
         self.runtime = runtime
         self.manifest = manifest
         self.idleTimeout = idleTimeout
+        self.residency = residency
+        self.residencyID = residency.allocateID()
         self.sleep = sleep
+        residency.register(id: residencyID, participant: self, manifestID: manifest.id)
+    }
+
+    deinit {
+        idleTask?.cancel()
+        residency.unregister(residencyID)
     }
 
     var isLoaded: Bool { session != nil }
@@ -258,16 +261,19 @@ actor SessionHolder {
                 try await slot.task.value
             } catch {
                 waitingForLoad -= 1
+                syncResidency()
                 armIdleTimerIfQuiet()
                 throw error
             }
             waitingForLoad -= 1
         }
         if Task.isCancelled {
+            syncResidency()
             armIdleTimerIfQuiet()
             throw CancellationError()
         }
         guard case .open = admission, admitted == epoch, let session else {
+            syncResidency()
             armIdleTimerIfQuiet()
             throw Self.unloadingError
         }
@@ -281,6 +287,7 @@ actor SessionHolder {
             leaseDrainWaiters.removeAll()
             for waiter in waiters { waiter.resume() }
         }
+        syncResidency(touchLRU: leases.isEmpty && session != nil)
         armIdleTimerIfQuiet()
     }
 
@@ -294,14 +301,32 @@ actor SessionHolder {
         await task.value
     }
 
+    func evictIfIdle() async -> Bool {
+        guard leases.isEmpty, waitingForLoad == 0, load == nil else { return false }
+        if let drain {
+            await drain.task.value
+            return session == nil
+        }
+        guard session != nil else { return true }
+        guard barrierDepth == 0 else { return false }
+        await evict(.idle)
+        return session == nil
+    }
+
+    func evictForMemoryPressure(critical: Bool) async {
+        await evict(critical ? .critical : .warning)
+    }
+
     func closeAdmission() async {
         barrierDepth += 1
         epoch &+= 1
+        syncResidency()
         await evict(.critical)
     }
 
     func reopenAdmission() {
         barrierDepth = max(0, barrierDepth - 1)
+        syncResidency()
         armIdleTimerIfQuiet()
     }
 
@@ -329,14 +354,19 @@ actor SessionHolder {
     private func issueLease(onCancel: @escaping @Sendable () -> Void) -> UInt64 {
         let id = nextIdentifier()
         leases[id] = onCancel
+        syncResidency(touchLRU: true)
         return id
     }
 
     private func startLoad(directory: URL) -> LoadSlot {
         let id = nextIdentifier()
-        let task = Task<Void, Error> { [runtime, manifest] in
+        residency.updateState(id: residencyID, resident: true, active: true, touchLRU: true)
+        let task = Task<Void, Error> { [runtime, manifest, residency, residencyID] in
             let outcome: Result<any LocalModelSession, Error>
             do {
+                try Task.checkCancellation()
+                await residency.evictIdleSiblings(for: residencyID)
+                try Task.checkCancellation()
                 outcome = .success(try await runtime.load(modelDirectory: directory, manifest: manifest))
             } catch {
                 outcome = .failure(error)
@@ -356,14 +386,17 @@ actor SessionHolder {
         if slot.revoked {
             if case .success(let stale) = outcome { await stale.unload() }
             if load?.id == id { load = nil }
+            syncResidency()
             throw CancellationError()
         }
         load = nil
         switch outcome {
         case .success(let loaded):
             session = loaded
+            syncResidency(touchLRU: true)
             armIdleTimerIfQuiet()
         case .failure(let error):
+            syncResidency()
             throw error
         }
     }
@@ -395,7 +428,14 @@ actor SessionHolder {
         session = nil
         await current?.unload()
         drain = nil
+        syncResidency()
         armIdleTimerIfQuiet()
+    }
+
+    private func syncResidency(touchLRU: Bool = false) {
+        let resident = session != nil || load != nil
+        let active = !leases.isEmpty || load != nil || waitingForLoad > 0 || barrierDepth > 0
+        residency.updateState(id: residencyID, resident: resident, active: active, touchLRU: touchLRU)
     }
 
     private var isQuiet: Bool {

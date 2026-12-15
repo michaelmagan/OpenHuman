@@ -122,6 +122,7 @@ struct PreparedRequest: Sendable {
     var request: AIRequest
     var promptDigest: String
     var fixedTokens: Int
+    var trustedTokens: Int = 0
     var budget: Int
     var traceID: UUID
     var parentTraceID: UUID? = nil
@@ -225,19 +226,38 @@ extension DefaultAIFeatures {
         let request = AIRequest(
             task: name.task, promptID: rendered.id, system: rendered.text, trusted: trusted, untrusted: untrusted,
             output: output, nonce: nonce)
-        let fixed = await engine.count(rendered.text)
-            + (trusted.isEmpty ? 0 : await engine.count(Untrusted.renderTrusted(trusted, nonce: nonce)))
+        let systemTokens = await engine.count(rendered.text)
+        let trustedTokens = trusted.isEmpty ? 0 : await engine.count(Untrusted.renderTrusted(trusted, nonce: nonce))
+        let fixed = systemTokens + trustedTokens
         let budget = try ContextBudgeter.inputBudget(
             engine.capabilities, fixedTokens: fixed, reservedOutput: output.maxTokens, shrink: shrink)
         return PreparedRequest(
-            request: request, promptDigest: rendered.digest, fixedTokens: fixed, budget: budget, traceID: makeTraceID(),
-            overrideRevision: rendered.overrideRevision)
+            request: request, promptDigest: rendered.digest, fixedTokens: fixed, trustedTokens: trustedTokens,
+            budget: budget, traceID: makeTraceID(), overrideRevision: rendered.overrideRevision)
+    }
+
+    func rebudget(
+        _ sizing: PreparedRequest, engine: Engine, untrusted: [UntrustedPart], output: OutputSpec, shrink: Double
+    ) throws -> PreparedRequest {
+        var request = sizing.request
+        request.untrusted = untrusted
+        request.output = output
+        let budget = try ContextBudgeter.inputBudget(
+            engine.capabilities, fixedTokens: sizing.fixedTokens, reservedOutput: output.maxTokens, shrink: shrink)
+        return PreparedRequest(
+            request: request, promptDigest: sizing.promptDigest, fixedTokens: sizing.fixedTokens,
+            trustedTokens: sizing.trustedTokens, budget: budget, traceID: makeTraceID(),
+            overrideRevision: sizing.overrideRevision)
+    }
+
+    func checkFits(_ used: Int, budget: Int) throws -> Int {
+        guard used <= budget else { throw AIError.contextOverflow(counted: used, limit: budget) }
+        return used
     }
 
     func requireFits(_ prepared: PreparedRequest, engine: Engine) async throws -> Int {
         let used = await engine.tokens(of: prepared.request.untrusted, nonce: prepared.request.nonce)
-        guard used <= prepared.budget else { throw AIError.contextOverflow(counted: used, limit: prepared.budget) }
-        return used
+        return try checkFits(used, budget: prepared.budget)
     }
 
     func cacheKey(_ prepared: PreparedRequest, engine: Engine, extra: [String] = []) -> AICacheKey? {

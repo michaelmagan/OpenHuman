@@ -161,9 +161,10 @@ public enum Chunker {
     public static func truncate(_ text: String, marker: String = AIPolicy.truncationMarker,
                                 fits: (String) async -> Bool) async throws -> String
     {
-        if await fits(text) { return text }
+        if try await probe(text, fits: fits) { return text }
         let characters = Array(text)
         for level in [Level.sentence, .word, .character] {
+            try Task.checkCancellation()
             var ends: [Int] = []
             if level == .character {
                 ends = characters.count > 1 ? Array(1..<characters.count) : []
@@ -178,11 +179,15 @@ public enum Chunker {
             var high = ends.count - 1
             while low < high {
                 let mid = (low + high + 1) / 2
-                if await fits(cut(String(characters[0..<ends[mid]]), marker: marker)) { low = mid } else { high = mid - 1 }
+                if try await probe(cut(String(characters[0..<ends[mid]]), marker: marker), fits: fits) {
+                    low = mid
+                } else {
+                    high = mid - 1
+                }
             }
             if low >= 0 { return cut(String(characters[0..<ends[low]]), marker: marker) }
         }
-        if await fits(marker) { return marker }
+        if try await probe(marker, fits: fits) { return marker }
         throw AIError.contextOverflow(counted: TokenHeuristic.count(marker), limit: 0)
     }
 

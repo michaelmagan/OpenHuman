@@ -59,12 +59,14 @@ func classifierManifest(body: Data, sha: String? = nil, id: String = "tiny-class
 
 func makeService(body: Data, transport: any DownloadTransport, answer: @escaping @Sendable (String, String) -> String = { _, _ in "" },
                  conditions: StubConditions = StubConditions(), allowsLowPower: Bool = false,
-                 manifest: ModelManifest? = nil, root: URL) -> (LocalClassifierService, FakeRuntime) {
+                 manifest: ModelManifest? = nil, residency: ModelResidencyCoordinator = ModelResidencyCoordinator(),
+                 root: URL) -> (LocalClassifierService, FakeRuntime) {
     let runtime = FakeRuntime(answer: answer)
     let service = LocalClassifierService(
         manifest: manifest ?? classifierManifest(body: body), rootDirectory: root, runtime: runtime,
         transport: transport, freeSpace: { _ in 100 << 30 }, allowsLoading: { true },
-        gate: LocalClassifierGate(conditions: conditions, allowsLowPowerMode: { allowsLowPower }))
+        gate: LocalClassifierGate(conditions: conditions, allowsLowPowerMode: { allowsLowPower }),
+        residency: residency)
     return (service, runtime)
 }
 
