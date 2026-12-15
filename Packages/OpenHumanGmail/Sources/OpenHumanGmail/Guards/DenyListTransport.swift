@@ -168,11 +168,29 @@ enum OutgoingRecipients {
     }
 
     static func addresses(inRFC822 raw: Data) -> [String]? {
-        let bytes = [UInt8](raw)
-        let crlf = Upload.occurrences(of: Array("\r\n\r\n".utf8), in: bytes, from: 0).first
-        let lf = Upload.occurrences(of: Array("\n\n".utf8), in: bytes, from: 0).first
-        guard let end = [crlf, lf].compactMap({ $0 }).min() else { return nil }
-        let head = String(decoding: bytes[..<end], as: UTF8.self)
+        let head: String? = raw.withUnsafeBytes { buffer in
+            let bytes = buffer.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            guard count >= 2 else { return nil }
+            var end: Int?
+            var i = 0
+            while i + 1 < count {
+                let b = bytes[i]
+                if b == 0x0A, bytes[i + 1] == 0x0A {
+                    end = i
+                    break
+                }
+                if b == 0x0D, i + 3 < count,
+                   bytes[i + 1] == 0x0A, bytes[i + 2] == 0x0D, bytes[i + 3] == 0x0A {
+                    end = i
+                    break
+                }
+                i += 1
+            }
+            guard let end else { return nil }
+            return String(decoding: bytes[0..<end], as: UTF8.self)
+        }
+        guard let head else { return nil }
         var fields: [(String, String)] = []
         for rawLine in head.components(separatedBy: "\n") {
             let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : rawLine

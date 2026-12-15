@@ -1,6 +1,11 @@
 import Foundation
 
 enum HeaderEncoding {
+    private static let hexUpper: [UInt8] = Array("0123456789ABCDEF".utf8)
+    private static let atextSet = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~ "
+    )
+
     static func isPlainASCII(_ s: String) -> Bool {
         s.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F }
     }
@@ -13,15 +18,16 @@ enum HeaderEncoding {
     static func encodedWords(_ s: String) -> String {
         var words: [String] = []
         var chunk = [UInt8]()
+        chunk.reserveCapacity(45)
         func flush() {
             guard !chunk.isEmpty else { return }
             words.append("=?UTF-8?B?" + Data(chunk).base64EncodedString() + "?=")
-            chunk = []
+            chunk.removeAll(keepingCapacity: true)
         }
         for scalar in s.unicodeScalars {
-            let bytes = Array(String(scalar).utf8)
-            if chunk.count + bytes.count > 45 { flush() }
-            chunk += bytes
+            let utf8 = scalar.utf8
+            if chunk.count + utf8.count > 45 { flush() }
+            chunk.append(contentsOf: utf8)
         }
         flush()
         return words.isEmpty ? "=?UTF-8?B??=" : words.joined(separator: " ")
@@ -33,22 +39,25 @@ enum HeaderEncoding {
 
     static func phrase(_ name: String) -> String {
         if !isPlainASCII(name) || name.contains("=?") || name.first == " " || name.last == " " { return encodedWords(name) }
-        let atext = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&'*+-/=?^_`{|}~ ")
-        if name.unicodeScalars.allSatisfy({ atext.contains($0) }) && !name.contains("  ") { return name }
+        if name.unicodeScalars.allSatisfy({ atextSet.contains($0) }) && !name.contains("  ") { return name }
         return quotedString(name)
     }
 
     static func percentEncode(_ s: String) -> String {
-        var out = ""
-        for b in s.utf8 {
+        let utf8 = s.utf8
+        var out = [UInt8]()
+        out.reserveCapacity(utf8.count + utf8.count / 2)
+        for b in utf8 {
             switch b {
             case 48...57, 65...90, 97...122, UInt8(ascii: "."), UInt8(ascii: "-"), UInt8(ascii: "_"), UInt8(ascii: "~"):
-                out.append(Character(Unicode.Scalar(b)))
+                out.append(b)
             default:
-                out += String(format: "%%%02X", b)
+                out.append(UInt8(ascii: "%"))
+                out.append(hexUpper[Int(b >> 4)])
+                out.append(hexUpper[Int(b & 0x0F)])
             }
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
     }
 
     static func extendedParameter(_ name: String, _ value: String) -> [String] {
@@ -71,32 +80,62 @@ enum HeaderEncoding {
     }
 
     static func quotedPrintable(_ text: String) -> String {
-        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        var lines: [String] = []
-        for line in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            let bytes = Array(line.utf8)
-            var out = ""
-            var width = 0
-            for (i, b) in bytes.enumerated() {
-                let atEnd = i == bytes.count - 1
-                let token: String
-                if b == 0x20 || b == 0x09 {
-                    token = atEnd ? String(format: "=%02X", b) : String(Unicode.Scalar(b))
-                } else if b >= 33 && b <= 126 && b != UInt8(ascii: "=") {
-                    token = String(Unicode.Scalar(b))
-                } else {
-                    token = String(format: "=%02X", b)
+        var mutable = text
+        return mutable.withUTF8 { bytes in
+            let count = bytes.count
+            guard count > 0 else { return "" }
+            var out = [UInt8]()
+            out.reserveCapacity(count + count / 16 + 16)
+            hexUpper.withUnsafeBufferPointer { hexBuf in
+                guard let hex = hexBuf.baseAddress else { return }
+                var pos = 0
+                while pos < count {
+                    let lineStart = pos
+                    while pos < count, bytes[pos] != 0x0A && bytes[pos] != 0x0D { pos += 1 }
+                    let lineEnd = pos
+                    var width = 0
+                    var i = lineStart
+                    while i < lineEnd {
+                        let b = bytes[i]
+                        let atEnd = i == lineEnd - 1
+                        let needsEscape: Bool
+                        if b == 0x20 || b == 0x09 {
+                            needsEscape = atEnd
+                        } else if b >= 33 && b <= 126 && b != 0x3D {
+                            needsEscape = false
+                        } else {
+                            needsEscape = true
+                        }
+                        let tokenLen = needsEscape ? 3 : 1
+                        if width + tokenLen > 75 && !(atEnd && width + tokenLen <= 76) {
+                            out.append(0x3D)
+                            out.append(0x0D)
+                            out.append(0x0A)
+                            width = 0
+                        }
+                        if needsEscape {
+                            out.append(0x3D)
+                            out.append(hex[Int(b >> 4)])
+                            out.append(hex[Int(b & 0x0F)])
+                        } else {
+                            out.append(b)
+                        }
+                        width += tokenLen
+                        i += 1
+                    }
+                    if pos < count {
+                        if bytes[pos] == 0x0D, pos + 1 < count, bytes[pos + 1] == 0x0A {
+                            pos += 2
+                        } else {
+                            pos += 1
+                        }
+                        out.append(0x0D)
+                        out.append(0x0A)
+                    }
                 }
-                if width + token.utf8.count > 75 && !(atEnd && width + token.utf8.count <= 76) {
-                    out += "=\r\n"
-                    width = 0
-                }
-                out += token
-                width += token.utf8.count
             }
-            lines.append(out)
+            return String(decoding: out, as: UTF8.self)
         }
-        return lines.joined(separator: "\r\n")
     }
 
     static func fold(name: String, value: String) -> String? {

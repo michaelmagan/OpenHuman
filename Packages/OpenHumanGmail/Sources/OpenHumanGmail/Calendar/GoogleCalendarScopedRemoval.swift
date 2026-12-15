@@ -188,25 +188,24 @@ extension GoogleCalendarClient {
               wire.etag?.isEmpty == false else {
             throw GoogleCalendarRemovalError.refused("Google didn't return a current, versioned event. Refresh before deleting.")
         }
-        return RemovalSnapshot(wire: wire, updated: removalServerUpdated(answer.body, id: id))
+        return RemovalSnapshot(wire: wire, updated: removalServerUpdated(wire))
     }
 
-    private func removalServerUpdated(_ body: Data, id: String) -> Date? {
-        guard let meta = try? JSONDecoder().decode(WireEventMeta.self, from: body), meta.id == id,
-              let updated = meta.updated.flatMap(RFC3339.date), updated.timeIntervalSinceReferenceDate.isFinite else { return nil }
+    private func removalServerUpdated(_ wire: WireEvent) -> Date? {
+        guard let updated = wire.updated.flatMap(RFC3339.date), updated.timeIntervalSinceReferenceDate.isFinite else { return nil }
         return updated
     }
 
     private func confirmedTrimVersion(_ body: Data, series: RemovalSnapshot, recurrence: [String]) -> GoogleConfirmedMasterVersion? {
         guard let id = series.wire.id,
-              let wire = try? JSONDecoder().decode(WireEvent.self, from: body), wire.id == id,
+              let wire = try? JSONCodecs.decode(WireEvent.self, from: body), wire.id == id,
               wire.recurringEventId == nil, wire.originalStartTime == nil,
               wire.status == "confirmed" || wire.status == "tentative",
               wire.eventType == nil || wire.eventType == "default",
               wire.removalOwned(by: calendarID, allowCreator: false), wire.event(defaultZone: .gmt) != nil,
               wire.recurrence == recurrence, !recurrence.isEmpty,
               let etag = wire.etag, !etag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              etag != series.wire.etag, let updated = removalServerUpdated(body, id: id),
+              etag != series.wire.etag, let updated = removalServerUpdated(wire),
               series.updated.map({ updated >= $0 }) ?? true else { return nil }
         // PATCH returns the modified master. Missing/mismatched evidence does not undo or replay a confirmed write.
         return GoogleConfirmedMasterVersion(etag: etag, updated: updated)

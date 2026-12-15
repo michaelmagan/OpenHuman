@@ -1,5 +1,11 @@
 import Foundation
 import OpenHumanCore
+import Synchronization
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 extension OutgoingMessage {
     public func removingAgentMarkers() -> OutgoingMessage {
@@ -16,6 +22,26 @@ public enum MIMEBuilder {
         "from", "to", "cc", "bcc", "resent-bcc", "reply-to", "subject", "date", "message-id", "in-reply-to", "references",
         "mime-version", "content-type", "content-transfer-encoding", "content-disposition", "content-id",
     ]
+    private static let hexLower: [UInt8] = Array("0123456789abcdef".utf8)
+    private static let mimeTokenChars = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-"
+    )
+    private static let contentIDTrimChars = CharacterSet(charactersIn: "<> ")
+    private static let headerNameChars = CharacterSet(
+        charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-"
+    )
+    private static let forbiddenAddressChars = CharacterSet(charactersIn: "<>,;\"()\\")
+        .union(.whitespaces)
+        .union(.controlCharacters)
+    private static let weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    private static let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    private static let fallbackDateFormatter: Mutex<DateFormatter> = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "GMT")
+        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss '+0000'"
+        return Mutex(f)
+    }()
 
     public static func build(_ message: OutgoingMessage, bcc: BccHandling) throws -> Data {
         try build(message, bcc: bcc, boundary: { randomBoundary() })
@@ -23,13 +49,118 @@ public enum MIMEBuilder {
 
     static func randomBoundary() -> String {
         var rng = SystemRandomNumberGenerator()
-        let hex = (0..<16).map { _ in String(format: "%02x", UInt8.random(in: 0...255, using: &rng)) }.joined()
-        return "oh-" + hex
+        var out = [UInt8]()
+        out.reserveCapacity(35)
+        out.append(UInt8(ascii: "o"))
+        out.append(UInt8(ascii: "h"))
+        out.append(UInt8(ascii: "-"))
+        for _ in 0..<2 {
+            var word = rng.next()
+            for _ in 0..<8 {
+                let byte = UInt8(truncatingIfNeeded: word)
+                out.append(hexLower[Int(byte >> 4)])
+                out.append(hexLower[Int(byte & 0x0F)])
+                word >>= 8
+            }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 
     private indirect enum Node {
-        case leaf(headers: [String], body: String)
+        case leaf(headers: [String], body: String, isBase64Body: Bool)
         case multipart(subtype: String, children: [Node])
+    }
+
+    private indirect enum RenderedNode {
+        case leaf(headers: [String], body: String)
+        case multipart(subtype: String, boundary: String, children: [RenderedNode])
+
+        var headers: [String] {
+            switch self {
+            case .leaf(let h, _): return h
+            case .multipart(let subtype, let boundary, _):
+                return ["Content-Type: multipart/\(subtype); boundary=\"\(boundary)\""]
+            }
+        }
+
+        func bodyByteCount() -> Int {
+            switch self {
+            case .leaf(_, let body):
+                return body.utf8.count
+            case .multipart(_, let boundary, let children):
+                let bLen = boundary.utf8.count
+                var total = 2 + bLen + 4 // "--\(boundary)--\r\n"
+                for child in children {
+                    total += 2 + bLen + 2 // "--\(boundary)\r\n"
+                    let h = child.headers
+                    for (idx, line) in h.enumerated() {
+                        total += line.utf8.count + (idx + 1 < h.count ? 2 : 0)
+                    }
+                    total += 4 + child.bodyByteCount() + 2 // "\r\n\r\n" + body + "\r\n"
+                }
+                return total
+            }
+        }
+
+        func appendBody(to data: inout Data) {
+            switch self {
+            case .leaf(_, let body):
+                data.append(contentsOf: body.utf8)
+            case .multipart(_, let boundary, let children):
+                let crlf: [UInt8] = [0x0D, 0x0A]
+                let dashes: [UInt8] = [0x2D, 0x2D]
+                let bUTF8 = boundary.utf8
+                for child in children {
+                    data.append(contentsOf: dashes)
+                    data.append(contentsOf: bUTF8)
+                    data.append(contentsOf: crlf)
+                    let h = child.headers
+                    for (idx, line) in h.enumerated() {
+                        data.append(contentsOf: line.utf8)
+                        if idx + 1 < h.count { data.append(contentsOf: crlf) }
+                    }
+                    data.append(contentsOf: crlf)
+                    data.append(contentsOf: crlf)
+                    child.appendBody(to: &data)
+                    data.append(contentsOf: crlf)
+                }
+                data.append(contentsOf: dashes)
+                data.append(contentsOf: bUTF8)
+                data.append(contentsOf: dashes)
+                data.append(contentsOf: crlf)
+            }
+        }
+    }
+
+    private static func isBase64BodyByte(_ b: UInt8) -> Bool {
+        (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39)
+            || b == 0x2B || b == 0x2F || b == 0x3D || b == 0x0D || b == 0x0A
+    }
+
+    private static func containsUTF8(_ haystack: String, needle: [UInt8]) -> Bool {
+        guard !needle.isEmpty, haystack.utf8.count >= needle.count else { return false }
+        var mutable = haystack
+        return mutable.withUTF8 { bytes in
+            let count = bytes.count
+            let nCount = needle.count
+            guard let base = bytes.baseAddress else { return false }
+            let first = needle[0]
+            var i = 0
+            let limit = count - nCount
+            while i <= limit {
+                #if canImport(Darwin) || canImport(Glibc)
+                guard let hit = memchr(base.advanced(by: i), Int32(first), limit - i + 1) else { return false }
+                let pos = UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+                #else
+                var pos = i
+                while pos <= limit, bytes[pos] != first { pos += 1 }
+                if pos > limit { return false }
+                #endif
+                if bytes[pos..<(pos + nCount)].elementsEqual(needle) { return true }
+                i = pos + 1
+            }
+            return false
+        }
     }
 
     static func build(_ m: OutgoingMessage, bcc: BccHandling, boundary makeBoundary: () -> String) throws -> Data {
@@ -39,39 +170,46 @@ public enum MIMEBuilder {
         for a in m.attachments { estimate += a.data.count }
         guard estimate <= maxBytes else { throw MIMEError.tooLarge(bytes: estimate) }
 
-        let plain: Node? = {
+        let plain: Node = {
             let text = m.textBody ?? m.htmlBody.map { HTMLText.extract($0, maxBytes: 4 * 1024 * 1024) } ?? ""
             if case .flowed = m.textFormat {
                 return .leaf(headers: ["Content-Type: text/plain; charset=utf-8; format=flowed",
                                        "Content-Transfer-Encoding: quoted-printable"],
-                             body: HeaderEncoding.quotedPrintable(FlowedText.encode(text)))
+                             body: HeaderEncoding.quotedPrintable(FlowedText.encode(text)),
+                             isBase64Body: false)
             }
             return .leaf(headers: ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: quoted-printable"],
-                         body: HeaderEncoding.quotedPrintable(text))
+                         body: HeaderEncoding.quotedPrintable(text),
+                         isBase64Body: false)
         }()
         var bodyNode: Node
         var regular = m.attachments
         if let html = m.htmlBody {
             let htmlLeaf = Node.leaf(headers: ["Content-Type: text/html; charset=utf-8",
                                                "Content-Transfer-Encoding: quoted-printable"],
-                                     body: HeaderEncoding.quotedPrintable(html))
+                                     body: HeaderEncoding.quotedPrintable(html),
+                                     isBase64Body: false)
             let inline = m.attachments.filter { $0.isInline && ($0.contentID?.isEmpty == false) }
             regular = m.attachments.filter { !($0.isInline && ($0.contentID?.isEmpty == false)) }
             let htmlSide: Node = inline.isEmpty ? htmlLeaf
                 : .multipart(subtype: "related", children: [htmlLeaf] + (try inline.map(attachmentNode)))
-            bodyNode = .multipart(subtype: "alternative", children: [plain!, htmlSide])
+            bodyNode = .multipart(subtype: "alternative", children: [plain, htmlSide])
         } else {
-            bodyNode = plain!
+            bodyNode = plain
         }
         if !regular.isEmpty {
             bodyNode = .multipart(subtype: "mixed", children: [bodyNode] + (try regular.map(attachmentNode)))
         }
 
-        var texts: [String] = []
+        var generalTexts: [String] = []
+        var base64Bodies: [String] = []
         func collect(_ n: Node) {
             switch n {
-            case .leaf(let h, let b): texts.append(contentsOf: h); texts.append(b)
-            case .multipart(_, let c): c.forEach(collect)
+            case .leaf(let h, let b, let isBase64):
+                generalTexts.append(contentsOf: h)
+                if isBase64 { base64Bodies.append(b) } else { generalTexts.append(b) }
+            case .multipart(_, let c):
+                c.forEach(collect)
             }
         }
         collect(bodyNode)
@@ -79,28 +217,26 @@ public enum MIMEBuilder {
         func freshBoundary() throws -> String {
             for _ in 0..<8 {
                 let b = makeBoundary()
-                if !used.contains(b), !b.isEmpty, !texts.contains(where: { $0.contains(b) }) {
-                    used.insert(b)
-                    return b
-                }
+                if used.contains(b) || b.isEmpty { continue }
+                let needle = Array(b.utf8)
+                if generalTexts.contains(where: { containsUTF8($0, needle: needle) }) { continue }
+                if needle.allSatisfy(isBase64BodyByte),
+                   base64Bodies.contains(where: { containsUTF8($0, needle: needle) }) { continue }
+                used.insert(b)
+                return b
             }
             throw MIMEError.malformed("could not choose a unique multipart boundary")
         }
-        func render(_ n: Node) throws -> (headers: [String], body: String) {
+        func assignBoundaries(_ n: Node) throws -> RenderedNode {
             switch n {
-            case .leaf(let h, let b): return (h, b)
+            case .leaf(let h, let b, _): return .leaf(headers: h, body: b)
             case .multipart(let subtype, let children):
                 let boundary = try freshBoundary()
-                var body = ""
-                for child in children {
-                    let r = try render(child)
-                    body += "--\(boundary)\r\n" + r.headers.joined(separator: "\r\n") + "\r\n\r\n" + r.body + "\r\n"
-                }
-                body += "--\(boundary)--\r\n"
-                return (["Content-Type: multipart/\(subtype); boundary=\"\(boundary)\""], body)
+                let renderedChildren = try children.map(assignBoundaries)
+                return .multipart(subtype: subtype, boundary: boundary, children: renderedChildren)
             }
         }
-        let rendered = try render(bodyNode)
+        let rendered = try assignBoundaries(bodyNode)
 
         var lines: [String] = ["MIME-Version: 1.0"]
         func add(_ name: String, _ value: String) throws {
@@ -123,18 +259,32 @@ public enum MIMEBuilder {
         for h in m.extraHeaders { try add(h.name, HeaderEncoding.unstructured(h.value)) }
         lines += rendered.headers
 
-        let text = lines.joined(separator: "\r\n") + "\r\n\r\n" + rendered.body
-        let data = Data(text.utf8)
+        var headerBytes = 4 // "\r\n\r\n"
+        for (idx, line) in lines.enumerated() {
+            headerBytes += line.utf8.count + (idx + 1 < lines.count ? 2 : 0)
+        }
+        let totalBytes = headerBytes + rendered.bodyByteCount()
+        guard totalBytes <= maxBytes + maxBytes / 3 + 1_000_000 else { throw MIMEError.tooLarge(bytes: totalBytes) }
+
+        var data = Data()
+        data.reserveCapacity(totalBytes)
+        let crlf: [UInt8] = [0x0D, 0x0A]
+        for (idx, line) in lines.enumerated() {
+            data.append(contentsOf: line.utf8)
+            if idx + 1 < lines.count { data.append(contentsOf: crlf) }
+        }
+        data.append(contentsOf: crlf)
+        data.append(contentsOf: crlf)
+        rendered.appendBody(to: &data)
         guard data.count <= maxBytes + maxBytes / 3 + 1_000_000 else { throw MIMEError.tooLarge(bytes: data.count) }
         return data
     }
 
     private static func attachmentNode(_ a: OutgoingAttachment) throws -> Node {
         let mime = a.mimeType.trimmingCharacters(in: .whitespaces)
-        let token = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$&^_.+-")
         let pieces = mime.split(separator: "/", omittingEmptySubsequences: false)
         guard pieces.count == 2, !pieces[0].isEmpty, !pieces[1].isEmpty,
-              pieces.allSatisfy({ $0.unicodeScalars.allSatisfy(token.contains) }) else {
+              pieces.allSatisfy({ $0.unicodeScalars.allSatisfy(mimeTokenChars.contains) }) else {
             throw MIMEError.invalidHeader("attachment mime type")
         }
         guard !HeaderEncoding.hasLineBreakOrControl(a.filename), !a.filename.contains("\t") else {
@@ -156,7 +306,7 @@ public enum MIMEBuilder {
         let inline = a.isInline && a.contentID?.isEmpty == false
         headers.append("Content-Disposition: " + (inline ? "inline" : "attachment") + dispParams)
         if inline, let cid = a.contentID {
-            let bare = cid.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+            let bare = cid.trimmingCharacters(in: contentIDTrimChars)
             guard !bare.isEmpty, bare.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F && $0 != "<" && $0 != ">" })
             else { throw MIMEError.invalidHeader("Content-ID") }
             headers.append("Content-ID: <\(bare)>")
@@ -171,19 +321,25 @@ public enum MIMEBuilder {
         }
         let body = a.data.base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn,
                                                         .endLineWithLineFeed])
-        return .leaf(headers: headers, body: body)
+        return .leaf(headers: headers, body: body, isBase64Body: true)
     }
 
     private static func validate(_ m: OutgoingMessage) throws {
-        for a in [m.from] + m.to + m.cc + m.bcc + m.replyTo { try validate(address: a) }
+        try validate(address: m.from)
+        for a in m.to { try validate(address: a) }
+        for a in m.cc { try validate(address: a) }
+        for a in m.bcc { try validate(address: a) }
+        for a in m.replyTo { try validate(address: a) }
         guard !HeaderEncoding.hasLineBreakOrControl(m.subject) else { throw MIMEError.invalidHeader("Subject") }
-        for id in [m.messageID] + (m.inReplyTo.map { [$0] } ?? []) + m.references {
+        func checkID(_ id: String) throws {
             let bad = id.isEmpty || id.unicodeScalars.contains { $0.value <= 0x20 || $0.value >= 0x7F }
             if bad { throw MIMEError.invalidHeader("message id") }
         }
-        let nameOK = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-")
+        try checkID(m.messageID)
+        if let irt = m.inReplyTo { try checkID(irt) }
+        for id in m.references { try checkID(id) }
         for h in m.extraHeaders {
-            guard !h.name.isEmpty, h.name.unicodeScalars.allSatisfy(nameOK.contains) else {
+            guard !h.name.isEmpty, h.name.unicodeScalars.allSatisfy(headerNameChars.contains) else {
                 throw MIMEError.invalidHeader("header name \(h.name)")
             }
             guard !reservedHeaders.contains(h.name.lowercased()) else {
@@ -196,8 +352,8 @@ public enum MIMEBuilder {
     }
 
     private static func validate(address a: EmailAddress) throws {
-        let forbidden = CharacterSet(charactersIn: "<>,;\"()\\").union(.whitespaces).union(.controlCharacters)
-        guard !a.email.isEmpty, a.email.contains("@"), a.email.unicodeScalars.allSatisfy({ !forbidden.contains($0) }) else {
+        guard !a.email.isEmpty, a.email.contains("@"),
+              a.email.unicodeScalars.allSatisfy({ !forbiddenAddressChars.contains($0) }) else {
             throw MIMEError.invalidHeader("address")
         }
         if let name = a.name, HeaderEncoding.hasLineBreakOrControl(name) { throw MIMEError.invalidHeader("display name") }
@@ -211,10 +367,53 @@ public enum MIMEBuilder {
     private static func bracketed(_ id: String) -> String { id.hasPrefix("<") ? id : "<\(id)>" }
 
     static func rfc5322Date(_ date: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "GMT")
-        f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss '+0000'"
-        return f.string(from: date)
+        let interval = date.timeIntervalSince1970
+        guard interval.isFinite, interval >= -62_135_596_800, interval <= 253_402_300_799 else {
+            return fallbackDateFormatter.withLock { $0.string(from: date) }
+        }
+        let secs = Int64(floor(interval))
+        let days = secs >= 0 ? secs / 86_400 : (secs - 86_399) / 86_400
+        let rem = Int(secs - days * 86_400)
+        let hour = rem / 3600
+        let minute = (rem % 3600) / 60
+        let second = rem % 60
+        let dow = Int(((days + 4) % 7 + 7) % 7)
+
+        // Howard Hinnant's civil-from-days algorithm
+        let z = days + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let day = Int(doy - (153 * mp + 2) / 5 + 1)
+        let month = Int(mp + (mp < 10 ? 3 : -9))
+        let year = Int(yoe + era * 400 + (month <= 2 ? 1 : 0))
+
+        var out = [UInt8]()
+        out.reserveCapacity(31)
+        out.append(contentsOf: weekdayNames[dow].utf8)
+        out.append(UInt8(ascii: ","))
+        out.append(0x20)
+        out.append(0x30 + UInt8(day / 10))
+        out.append(0x30 + UInt8(day % 10))
+        out.append(0x20)
+        out.append(contentsOf: monthNames[month - 1].utf8)
+        out.append(0x20)
+        out.append(0x30 + UInt8((year / 1000) % 10))
+        out.append(0x30 + UInt8((year / 100) % 10))
+        out.append(0x30 + UInt8((year / 10) % 10))
+        out.append(0x30 + UInt8(year % 10))
+        out.append(0x20)
+        out.append(0x30 + UInt8(hour / 10))
+        out.append(0x30 + UInt8(hour % 10))
+        out.append(UInt8(ascii: ":"))
+        out.append(0x30 + UInt8(minute / 10))
+        out.append(0x30 + UInt8(minute % 10))
+        out.append(UInt8(ascii: ":"))
+        out.append(0x30 + UInt8(second / 10))
+        out.append(0x30 + UInt8(second % 10))
+        out.append(contentsOf: " +0000".utf8)
+        return String(decoding: out, as: UTF8.self)
     }
 }
