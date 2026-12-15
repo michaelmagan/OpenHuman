@@ -11,6 +11,35 @@ struct SendPipeline: Sendable {
 
     enum Presence { case exists, gone, unknown(Error) }
 
+    // Why: the Gmail draft already holds the bytes, so attachments are read or downloaded only when a re-upload or a
+    // local copy of the sent message needs them
+    final class LazyMessage {
+        private let context: DrainContext
+        private let draft: DraftListItem
+        private let expectedID: String
+        private var built: DraftMessage?
+
+        init(context: DrainContext, draft: DraftListItem, messageID: String) {
+            self.context = context
+            self.draft = draft
+            expectedID = messageID
+        }
+
+        var messageID: String { built?.messageID ?? expectedID }
+
+        func get() async throws -> DraftMessage {
+            if let built { return built }
+            let made = try await context.message(for: draft)
+            built = made
+            return made
+        }
+    }
+
+    // Why: a check that keeps failing must not ask Gmail every 30 s forever; the gap grows with the op's age
+    static func recheckDelay(createdAt: Date, now: Date) -> TimeInterval {
+        min(max(now.timeIntervalSince(createdAt) / 4, OperationDrainer.unconfirmedRetry.timeInterval), 1_800)
+    }
+
     func run(_ op: OperationItem, draftID: DraftID, report: inout OperationDrainer.PassReport) async -> Decision {
         let now = context.clock.now
         let draft: DraftListItem
@@ -31,29 +60,38 @@ struct SendPipeline: Sendable {
         guard !draft.isDirty else {
             return .init(.fail(code: "draft_changed", message: "the draft changed after it was saved for sending"))
         }
-        let message: DraftMessage
+        let account: AccountItem?
         do {
-            message = try await context.message(for: draft)
+            account = try context.store.accounts().first { $0.id == context.account }
         } catch {
             return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
         }
+        let message = LazyMessage(context: context, draft: draft,
+                                  messageID: DraftMessage.messageID(for: draft, account: account))
 
         if op.attempts > 0 {
             switch await presence(gmailDraftID, report: &report) {
-            case .gone: return await consumed(op, draft: draft, message: message, report: &report)
+            case .gone: return await consumed(op, draft: draft, messageID: message.messageID, message: message,
+                                              report: &report)
             case .exists: break
-            case .unknown(let error): return lookAgainLater(error)
+            case .unknown(let error): return lookAgainLater(op, error)
             }
         }
 
         var wroteToGmail = false
         do {
             if DraftMessage.needsMarkerStrip(draft, currentLabelNames: try context.labelNames(ofMessage: draft.gmailMessageID)) {
-                try await prepareForSend(draft, message: message, gmailDraftID: gmailDraftID, wrote: &wroteToGmail,
+                let built: DraftMessage
+                do {
+                    built = try await message.get()
+                } catch {
+                    return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
+                }
+                try await prepareForSend(draft, message: built, gmailDraftID: gmailDraftID, wrote: &wroteToGmail,
                                          report: &report)
             }
         } catch GmailError.notFound {
-            return await draftVanished(op, draft: draft, message: message, report: &report)
+            return await draftVanished(op, draft: draft, messageID: message.messageID, message: message, report: &report)
         } catch {
             return afterWrite(OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts),
                               op: op, wroteToGmail: wroteToGmail)
@@ -103,7 +141,7 @@ struct SendPipeline: Sendable {
         return try context.labels.knownIDs().filter { DraftMessage.isMarkerLabel($0.key) }.map(\.value).sorted()
     }
 
-    private func sendFailed(_ error: Error, op: OperationItem, draft: DraftListItem, message: DraftMessage,
+    private func sendFailed(_ error: Error, op: OperationItem, draft: DraftListItem, message: LazyMessage,
                             gmailDraftID: GmailDraftID, wroteToGmail: Bool,
                             report: inout OperationDrainer.PassReport) async -> Decision {
         let now = context.clock.now
@@ -113,7 +151,7 @@ struct SendPipeline: Sendable {
         }
         switch error as? GmailError {
         case .notFound?:
-            return await draftVanished(op, draft: draft, message: message, report: &report)
+            return await draftVanished(op, draft: draft, messageID: message.messageID, message: message, report: &report)
         case .badRequest?, .forbidden?, .payloadTooLarge?, .preconditionFailed?:
             return OperationDrainer.classify(error, now: now)
         default:
@@ -128,30 +166,32 @@ struct SendPipeline: Sendable {
         }
         switch await presence(gmailDraftID, report: &report) {
         case .gone:
-            return await consumed(op, draft: draft, message: message, report: &report)
+            return await consumed(op, draft: draft, messageID: message.messageID, message: message, report: &report)
         case .exists:
             return .init(.retry(code: code, message: "not sent: the Gmail draft is still there", at: nil,
                                 limit: OperationDrainer.maxSendAttempts))
         case .unknown(let checkError):
             return .init(.retry(code: "send_unconfirmed", message: "the send may have reached Gmail; checking again",
-                                at: now.addingTimeInterval(OperationDrainer.unconfirmedRetry.timeInterval), limit: .max),
+                                at: now.addingTimeInterval(Self.recheckDelay(createdAt: op.createdAt, now: now)),
+                                limit: .max),
                          stopPass: OperationDrainer.classify(checkError, now: now).stopPass)
         }
     }
 
-    func consumed(_ op: OperationItem, draft: DraftListItem, message: DraftMessage,
+    func consumed(_ op: OperationItem, draft: DraftListItem, messageID: String, message: LazyMessage,
                   report: inout OperationDrainer.PassReport) async -> Decision {
         do {
-            if let stub = try await sentCopy(of: message, report: &report) {
+            if let stub = try await sentCopy(of: messageID, report: &report) {
                 context.log.notice("draft \(draft.id.rawValue): found the sent copy \(stub.id) after an unclear send")
                 return await delivered(stub, draft: draft, message: message, report: &report)
             }
         } catch {
-            return lookAgainLater(error)
+            return lookAgainLater(op, error)
         }
         if op.attempts + 1 < OperationDrainer.maxSendAttempts {
+            let now = context.clock.now
             return .init(.retry(code: "sent_unconfirmed", message: "the draft is gone; looking for the sent copy",
-                                at: context.clock.now.addingTimeInterval(OperationDrainer.unconfirmedRetry.timeInterval),
+                                at: now.addingTimeInterval(Self.recheckDelay(createdAt: op.createdAt, now: now)),
                                 limit: .max))
         }
         context.log.notice("draft \(draft.id.rawValue): sent copy not found; taking the consumed draft as sent")
@@ -159,18 +199,18 @@ struct SendPipeline: Sendable {
                      event: .sent(draft.id, nil))
     }
 
-    func draftVanished(_ op: OperationItem, draft: DraftListItem, message: DraftMessage,
+    func draftVanished(_ op: OperationItem, draft: DraftListItem, messageID: String, message: LazyMessage,
                        report: inout OperationDrainer.PassReport) async -> Decision {
-        if op.attempts > 0 { return await consumed(op, draft: draft, message: message, report: &report) }
-        if op.origin != .scheduler, let stub = try? await sentCopy(of: message, report: &report) {
+        if op.attempts > 0 { return await consumed(op, draft: draft, messageID: messageID, message: message, report: &report) }
+        if op.origin != .scheduler, let stub = try? await sentCopy(of: messageID, report: &report) {
             context.log.notice("draft \(draft.id.rawValue): sent elsewhere before our send; found the sent copy \(stub.id)")
             return await delivered(stub, draft: draft, message: message, report: &report)
         }
         return draftGone(op, draft: draft)
     }
 
-    func sentCopy(of message: DraftMessage, report: inout OperationDrainer.PassReport) async throws -> GmailMessage? {
-        let bare = message.messageID.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
+    func sentCopy(of messageID: String, report: inout OperationDrainer.PassReport) async throws -> GmailMessage? {
+        let bare = messageID.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
         report.gmailCalls += 1
         let found = try await context.api.listMessages(ListQuery(labelIDs: ["SENT"], q: "rfc822msgid:\(bare)", maxResults: 5),
                                                        priority: .queue)
@@ -184,7 +224,7 @@ struct SendPipeline: Sendable {
         return .init(.fail(code: "draft_gone", message: "the Gmail draft was deleted or sent elsewhere"))
     }
 
-    private func delivered(_ sent: GmailMessage, draft: DraftListItem, message: DraftMessage,
+    private func delivered(_ sent: GmailMessage, draft: DraftListItem, message: LazyMessage,
                            report: inout OperationDrainer.PassReport) async -> Decision {
         var stub = sent
         do {
@@ -201,7 +241,7 @@ struct SendPipeline: Sendable {
         return .init(.complete(.sent(upsert)), event: .sent(draft.id, GmailMessageID(sent.id)))
     }
 
-    func sentUpsert(_ stub: GmailMessage, draft: DraftListItem, message: DraftMessage,
+    func sentUpsert(_ stub: GmailMessage, draft: DraftListItem, message: LazyMessage,
                     report: inout OperationDrainer.PassReport) async -> MessageUpsert {
         do {
             report.gmailCalls += 1
@@ -210,7 +250,8 @@ struct SendPipeline: Sendable {
         } catch {
             context.log.notice("draft \(draft.id.rawValue): sent copy not read (\(OperationDrainer.code(error))); using our own")
         }
-        let raw = (try? message.raw(forSend: true)) ?? Data()
+        let built = try? await message.get()
+        let raw = built.flatMap { try? $0.raw(forSend: true) } ?? Data()
         var upsert = MessageUpsert(
             gmailMessageID: GmailMessageID(stub.id),
             gmailThreadID: GmailThreadID(stub.threadId ?? draft.gmailThreadID?.rawValue ?? stub.id),
@@ -239,12 +280,12 @@ struct SendPipeline: Sendable {
     }
 
     // Fate of the earlier attempt is unknown and the check failed: release, never end the op or count a failure
-    func lookAgainLater(_ error: Error) -> Decision {
+    func lookAgainLater(_ op: OperationItem, _ error: Error) -> Decision {
         let now = context.clock.now
         var decision = OperationDrainer.classify(error, now: now, limit: .max)
         switch decision.disposition {
         case .fail, .retry, .complete, .cancel:
-            decision.disposition = .release(at: now.addingTimeInterval(OperationDrainer.unconfirmedRetry.timeInterval))
+            decision.disposition = .release(at: now.addingTimeInterval(Self.recheckDelay(createdAt: op.createdAt, now: now)))
         case .release:
             break
         }
