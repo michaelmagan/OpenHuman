@@ -28,14 +28,22 @@ extension MailStore: OperationQueueStoring {
                   AND \(Self.notBehindAnOlderOp)
                 ORDER BY o.op_id LIMIT ?
                 """, arguments: [account.rawValue, t, t, max(limit, 0)])
-            for id in ids {
-                try db.execute(sql: """
+            guard !ids.isEmpty else { return [] }
+            var claimed: [OperationItem] = []
+            claimed.reserveCapacity(ids.count)
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = ids[start..<min(start + 500, ids.count)]
+                let idsJSON = SQLJSON.int64Array(chunk)
+                try db.cached("""
                     UPDATE pending_operations
                     SET status = 'in_flight', claimed_by = ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ?
-                    WHERE op_id = ?
-                    """, arguments: [ownerID, t, t, id])
+                    WHERE op_id IN (SELECT value FROM json_each(?))
+                    """).execute(arguments: [ownerID, t, t, idsJSON])
+                claimed += try Row.fetchAll(db.cached("""
+                    SELECT * FROM pending_operations WHERE op_id IN (SELECT value FROM json_each(?)) ORDER BY op_id
+                    """), arguments: [idsJSON]).map(Self.operationItem)
             }
-            return try ids.compactMap { try Self.operationItem(id: $0, in: db) }
+            return claimed
         }
     }
 
@@ -293,25 +301,25 @@ extension MailStore {
         }
         let now = nowMillis()
         for target in targets {
-            guard let row = try Row.fetchOne(db, sql: """
+            guard let row = try Row.fetchOne(db.cached("""
                 SELECT mid, tid, server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [op.accountID.rawValue, target.rawValue]) else { continue }
+                """), arguments: [op.accountID.rawValue, target.rawValue]) else { continue }
             let mid: Int64 = row["mid"]
             let folded = try LabelOverlay.fold(op.payload, into: row["server_label_ids"], account: op.accountID.rawValue, in: db)
-            try db.execute(sql: "UPDATE messages SET server_label_ids = ?, updated_at = ? WHERE mid = ?",
-                           arguments: [folded, now, mid])
+            try db.cached("UPDATE messages SET server_label_ids = ?, updated_at = ? WHERE mid = ?")
+                .execute(arguments: [folded, now, mid])
             mids.insert(mid)
             tids.insert(row["tid"])
         }
         for message in returned {
-            guard let row = try Row.fetchOne(db, sql: """
+            guard let row = try Row.fetchOne(db.cached("""
                 SELECT mid, tid, history_id FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue]) else { continue }
+                """), arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue]) else { continue }
             let incoming = Int64(clamping: message.historyID.rawValue)
             guard incoming >= (row["history_id"] as Int64) else { continue }
             let labels = Set(message.labelIDs.map(\.rawValue))
-            try db.execute(sql: "UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?",
-                           arguments: [Labels.join(labels), incoming, now, row["mid"] as Int64])
+            try db.cached("UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?")
+                .execute(arguments: [Labels.join(labels), incoming, now, row["mid"] as Int64])
             mids.insert(row["mid"])
             tids.insert(row["tid"])
             answered.append((row["mid"], labels))

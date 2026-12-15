@@ -34,31 +34,38 @@ extension MailStore {
         }
         args.append(max(limit, 0))
         let filter = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+        let decoder = JSONDecoder()
         return try Row.fetchAll(db, sql: "SELECT * FROM drafts \(filter) ORDER BY updated_at DESC, draft_uuid LIMIT ?",
-                                arguments: StatementArguments(args.map { $0.databaseValue })).map(draftItem)
+                                arguments: StatementArguments(args.map { $0.databaseValue }))
+            .map { draftItem($0, decoder: decoder) }
     }
 
     static func draftItem(_ id: DraftID, in db: Database) throws -> DraftListItem? {
-        try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]).map(draftItem)
+        try Row.fetchOne(db.cached("SELECT * FROM drafts WHERE draft_uuid = ?"), arguments: [id.rawValue]).map(draftItem)
     }
 
     static func reviewQueueItems(account: AccountID?, in db: Database) throws -> [DraftListItem] {
         let rows: [Row]
         if let account {
-            rows = try Row.fetchAll(db, sql: """
+            rows = try Row.fetchAll(db.cached("""
                 SELECT * FROM drafts WHERE review_state = 'pending' AND account_id = ? AND state NOT IN ('sent', 'discarded')
                 ORDER BY updated_at, draft_uuid
-                """, arguments: [account.rawValue])
+                """), arguments: [account.rawValue])
         } else {
-            rows = try Row.fetchAll(db, sql: """
+            rows = try Row.fetchAll(db.cached("""
                 SELECT * FROM drafts WHERE review_state = 'pending' AND state NOT IN ('sent', 'discarded')
                 ORDER BY updated_at, draft_uuid
-                """)
+                """))
         }
-        return rows.map(draftItem)
+        let decoder = JSONDecoder()
+        return rows.map { draftItem($0, decoder: decoder) }
     }
 
     static func draftItem(_ r: Row) -> DraftListItem {
+        draftItem(r, decoder: JSONDecoder())
+    }
+
+    static func draftItem(_ r: Row, decoder: JSONDecoder) -> DraftListItem {
         let account = AccountID(r["account_id"])
         let tid: Int64? = r["tid"]
         let gmailThread: String? = r["gmail_thread_id"]
@@ -69,11 +76,13 @@ extension MailStore {
         let from: String? = r["from_email"]
         let content = DraftContent(
             from: from.map { EmailAddress(email: $0) },
-            to: DraftRowCodec.decodeAddresses(r["to_json"]), cc: DraftRowCodec.decodeAddresses(r["cc_json"]),
-            bcc: DraftRowCodec.decodeAddresses(r["bcc_json"]), subject: r["subject"], bodyHTML: r["body_html"],
-            bodyText: r["body_text"], attachments: DraftRowCodec.decodeAttachments(r["attachments_json"]))
+            to: DraftRowCodec.decodeAddresses(r["to_json"], decoder: decoder),
+            cc: DraftRowCodec.decodeAddresses(r["cc_json"], decoder: decoder),
+            bcc: DraftRowCodec.decodeAddresses(r["bcc_json"], decoder: decoder),
+            subject: r["subject"], bodyHTML: r["body_html"],
+            bodyText: r["body_text"], attachments: DraftRowCodec.decodeAttachments(r["attachments_json"], decoder: decoder))
         let snapshot = (r["agent_snapshot_json"] as String?).flatMap {
-            try? JSONDecoder().decode(DraftContent.self, from: Data($0.utf8))
+            try? decoder.decode(DraftContent.self, from: Data($0.utf8))
         }
         let gmailDraft: String? = r["gmail_draft_id"], replyTo: String? = r["reply_to_gmail_message_id"]
         let gmailMessage: String? = r["gmail_message_id"]
@@ -90,7 +99,7 @@ extension MailStore {
             agentSnapshot: snapshot, lastError: r["last_error"], updatedAt: date(r["updated_at"]),
             localVersion: local, gmailMessageID: gmailMessage.map { GmailMessageID($0) },
             gmailThreadID: gmailThread.map { GmailThreadID($0) },
-            extraHeaders: DraftRowCodec.decodeHeaders(r["extra_headers_json"]))
+            extraHeaders: DraftRowCodec.decodeHeaders(r["extra_headers_json"], decoder: decoder))
     }
 
     private struct WireVariable: Decodable {
@@ -106,24 +115,25 @@ extension MailStore {
     static func snippetItems(account: AccountID?, in db: Database) throws -> [SnippetItem] {
         let rows: [Row]
         if let account {
-            rows = try Row.fetchAll(db, sql: """
+            rows = try Row.fetchAll(db.cached("""
                 SELECT * FROM snippets WHERE account_id = ? OR account_id IS NULL ORDER BY name COLLATE NOCASE, snippet_id
-                """, arguments: [account.rawValue])
+                """), arguments: [account.rawValue])
         } else {
-            rows = try Row.fetchAll(db, sql: "SELECT * FROM snippets ORDER BY name COLLATE NOCASE, snippet_id")
+            rows = try Row.fetchAll(db.cached("SELECT * FROM snippets ORDER BY name COLLATE NOCASE, snippet_id"))
         }
+        let decoder = JSONDecoder()
         return rows.map { r in
             let variables = ((r["variables_json"] as String).data(using: .utf8))
-                .flatMap { try? JSONDecoder().decode([WireVariable].self, from: $0) } ?? []
+                .flatMap { try? decoder.decode([WireVariable].self, from: $0) } ?? []
             let owner: Int64? = r["account_id"]
             return SnippetItem(
                 id: r["snippet_id"], accountID: owner.map { AccountID($0) }, name: r["name"], shortcut: r["shortcut"],
                 subject: r["subject"], bodyHTML: r["body_html"],
                 variables: variables.map { SnippetVariable(name: $0.name, defaultValue: $0.default ?? $0.defaultValue) },
                 useCount: r["use_count"],
-                to: DraftRowCodec.decodeAddresses(r["to_json"] ?? "[]"),
-                cc: DraftRowCodec.decodeAddresses(r["cc_json"] ?? "[]"),
-                bcc: DraftRowCodec.decodeAddresses(r["bcc_json"] ?? "[]"),
+                to: DraftRowCodec.decodeAddresses(r["to_json"] ?? "[]", decoder: decoder),
+                cc: DraftRowCodec.decodeAddresses(r["cc_json"] ?? "[]", decoder: decoder),
+                bcc: DraftRowCodec.decodeAddresses(r["bcc_json"] ?? "[]", decoder: decoder),
                 attachments: SnippetFiles.decode(r["attachments_json"] ?? "[]"))
         }
     }
@@ -156,7 +166,7 @@ extension MailStore {
             guard !address.isEmpty else { return [] }
             let n = min(max(limit, 0), Self.maxPageLimit)
             let pattern = "%\"e\":\"" + Self.likeEscaped(address) + "\"%"
-            let tids = try Int64.fetchAll(db, sql: """
+            let tids = try Int64.fetchAll(db.cached("""
                 SELECT tid FROM (
                     SELECT tid, internal_date FROM (
                         SELECT tid, internal_date FROM messages
@@ -168,8 +178,9 @@ extension MailStore {
                         WHERE account_id = ?1 AND is_sent = 1 ORDER BY internal_date DESC LIMIT 2000)
                     WHERE to_json LIKE ?3 ESCAPE '\\' OR cc_json LIKE ?3 ESCAPE '\\')
                 GROUP BY tid ORDER BY max(internal_date) DESC, tid DESC LIMIT ?4
-                """, arguments: [account.rawValue, address, pattern, n])
-            return try tids.compactMap { try Self.threadItem(tid: $0, in: db) }
+                """), arguments: [account.rawValue, address, pattern, n])
+            let items = try Self.threadItems(tids: tids, in: db)
+            return tids.compactMap { items[$0] }
         }
     }
 }

@@ -176,25 +176,6 @@ extension MailStore: MailSearching {
                           ordering: compiled.ftsMatch != nil && !byDate ? .relevance : .date)
     }
 
-    private static func threadItems(tids: [Int64], in db: Database) throws -> [Int64: ThreadListItem] {
-        guard !tids.isEmpty else { return [:] }
-        let decoder = JSONDecoder()
-        var items: [ThreadListItem] = []
-        items.reserveCapacity(tids.count)
-        for start in stride(from: 0, to: tids.count, by: 500) {
-            let chunk = tids[start..<min(start + 500, tids.count)]
-            let ids = "[" + chunk.map(String.init).joined(separator: ",") + "]"
-            let rows = try Row.fetchAll(db.cached("""
-                SELECT \(listColumns) FROM threads t WHERE t.tid IN (SELECT value FROM json_each(?))
-                """), arguments: [ids])
-            for row in rows {
-                items.append(listItem(row, sortAt: row[14], unread: (row[8] as Int) > 0, decoder: decoder))
-            }
-        }
-        let decorated = try ReminderReturns.decorate(withCategories(items, in: db), in: db)
-        return Dictionary(uniqueKeysWithValues: decorated.map { ($0.id.rawValue, $0) })
-    }
-
     struct RankingFacts {
         let inputs: SearchRankingInputs
         let terms: SearchHeaderTerms
