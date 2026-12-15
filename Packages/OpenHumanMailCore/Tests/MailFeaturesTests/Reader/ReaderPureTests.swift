@@ -20,6 +20,11 @@ struct ReaderPureTests {
         #expect(RemoteContentPolicy.decision(policy: .block, allowedSenders: ["dana@news.example.com"], sender: "DANA@news.example.com",
                                              loadOnce: false) == (.load, .allowlist("dana@news.example.com")))
         #expect(RemoteContentPolicy.decision(policy: .block, allowedSenders: ["@other.example"], sender: sender, loadOnce: false) == (.block, nil))
+        #expect(RemoteImageRules.matchingEntry(forSender: sender, in: ["  @News.Example.com ", "dana@news.example.com"])
+            == "  @News.Example.com ")
+        #expect(RemoteContentPolicy.decision(policy: .block, allowedSenders: ["  @News.Example.com ", "dana@news.example.com"],
+                                             sender: sender, loadOnce: false)
+            == (.load, .allowlist("  @News.Example.com ")))
     }
 
     @Test func alwaysEntriesAreTheExactSenderAddress() {

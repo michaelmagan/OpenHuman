@@ -7,7 +7,7 @@ public enum PlainTextExtractor {
                                maxCharacters: Int = 20_000) -> String {
         guard maxCharacters > 0 else { return "" }
         let text: String
-        if let html = content.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let html = content.html, hasNonWhitespaceContent(html) {
             text = Self.text(fromHTML: html, keepQuotes: false)
         } else if let plain = content.text {
             text = Self.text(fromPlain: plain, format: format)

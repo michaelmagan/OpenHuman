@@ -80,6 +80,7 @@ public final class ReaderModel {
     @ObservationIgnored private var settingsReady = false
     @ObservationIgnored private var accessoryAsked: Set<MessageKey> = []
     @ObservationIgnored private var latest: [MessageSummary] = []
+    @ObservationIgnored private var messageIndexByKey: [MessageKey: Int] = [:]
 
     @ObservationIgnored private let accessorySlot: ReaderHeaderAccessoryStore
 
@@ -145,10 +146,17 @@ public final class ReaderModel {
         prefetchTask = nil
     }
 
-    public func message(_ key: MessageKey) -> Message? { messages.first { $0.id == key } }
+    private func messageIndex(_ key: MessageKey) -> Int? {
+        // Touch observed `messages` so @Observable callers still track updates on a miss.
+        let count = messages.count
+        guard let i = messageIndexByKey[key], i < count, messages[i].id == key else { return nil }
+        return i
+    }
+
+    public func message(_ key: MessageKey) -> Message? { messageIndex(key).map { messages[$0] } }
 
     public var replyTarget: MessageKey? {
-        if focusChosen, let focusedMessage, messages.contains(where: { $0.id == focusedMessage }) { return focusedMessage }
+        if focusChosen, let focusedMessage, messageIndex(focusedMessage) != nil { return focusedMessage }
         return messages.last?.id
     }
 
@@ -186,7 +194,7 @@ public final class ReaderModel {
     }
 
     public func toggle(_ key: MessageKey) {
-        guard let i = messages.firstIndex(where: { $0.id == key }) else { return }
+        guard let i = messageIndex(key) else { return }
         setExpanded(i, !messages[i].isExpanded)
         focusedMessage = key
         focusChosen = true
@@ -217,7 +225,7 @@ public final class ReaderModel {
     }
 
     public func focus(_ key: MessageKey) {
-        guard messages.contains(where: { $0.id == key }) else { return }
+        guard messageIndex(key) != nil else { return }
         focusChosen = true
         hasInteracted = true
         guard focusedMessage != key else { return }
@@ -227,7 +235,7 @@ public final class ReaderModel {
     }
 
     public func reveal(_ key: MessageKey) {
-        guard let i = messages.firstIndex(where: { $0.id == key }) else { return }
+        guard let i = messageIndex(key) else { return }
         var changed = false
         if !messages[i].isExpanded {
             setExpanded(i, true)
@@ -246,7 +254,7 @@ public final class ReaderModel {
 
     @discardableResult
     public func focusAndReveal(_ key: MessageKey) -> Bool {
-        guard messages.contains(where: { $0.id == key }) else { return false }
+        guard messageIndex(key) != nil else { return false }
         reveal(key)
         focusChosen = true
         hasInteracted = true
@@ -266,7 +274,7 @@ public final class ReaderModel {
 
     public var canFocusPrevious: Bool { focusIndex.map { $0 > 0 } ?? !messages.isEmpty }
 
-    private var focusIndex: Int? { focusedMessage.flatMap { key in messages.firstIndex { $0.id == key } } }
+    private var focusIndex: Int? { focusedMessage.flatMap(messageIndex) }
 
     private func moveFocus(by delta: Int) -> Bool {
         guard !messages.isEmpty else { return false }
@@ -317,7 +325,7 @@ public final class ReaderModel {
     }
 
     public func toggleQuotedText(_ key: MessageKey? = nil) {
-        guard let key = key ?? focusedMessage, let i = messages.firstIndex(where: { $0.id == key }) else { return }
+        guard let key = key ?? focusedMessage, let i = messageIndex(key) else { return }
         hasInteracted = true
         if quoteState.contains(key) { quoteState.remove(key) } else { quoteState.insert(key) }
         messages[i].quotesExpanded = quoteState.contains(key)
@@ -325,15 +333,18 @@ public final class ReaderModel {
     }
 
     public func imageDecision(_ key: MessageKey) -> (RemoteImageRules.Decision, RemoteContentPolicy.Source?) {
-        let sender = message(key)?.summary.from?.email
-        return RemoteContentPolicy.decision(policy: imagePolicy, allowedSenders: allowedSenders, sender: sender,
-                                            loadOnce: loadOnce.contains(key))
+        imageDecision(for: key, sender: message(key)?.summary.from?.email)
+    }
+
+    private func imageDecision(for key: MessageKey, sender: String?) -> (RemoteImageRules.Decision, RemoteContentPolicy.Source?) {
+        RemoteContentPolicy.decision(policy: imagePolicy, allowedSenders: allowedSenders, sender: sender,
+                                     loadOnce: loadOnce.contains(key))
     }
 
     public func loadImagesOnce(_ key: MessageKey) {
         guard !loadOnce.contains(key) else { return }
         loadOnce.insert(key)
-        refreshDerived()
+        refreshDerived(for: key)
         render(key)
     }
 
@@ -346,7 +357,7 @@ public final class ReaderModel {
 
     public func hideImages(_ key: MessageKey) {
         guard loadOnce.remove(key) != nil else { return }
-        refreshDerived()
+        refreshDerived(for: key)
         render(key)
     }
 
@@ -442,7 +453,7 @@ public final class ReaderModel {
         let thread = thread
         accessoryTasks[key] = Task { [weak self] in
             let item = await accessory.item(for: summary, in: thread)
-            guard !Task.isCancelled, let self, let i = self.messages.firstIndex(where: { $0.id == key }) else { return }
+            guard !Task.isCancelled, let self, let i = self.messageIndex(key) else { return }
             self.accessoryTasks[key] = nil
             guard self.messages[i].accessory != item else { return }
             self.messages[i].accessory = item
@@ -525,6 +536,7 @@ public final class ReaderModel {
             state = .missing
             returnedByReminder = false
             messages = []
+            messageIndexByKey = [:]
             drafts = []
             pendingMessages = []
             latest = []
@@ -537,15 +549,32 @@ public final class ReaderModel {
         userLabelIDs = detail.userLabelIDs
         let shownDrafts = Self.threadDrafts(detail.drafts)
         if shownDrafts != drafts { drafts = shownDrafts }
+        let incoming = Self.deduplicated(detail.messages)
         var held = Set(pendingMessages)
         if state == .loaded, hasInteracted {
             let known = held.union(messages.map(\.id))
-            for summary in detail.messages where !known.contains(summary.id) && !isMine(summary) { held.insert(summary.id) }
+            for summary in incoming where !known.contains(summary.id) && !isMine(summary) { held.insert(summary.id) }
         }
-        pendingMessages = detail.messages.map(\.id).filter(held.contains)
-        latest = locallyRead(detail.messages)
+        pendingMessages = incoming.map(\.id).filter(held.contains)
+        latest = locallyRead(incoming)
         show(latest)
         reportShown()
+    }
+
+    // Why: duplicate message IDs in a detail snapshot must neither duplicate rows nor trap dictionary construction
+    static func deduplicated(_ summaries: [MessageSummary]) -> [MessageSummary] {
+        var seen = Dictionary<MessageKey, Int>(minimumCapacity: summaries.count)
+        var out: [MessageSummary] = []
+        out.reserveCapacity(summaries.count)
+        for summary in summaries {
+            if let index = seen[summary.id] {
+                out[index] = summary
+            } else {
+                seen[summary.id] = out.count
+                out.append(summary)
+            }
+        }
+        return out
     }
 
     // Why: a scheduled or sending draft is shown by its own line, and a rejected suggestion is not the user's draft
@@ -589,7 +618,7 @@ public final class ReaderModel {
     private func show(_ summaries: [MessageSummary]) {
         let held = Set(pendingMessages)
         let shown = summaries.filter { !held.contains($0.id) }
-        let previous = Dictionary(uniqueKeysWithValues: messages.map { ($0.id, $0) })
+        let previous = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
         if hasInteracted, shown.contains(where: { previous[$0.id] == nil }) {
             for message in messages where expansionOverrides[message.id] == nil {
                 expansionOverrides[message.id] = message.isExpanded
@@ -608,17 +637,22 @@ public final class ReaderModel {
                            imagesShown: old?.imagesShown, colorOverride: old?.colorOverride,
                            quotesExpanded: quoteState.contains(summary.id), accessory: old?.accessory)
         }
-        if !messages.contains(where: { $0.id == focusedMessage }) { focusChosen = false }
+        var index = Dictionary<MessageKey, Int>(minimumCapacity: messages.count)
+        for (i, message) in messages.enumerated() { index[message.id] = i }
+        messageIndexByKey = index
+        if focusedMessage.flatMap(messageIndex) == nil { focusChosen = false }
         if !focusChosen { focusedMessage = messages.last?.id }
         refreshDerived(bump: false)
-        let wanted = Set(messages.filter(\.isExpanded).map(\.id))
-        for (key, task) in bodyTasks where !wanted.contains(key) {
-            task.cancel()
-            bodyTasks[key] = nil
+        if !bodyTasks.isEmpty {
+            let wanted = Set(messages.lazy.filter(\.isExpanded).map(\.id))
+            for (key, task) in bodyTasks where !wanted.contains(key) {
+                task.cancel()
+                bodyTasks[key] = nil
+            }
         }
-        for key in messages.map(\.id) where wanted.contains(key) {
-            observeBody(key)
-            loadAccessory(key)
+        for message in messages where message.isExpanded {
+            observeBody(message.id)
+            loadAccessory(message.id)
         }
         state = .loaded
         revision += 1
@@ -666,13 +700,25 @@ public final class ReaderModel {
     private func refreshDerived(bump: Bool = true) {
         var changed = false
         for i in messages.indices {
-            let key = messages[i].id
-            let shown = imageDecision(key).1
-            let color = RemoteContentPolicy.colorOverride(forSender: messages[i].summary.from?.email, in: colorOverrides)
-            if messages[i].imagesShown != shown { messages[i].imagesShown = shown; changed = true }
-            if messages[i].colorOverride != color { messages[i].colorOverride = color; changed = true }
+            if updateDerived(at: i) { changed = true }
         }
         if changed, bump { revision += 1 }
+    }
+
+    private func refreshDerived(for key: MessageKey) {
+        guard let i = messageIndex(key), updateDerived(at: i) else { return }
+        revision += 1
+    }
+
+    private func updateDerived(at i: Int) -> Bool {
+        let key = messages[i].id
+        let sender = messages[i].summary.from?.email
+        let shown = imageDecision(for: key, sender: sender).1
+        let color = RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides)
+        var changed = false
+        if messages[i].imagesShown != shown { messages[i].imagesShown = shown; changed = true }
+        if messages[i].colorOverride != color { messages[i].colorOverride = color; changed = true }
+        return changed
     }
 
     private func observeBody(_ key: MessageKey) {
@@ -717,11 +763,14 @@ public final class ReaderModel {
     }
 
     public func renderContext(_ key: MessageKey) -> RenderContext {
-        let sender = message(key)?.summary.from?.email
-        return RenderContext(allowRemoteImages: imageDecision(key).0 == .load,
-                             colorOverride: RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides),
-                             textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
-                             keepOriginalSpacing: originalSpacing.contains(key))
+        renderContext(for: key, sender: message(key)?.summary.from?.email)
+    }
+
+    private func renderContext(for key: MessageKey, sender: String?) -> RenderContext {
+        RenderContext(allowRemoteImages: imageDecision(for: key, sender: sender).0 == .load,
+                      colorOverride: RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides),
+                      textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
+                      keepOriginalSpacing: originalSpacing.contains(key))
     }
 
     nonisolated static func plainTextFormat(_ format: MessageTextFormat) -> PlainTextFormat {
@@ -734,7 +783,7 @@ public final class ReaderModel {
     private func render(_ key: MessageKey) {
         guard settingsReady, let content = contents[key], let revision = bodyRevisions[key], let message = message(key),
               message.isExpanded else { return }
-        let context = renderContext(key)
+        let context = renderContext(for: key, sender: message.summary.from?.email)
         let renderer = renderQueue.renderer
         let identity = RenderIdentity(bodyRevision: revision, cacheKey: renderer.cacheKey(for: key, context: context))
         if renderedWith[key] == identity, case .rendered = message.body {
@@ -771,7 +820,7 @@ public final class ReaderModel {
     var pendingRenderKeys: Set<MessageKey> { Set(renderTasks.keys) }
 
     private func setBody(_ key: MessageKey, _ body: BodyState) {
-        guard let i = messages.firstIndex(where: { $0.id == key }), messages[i].body != body else { return }
+        guard let i = messageIndex(key), messages[i].body != body else { return }
         messages[i].body = body
         revision += 1
     }
