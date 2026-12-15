@@ -9,15 +9,17 @@ public enum CalendarCopyGroups {
     public static func group(_ events: [CalendarEvent], accountOrder: [String]) -> [CalendarEvent] {
         let rank = Dictionary(accountOrder.enumerated().map { ($1.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         var members: [String: [Int]] = [:]
+        var seenAccounts: [String: Set<String>] = [:]
         var meetingOf: [Int: String] = [:]
         for (index, event) in events.enumerated() {
             guard let key = meetingKey(event), let account = event.account?.lowercased() else { continue }
             // One copy per account: another event with the same key in the same account is drawn on its own
-            guard !(members[key] ?? []).contains(where: { events[$0].account?.lowercased() == account }) else { continue }
+            guard seenAccounts[key, default: []].insert(account).inserted else { continue }
             members[key, default: []].append(index)
             meetingOf[index] = key
         }
         var out: [CalendarEvent] = []
+        out.reserveCapacity(events.count)
         var drawn: Set<String> = []
         for (index, event) in events.enumerated() {
             guard let key = meetingOf[index], let group = members[key], group.count > 1 else {
@@ -25,11 +27,13 @@ public enum CalendarCopyGroups {
                 continue
             }
             guard drawn.insert(key).inserted else { continue }
-            let copies = group.map { events[$0] }.sorted { a, b in
-                let left = rank[a.account?.lowercased() ?? ""] ?? Int.max
-                let right = rank[b.account?.lowercased() ?? ""] ?? Int.max
-                return left != right ? left < right : a.copyKey < b.copyKey
-            }
+            let copies = group.map { idx -> (event: CalendarEvent, rank: Int, copyKey: String) in
+                let candidate = events[idx]
+                let account = candidate.account?.lowercased() ?? ""
+                return (candidate, rank[account] ?? Int.max, candidate.copyKey)
+            }.sorted { a, b in
+                a.rank != b.rank ? a.rank < b.rank : a.copyKey < b.copyKey
+            }.map(\.event)
             out.append(merged(copies))
         }
         return out

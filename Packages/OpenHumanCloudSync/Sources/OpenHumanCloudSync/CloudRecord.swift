@@ -90,7 +90,8 @@ public struct CloudRecord: Sendable, Hashable, Codable {
     public var estimatedBytes: Int {
         var inline = 0
         if case .inline(let data) = payload { inline = data.count }
-        let names = [id.zone.name, id.name, type, keyID, hlc.description, device].reduce(0) { $0 + $1.utf8.count }
+        let names = id.zone.name.utf8.count + id.name.utf8.count + type.utf8.count + keyID.utf8.count
+            + hlc.descriptionUTF8Count + device.utf8.count
         return inline + names + 256
     }
 

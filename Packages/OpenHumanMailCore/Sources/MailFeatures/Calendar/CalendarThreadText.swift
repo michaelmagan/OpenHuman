@@ -130,20 +130,34 @@ public enum CalendarEventDraftBuilder {
         }
     }
 
+    private static let automatedMarkers = [
+        "noreply", "donotreply", "notification", "notifications", "notify", "mailerdaemon", "postmaster",
+        "bounce", "bounces", "automated", "alerts", "newsletter", "invitations", "invitation", "invites",
+    ]
+    private static let subjectPrefixRegex = try? NSRegularExpression(
+        pattern: #"^(re|fwd?|aw|wg|sv|tr)\s*(\[\d+\])?\s*:\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let sentenceEndRegex = try? NSRegularExpression(pattern: #"[.!?](\s|$)"#)
+
     static func isAutomated(_ email: String) -> Bool {
-        let local = email.split(separator: "@").first.map(String.init) ?? email
-        let squashed = local.replacingOccurrences(of: "[-_.+]", with: "", options: .regularExpression)
-        let markers = ["noreply", "donotreply", "notification", "notifications", "notify", "mailerdaemon", "postmaster",
-                       "bounce", "bounces", "automated", "alerts", "newsletter", "invitations", "invitation", "invites"]
-        return markers.contains { squashed == $0 || squashed.hasPrefix($0) }
+        let local = email.split(separator: "@", maxSplits: 1).first ?? Substring(email)
+        var squashed = ""
+        squashed.reserveCapacity(local.count)
+        for char in local where char != "-" && char != "_" && char != "." && char != "+" {
+            squashed.append(char)
+        }
+        return automatedMarkers.contains { squashed == $0 || squashed.hasPrefix($0) }
     }
 
     public static func title(_ subject: String) -> String {
         var text = subject.trimmingCharacters(in: .whitespacesAndNewlines)
-        let prefix = #"(?i)^(re|fwd?|aw|wg|sv|tr)\s*(\[\d+\])?\s*:\s*"#
-        while let range = text.range(of: prefix, options: .regularExpression) {
-            text.removeSubrange(range)
-            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let subjectPrefixRegex {
+            while let match = subjectPrefixRegex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                  let range = Range(match.range, in: text) {
+                text.removeSubrange(range)
+                text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
         }
         return text.isEmpty ? String(localized: "Meeting") : text
     }
@@ -169,7 +183,9 @@ public enum CalendarEventDraftBuilder {
         let line = summary.split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
         var sentence = line
-        if let end = line.range(of: #"[.!?](\s|$)"#, options: .regularExpression) {
+        if let sentenceEndRegex,
+           let match = sentenceEndRegex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+           let end = Range(match.range, in: line) {
             sentence = String(line[..<end.lowerBound])
         }
         sentence = sentence.trimmingCharacters(in: .whitespacesAndNewlines)

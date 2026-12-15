@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanCore
+import Synchronization
 
 public struct SchedulingProposal: Sendable, Hashable {
     public enum Precision: String, Sendable, Hashable {
@@ -63,6 +64,27 @@ public enum SchedulingProposalParser {
         "eod": ((16, 0), (18, 0)),
     ]
 
+    private static let regexCache = Mutex<[String: NSRegularExpression]>([:])
+    private static let zonesPattern = #"\b(pt|pst|pdt|mt|mst|mdt|ct|cst|cdt|et|est|edt|gmt|utc|bst|cet|cest|jst|aest|aedt|pacific|eastern|mountain time|central time|uk time)\b"#
+    private static let rangePattern = #"(?:from\s+|between\s+)?\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|to|until|till|and)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#
+    private static let singlePattern = #"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b|\bat\s+(\d{1,2})\b(?!\s*(?:%|people|minutes|mins|hours))"#
+    private static let noonPattern = #"\bnoon\b"#
+    private static let dayPattern = #"\b(today|tonight|tomorrow|tmrw|next week|(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)\b"#
+    private static let ordinalSuffixRegex = try? NSRegularExpression(pattern: #"(\d)(st|nd|rd|th)"#)
+    private static let partOfDayPatterns: [(pattern: String, window: ((Int, Int), (Int, Int)))] = partsOfDay.map {
+        ("\\b" + NSRegularExpression.escapedPattern(for: $0.key) + "\\b", $0.value)
+    }
+
+    private static func compiledRegex(_ pattern: String) -> NSRegularExpression? {
+        regexCache.withLock { cache in
+            if let existing = cache[pattern] { return existing }
+            guard let created = try? NSRegularExpression(pattern: pattern) else { return nil }
+            if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+            cache[pattern] = created
+            return created
+        }
+    }
+
     public static func find(in text: String, sentAt: Date, authorZone: TimeZone, now: Date,
                             workday: Range<Int> = 9..<18) -> [SchedulingProposal] {
         let normalized = text.lowercased()
@@ -94,9 +116,19 @@ public enum SchedulingProposalParser {
                 current = ""
             } else if character == "." {
                 let before = current.dropLast()
-                let word = before.split(whereSeparator: { !$0.isLetter }).last.map(String.init) ?? ""
-                let abbreviation = before.last?.isLetter == true && abbreviations.contains(word)
-                if !(before.last?.isNumber ?? false), !abbreviation {
+                let isDigit = before.last?.isNumber ?? false
+                let isLetter = before.last?.isLetter == true
+                var abbreviation = false
+                if isLetter {
+                    var start = before.endIndex
+                    while start > before.startIndex {
+                        let prev = before.index(before: start)
+                        if !before[prev].isLetter { break }
+                        start = prev
+                    }
+                    abbreviation = abbreviations.contains(String(before[start...]))
+                }
+                if !isDigit, !abbreviation {
                     out.append(current)
                     current = ""
                 }
@@ -128,8 +160,7 @@ public enum SchedulingProposalParser {
     }
 
     static func zones(in text: String) -> [(Int, String)] {
-        let pattern = #"\b(pt|pst|pdt|mt|mst|mdt|ct|cst|cdt|et|est|edt|gmt|utc|bst|cet|cest|jst|aest|aedt|pacific|eastern|mountain time|central time|uk time)\b"#
-        return matches(pattern, in: text).compactMap { match in
+        matches(zonesPattern, in: text).compactMap { match in
             guard let word = match.groups[1], let id = zoneWords[word] else { return nil }
             return (match.offset, id)
         }
@@ -142,16 +173,14 @@ public enum SchedulingProposalParser {
         var masked = sentence
         let days = dayMentions(in: sentence, parser: parser, sentAt: sentAt, calendar: calendar)
         var times: [(offset: Int, start: (Int, Int), end: (Int, Int)?)] = []
-        let range = #"(?:from\s+|between\s+)?\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:-|to|until|till|and)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b"#
-        for match in matches(range, in: masked) {
+        for match in matches(rangePattern, in: masked) {
             guard let end = clock(match.groups[4], match.groups[5], match.groups[6]) else { continue }
             let startMeridiem = match.groups[3] ?? inferMeridiem(start: match.groups[1], end: end)
             guard let start = clock(match.groups[1], match.groups[2], startMeridiem) else { continue }
             times.append((match.offset, start, end))
             masked = mask(masked, match.range)
         }
-        let single = #"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b|\b(\d{1,2}):(\d{2})\b|\bat\s+(\d{1,2})\b(?!\s*(?:%|people|minutes|mins|hours))"#
-        for match in matches(single, in: masked) {
+        for match in matches(singlePattern, in: masked) {
             var time: (Int, Int)?
             if match.groups[1] != nil {
                 time = clock(match.groups[1], match.groups[2], match.groups[3])
@@ -164,10 +193,10 @@ public enum SchedulingProposalParser {
             if let time { times.append((match.offset, time, nil)) }
             masked = mask(masked, match.range)
         }
-        if let noon = matches(#"\bnoon\b"#, in: masked).first { times.append((noon.offset, (12, 0), nil)) }
-        for (word, window) in partsOfDay {
-            for match in matches("\\b" + NSRegularExpression.escapedPattern(for: word) + "\\b", in: masked) {
-                times.append((match.offset, window.0, window.1))
+        if let noon = matches(noonPattern, in: masked).first { times.append((noon.offset, (12, 0), nil)) }
+        for entry in partOfDayPatterns {
+            for match in matches(entry.pattern, in: masked) {
+                times.append((match.offset, entry.window.0, entry.window.1))
             }
         }
         var out: [SchedulingProposal] = []
@@ -206,11 +235,17 @@ public enum SchedulingProposalParser {
     }
 
     static func dayMentions(in sentence: String, parser: WhenParser, sentAt: Date, calendar: Calendar) -> [DayMention] {
-        let pattern = #"\b(today|tonight|tomorrow|tmrw|next week|(?:(?:this|next)\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun)|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\.?\s+\d{1,2}(?:st|nd|rd|th)?)\b"#
-        return matches(pattern, in: sentence).compactMap { match in
+        matches(dayPattern, in: sentence).compactMap { match in
             guard let words = match.groups[1] else { return nil }
-            let cleaned = words.replacingOccurrences(of: ".", with: "")
-                .replacingOccurrences(of: #"(\d)(st|nd|rd|th)"#, with: "$1", options: .regularExpression)
+            let dotless = words.replacingOccurrences(of: ".", with: "")
+            let cleaned: String
+            if let ordinalSuffixRegex {
+                cleaned = ordinalSuffixRegex.stringByReplacingMatches(
+                    in: dotless, range: NSRange(dotless.startIndex..., in: dotless), withTemplate: "$1"
+                )
+            } else {
+                cleaned = dotless
+            }
             guard let date = try? parser.parse(cleaned, now: sentAt) else { return nil }
             return DayMention(offset: match.offset, start: calendar.startOfDay(for: date), isWeek: words == "next week")
         }
@@ -258,7 +293,7 @@ public enum SchedulingProposalParser {
     }
 
     static func matches(_ pattern: String, in text: String) -> [Match] {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = compiledRegex(pattern) else { return [] }
         let ns = text as NSString
         return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { result in
             let groups = (0..<result.numberOfRanges).map { index -> String? in

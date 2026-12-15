@@ -33,6 +33,7 @@ enum SQLValue: Hashable {
 
 final class SQLiteConnection {
     private var handle: OpaquePointer?
+    private var statements: [String: OpaquePointer] = [:]
 
     init(path: String) throws {
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
@@ -45,7 +46,15 @@ final class SQLiteConnection {
         sqlite3_busy_timeout(handle, 2_000)
     }
 
-    deinit { sqlite3_close_v2(handle) }
+    deinit {
+        for statement in statements.values { sqlite3_finalize(statement) }
+        statements.removeAll()
+        sqlite3_close_v2(handle)
+    }
+
+    var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
+
+    var cachedStatementCount: Int { statements.count }
 
     func execute(_ sql: String) throws {
         guard sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK else {
@@ -55,42 +64,63 @@ final class SQLiteConnection {
 
     func run(_ sql: String, _ arguments: [SQLValue] = []) throws {
         let statement = try prepare(sql, arguments)
-        defer { sqlite3_finalize(statement) }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         let status = sqlite3_step(statement)
         guard status == SQLITE_DONE || status == SQLITE_ROW else { throw CloudSidecarError.statement(status) }
     }
 
     func rows(_ sql: String, _ arguments: [SQLValue] = []) throws -> [[SQLValue]] {
         let statement = try prepare(sql, arguments)
-        defer { sqlite3_finalize(statement) }
+        defer {
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        }
         var result: [[SQLValue]] = []
+        let columns = sqlite3_column_count(statement)
         while true {
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { break }
             guard status == SQLITE_ROW else { throw CloudSidecarError.statement(status) }
-            let columns = sqlite3_column_count(statement)
-            result.append((0..<columns).map { column in
+            var row: [SQLValue] = []
+            row.reserveCapacity(Int(columns))
+            for column in 0..<columns {
                 switch sqlite3_column_type(statement, column) {
-                case SQLITE_INTEGER: return .int(sqlite3_column_int64(statement, column))
-                case SQLITE_TEXT: return .text(sqlite3_column_text(statement, column).map { String(cString: $0) } ?? "")
+                case SQLITE_INTEGER: row.append(.int(sqlite3_column_int64(statement, column)))
+                case SQLITE_TEXT: row.append(.text(sqlite3_column_text(statement, column).map { String(cString: $0) } ?? ""))
                 case SQLITE_BLOB:
                     let count = Int(sqlite3_column_bytes(statement, column))
-                    guard count > 0, let bytes = sqlite3_column_blob(statement, column) else { return .blob(Data()) }
-                    return .blob(Data(bytes: bytes, count: count))
-                case SQLITE_FLOAT: return .real(sqlite3_column_double(statement, column))
-                default: return .null
+                    if count > 0, let bytes = sqlite3_column_blob(statement, column) {
+                        row.append(.blob(Data(bytes: bytes, count: count)))
+                    } else {
+                        row.append(.blob(Data()))
+                    }
+                case SQLITE_FLOAT: row.append(.real(sqlite3_column_double(statement, column)))
+                default: row.append(.null)
                 }
-            })
+            }
+            result.append(row)
         }
         return result
     }
 
-    private func prepare(_ sql: String, _ arguments: [SQLValue]) throws -> OpaquePointer? {
-        var statement: OpaquePointer?
-        let status = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
-        guard status == SQLITE_OK else {
-            sqlite3_finalize(statement)
-            throw CloudSidecarError.statement(status)
+    private func prepare(_ sql: String, _ arguments: [SQLValue]) throws -> OpaquePointer {
+        let statement: OpaquePointer
+        if let cached = statements[sql] {
+            statement = cached
+            sqlite3_reset(statement)
+            sqlite3_clear_bindings(statement)
+        } else {
+            var created: OpaquePointer?
+            let status = sqlite3_prepare_v2(handle, sql, -1, &created, nil)
+            guard status == SQLITE_OK, let created else {
+                sqlite3_finalize(created)
+                throw CloudSidecarError.statement(status)
+            }
+            statements[sql] = created
+            statement = created
         }
         for (offset, value) in arguments.enumerated() {
             let index = Int32(offset + 1)
@@ -149,6 +179,9 @@ final class CloudSyncSidecar {
     static let schemaVersion: Int64 = 1
 
     private let db: SQLiteConnection
+    private let decoder = JSONDecoder()
+    private let encoder = JSONEncoder()
+    private let canonicalEncoder = CloudCanonical.makeEncoder()
     private var depth = 0
 
     init(location: CloudSyncStoreLocation) throws {
@@ -159,8 +192,15 @@ final class CloudSyncSidecar {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             db = try SQLiteConnection(path: url.path)
             try db.execute("PRAGMA journal_mode=WAL")
+            try db.execute("PRAGMA synchronous=NORMAL")
         }
         try migrate()
+    }
+
+    var cachedStatementCount: Int { db.cachedStatementCount }
+
+    func encodeCanonical(_ document: CloudDocument) throws -> Data {
+        try CloudCanonical.encode(document, using: canonicalEncoder)
     }
 
     private func migrate() throws {
@@ -192,9 +232,18 @@ final class CloudSyncSidecar {
 
     func transaction(_ body: () throws -> Void) throws {
         if depth > 0 {
+            let savepoint = "sp_\(depth)"
+            try db.execute("SAVEPOINT \(savepoint)")
             depth += 1
             defer { depth -= 1 }
-            try body()
+            do {
+                try body()
+                try db.execute("RELEASE SAVEPOINT \(savepoint)")
+            } catch {
+                try? db.execute("ROLLBACK TO SAVEPOINT \(savepoint)")
+                try? db.execute("RELEASE SAVEPOINT \(savepoint)")
+                throw error
+            }
             return
         }
         try db.execute("BEGIN IMMEDIATE")
@@ -248,11 +297,14 @@ final class CloudSyncSidecar {
     func document(_ id: CloudRecordID) throws -> StoredDocument? {
         guard let row = try db.rows("SELECT type, document FROM records WHERE zone = ? AND name = ?", key(id)).first,
               let type = row[0].text, let data = row[1].blob else { return nil }
-        return StoredDocument(type: type, document: try JSONDecoder().decode(CloudDocument.self, from: data))
+        return StoredDocument(type: type, document: try decoder.decode(CloudDocument.self, from: data))
     }
 
     func putDocument(_ id: CloudRecordID, type: String, _ document: CloudDocument) throws {
-        let encoded = try CloudCanonical.encode(document)
+        try putDocument(id, type: type, encoded: try encodeCanonical(document))
+    }
+
+    func putDocument(_ id: CloudRecordID, type: String, encoded: Data) throws {
         try db.run("""
             INSERT INTO records(zone, name, type, document) VALUES(?, ?, ?, ?)
             ON CONFLICT(zone, name) DO UPDATE SET type = excluded.type, document = excluded.document
@@ -276,11 +328,32 @@ final class CloudSyncSidecar {
         }
     }
 
+    func documentVersions(in zone: CloudZoneID? = nil) throws -> [(CloudRecordID, HLC)] {
+        let rows: [[SQLValue]]
+        if let zone {
+            rows = try db.rows("SELECT zone, name, document FROM records WHERE zone = ? ORDER BY name", [.text(zone.name)])
+        } else {
+            rows = try db.rows("SELECT zone, name, document FROM records ORDER BY zone, name")
+        }
+        var result: [(CloudRecordID, HLC)] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            guard let zoneName = row[0].text, let name = row[1].text, let data = row[2].blob,
+                  let version = try decoder.decode(CloudDocument.self, from: data).version else { continue }
+            result.append((CloudRecordID(zone: CloudZoneID(zoneName), name: name), version))
+        }
+        return result
+    }
+
     func mirror(_ id: CloudRecordID) throws -> MirrorRow? {
         guard let row = try db.rows("""
             SELECT type, hlc, device, deleted, key_id, system_fields, digest FROM mirror WHERE zone = ? AND name = ?
             """, key(id)).first else { return nil }
         return mirrorRow(row)
+    }
+
+    func mirrorSystemFields(_ id: CloudRecordID) throws -> Data? {
+        try db.rows("SELECT system_fields FROM mirror WHERE zone = ? AND name = ?", key(id)).first?.first?.blob
     }
 
     func putMirror(_ id: CloudRecordID, _ row: MirrorRow) throws {
@@ -333,9 +406,27 @@ final class CloudSyncSidecar {
         try db.run("DELETE FROM outbox WHERE zone = ? AND name = ?", key(id))
     }
 
-    func outboxRows() throws -> [OutboxRow] {
-        try db.rows("SELECT zone, name, hlc, operation, state, force_asset FROM outbox ORDER BY zone, name")
+    func outboxRows(state: OutboxState? = nil) throws -> [OutboxRow] {
+        if let state {
+            return try db.rows(
+                "SELECT zone, name, hlc, operation, state, force_asset FROM outbox WHERE state = ? ORDER BY zone, name",
+                [.text(state.rawValue)]
+            ).compactMap(outboxRow)
+        }
+        return try db.rows("SELECT zone, name, hlc, operation, state, force_asset FROM outbox ORDER BY zone, name")
             .compactMap(outboxRow)
+    }
+
+    func requeueOutbox(from state: OutboxState) throws -> [OutboxRow] {
+        var rows: [OutboxRow] = []
+        try transaction {
+            rows = try outboxRows(state: state)
+            guard !rows.isEmpty else { return }
+            try db.run("UPDATE outbox SET state = ? WHERE state = ?",
+                       [.text(OutboxState.ready.rawValue), .text(state.rawValue)])
+        }
+        for index in rows.indices { rows[index].state = .ready }
+        return rows
     }
 
     func outboxCount() throws -> Int {
@@ -351,7 +442,7 @@ final class CloudSyncSidecar {
     }
 
     func putParked(_ row: ParkedRow) throws {
-        let record = try row.record.map { try JSONEncoder().encode($0) }
+        let record = try row.record.map { try encoder.encode($0) }
         try db.run("""
             INSERT INTO parked(zone, name, reason, record) VALUES(?, ?, ?, ?)
             ON CONFLICT(zone, name) DO UPDATE SET reason = excluded.reason, record = excluded.record
@@ -361,6 +452,15 @@ final class CloudSyncSidecar {
     func parked(_ id: CloudRecordID) throws -> ParkedRow? {
         try db.rows("SELECT zone, name, reason, record FROM parked WHERE zone = ? AND name = ?", key(id))
             .first.flatMap(parkedRow)
+    }
+
+    func parkedReason(_ id: CloudRecordID) throws -> ParkReason? {
+        try db.rows("SELECT reason FROM parked WHERE zone = ? AND name = ?", key(id)).first?.first?.text
+            .flatMap(ParkReason.init(rawValue:))
+    }
+
+    func parkedCount() throws -> Int {
+        Int(try db.rows("SELECT COUNT(*) FROM parked").first?.first?.int ?? 0)
     }
 
     func deleteParked(_ id: CloudRecordID) throws {
@@ -374,7 +474,7 @@ final class CloudSyncSidecar {
     private func parkedRow(_ row: [SQLValue]) -> ParkedRow? {
         guard let zone = row[0].text, let name = row[1].text,
               let reason = row[2].text.flatMap(ParkReason.init(rawValue:)) else { return nil }
-        let record = row[3].blob.flatMap { try? JSONDecoder().decode(CloudRecord.self, from: $0) }
+        let record = row[3].blob.flatMap { try? decoder.decode(CloudRecord.self, from: $0) }
         return ParkedRow(id: CloudRecordID(zone: CloudZoneID(zone), name: name), reason: reason, record: record)
     }
 
@@ -402,10 +502,15 @@ final class CloudSyncSidecar {
     }
 
     func appendLog(_ entry: CloudDiagnostic, keep: Int) throws {
-        try db.run("INSERT INTO log(at, kind, code, count) VALUES(?, ?, ?, ?)",
-                   [.real(entry.date.timeIntervalSince1970), .text(entry.kind.rawValue), SQLValue(entry.code),
-                    .int(Int64(entry.count))])
-        try db.run("DELETE FROM log WHERE id <= (SELECT MAX(id) FROM log) - ?", [.int(Int64(max(1, keep)))])
+        try transaction {
+            try db.run("INSERT INTO log(at, kind, code, count) VALUES(?, ?, ?, ?)",
+                       [.real(entry.date.timeIntervalSince1970), .text(entry.kind.rawValue), SQLValue(entry.code),
+                        .int(Int64(entry.count))])
+            let cutoff = db.lastInsertRowID - Int64(max(1, keep))
+            if cutoff > 0 {
+                try db.run("DELETE FROM log WHERE id <= ?", [.int(cutoff)])
+            }
+        }
     }
 
     func log(limit: Int) throws -> [CloudDiagnostic] {

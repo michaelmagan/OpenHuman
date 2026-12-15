@@ -20,8 +20,40 @@ public struct HLC: Sendable, Hashable, Comparable, Codable, CustomStringConverti
 
     // Why: fixed-width hex keeps text order equal to clock order
     public var description: String {
-        Self.hex(UInt64(millis), width: 12) + "." + Self.hex(UInt64(counter), width: 8) + "." + device
+        let safeMillis = UInt64(max(0, millis))
+        if safeMillis <= 0xFFFF_FFFF_FFFF {
+            let deviceUTF8 = device.utf8
+            let total = 22 + deviceUTF8.count
+            return String(unsafeUninitializedCapacity: total) { buffer in
+                for index in 0..<12 {
+                    let shift = (11 - index) * 4
+                    buffer[index] = Self.hexDigits[Int((safeMillis >> shift) & 0x0F)]
+                }
+                buffer[12] = 0x2E // "."
+                for index in 0..<8 {
+                    let shift = (7 - index) * 4
+                    buffer[13 + index] = Self.hexDigits[Int((counter >> shift) & 0x0F)]
+                }
+                buffer[21] = 0x2E // "."
+                var cursor = 22
+                for byte in deviceUTF8 {
+                    buffer[cursor] = byte
+                    cursor += 1
+                }
+                return total
+            }
+        }
+        return Self.hex(safeMillis, width: 12) + "." + Self.hex(UInt64(counter), width: 8) + "." + device
     }
+
+    var descriptionUTF8Count: Int {
+        if millis >= 0, millis <= 0xFFFF_FFFF_FFFF {
+            return 22 + device.utf8.count
+        }
+        return description.utf8.count
+    }
+
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
     public static func < (lhs: HLC, rhs: HLC) -> Bool {
         (lhs.millis, lhs.counter, lhs.device) < (rhs.millis, rhs.counter, rhs.device)
@@ -75,6 +107,11 @@ struct HLCClock {
     }
 
     static func millis(_ date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded(.down))
+        let seconds = date.timeIntervalSince1970
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        let scaled = (seconds * 1000).rounded(.down)
+        guard scaled.isFinite else { return 0 }
+        if scaled >= Double(Int64.max) { return Int64.max }
+        return Int64(scaled)
     }
 }

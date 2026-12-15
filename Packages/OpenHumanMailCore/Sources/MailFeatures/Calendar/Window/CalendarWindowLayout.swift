@@ -131,13 +131,27 @@ public struct CalendarTimeGrid: Sendable, Hashable {
         zoneLabel = midnights.first.flatMap { timeZone.abbreviation(for: $0) } ?? timeZone.identifier
         let nextDays = midnights.map { Self.nextMidnight(after: $0, calendar: calendar) }
 
-        let bars = events.filter(Self.belongsInAllDayRow)
-        let timed = events.filter { !Self.belongsInAllDayRow($0) }
+        var bars: [CalendarEvent] = []
+        var timedPerDay = Array(repeating: [CalendarEvent](), count: midnights.count)
+        let daysSorted = Self.areSortedNonOverlapping(starts: midnights, ends: nextDays)
+        for event in events {
+            if Self.belongsInAllDayRow(event) {
+                bars.append(event)
+            } else if daysSorted {
+                guard let range = Self.overlappingDayRange(for: event, starts: midnights, ends: nextDays) else { continue }
+                for index in range { timedPerDay[index].append(event) }
+            } else {
+                for index in midnights.indices where event.overlaps(from: midnights[index], to: nextDays[index]) {
+                    timedPerDay[index].append(event)
+                }
+            }
+        }
 
         var placed: [Block] = []
         for (index, day) in midnights.enumerated() {
             let next = nextDays[index]
-            let todays = timed.filter { $0.overlaps(from: day, to: next) }
+            let todays = timedPerDay[index]
+            guard !todays.isEmpty else { continue }
             for item in CalendarDayTimeline.columns(todays) {
                 let event = item.event
                 let top = Self.offset(event.start, day: day, next: next, calendar: calendar)
@@ -154,22 +168,32 @@ public struct CalendarTimeGrid: Sendable, Hashable {
         }
         blocks = placed
 
-        let spans: [(CalendarEvent, Int, Int)] = bars.compactMap { event in
-            let covered = midnights.indices.filter { event.overlaps(from: midnights[$0], to: nextDays[$0]) }
-            guard let first = covered.first, let last = covered.last else { return nil }
-            return (event, first, last)
+        let spans: [(event: CalendarEvent, first: Int, last: Int, key: String)] = bars.compactMap { event in
+            if daysSorted {
+                guard let range = Self.overlappingDayRange(for: event, starts: midnights, ends: nextDays) else { return nil }
+                return (event, range.lowerBound, range.upperBound, event.copyKey)
+            }
+            var first: Int?
+            var last = 0
+            for index in midnights.indices where event.overlaps(from: midnights[index], to: nextDays[index]) {
+                if first == nil { first = index }
+                last = index
+            }
+            guard let first else { return nil }
+            return (event, first, last, event.copyKey)
         }.sorted { a, b in
-            if a.1 != b.1 { return a.1 < b.1 }
-            if a.2 != b.2 { return a.2 > b.2 }
-            return a.0.copyKey < b.0.copyKey
+            if a.first != b.first { return a.first < b.first }
+            if a.last != b.last { return a.last > b.last }
+            return a.key < b.key
         }
         var laneEnds: [Int] = []
         var laid: [AllDayBar] = []
-        for (event, first, last) in spans {
-            let lane = laneEnds.firstIndex { $0 < first } ?? laneEnds.count
-            if lane == laneEnds.count { laneEnds.append(last) } else { laneEnds[lane] = last }
-            laid.append(AllDayBar(event: event, firstDay: first, lastDay: last, lane: lane,
-                                  colorIndex: colorIndex(event)))
+        laid.reserveCapacity(spans.count)
+        for item in spans {
+            let lane = laneEnds.firstIndex { $0 < item.first } ?? laneEnds.count
+            if lane == laneEnds.count { laneEnds.append(item.last) } else { laneEnds[lane] = item.last }
+            laid.append(AllDayBar(event: item.event, firstDay: item.first, lastDay: item.last, lane: lane,
+                                  colorIndex: colorIndex(item.event)))
         }
         allDay = laid
         allDayLanes = laneEnds.count
@@ -233,6 +257,41 @@ public struct CalendarTimeGrid: Sendable, Hashable {
     static func nextMidnight(after day: Date, calendar: Calendar) -> Date {
         calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: day) ?? day.addingTimeInterval(86_400))
     }
+
+    static func areSortedNonOverlapping(starts: [Date], ends: [Date]) -> Bool {
+        guard starts.count == ends.count else { return false }
+        for index in starts.indices {
+            if ends[index] <= starts[index] { return false }
+            if index > 0, starts[index] < ends[index - 1] { return false }
+        }
+        return true
+    }
+
+    // Exact day-index span overlapping `event` when `starts`/`ends` are sorted and non-overlapping.
+    static func overlappingDayRange(for event: CalendarEvent, starts: [Date], ends: [Date]) -> ClosedRange<Int>? {
+        guard !starts.isEmpty else { return nil }
+        let effectiveEnd = max(event.end, event.start)
+        // Find first day `i` with `ends[i] > event.start`
+        var lo = 0, hi = ends.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if ends[mid] <= event.start { lo = mid + 1 } else { hi = mid }
+        }
+        guard lo < starts.count else { return nil }
+        // Advance if zero-duration event doesn't overlap `lo`
+        var first = lo
+        while first < starts.count && !event.overlaps(from: starts[first], to: ends[first]) {
+            if starts[first] > effectiveEnd { return nil }
+            first += 1
+        }
+        guard first < starts.count else { return nil }
+        // Find last day overlapping `event`
+        var last = first
+        while last + 1 < starts.count && event.overlaps(from: starts[last + 1], to: ends[last + 1]) {
+            last += 1
+        }
+        return first...last
+    }
 }
 
 public struct CalendarMonthGrid: Sendable, Hashable {
@@ -252,17 +311,34 @@ public struct CalendarMonthGrid: Sendable, Hashable {
     public init(period: CalendarPeriod, events: [CalendarEvent], timeZone: TimeZone, now: Date) {
         let calendar = CalendarDateMentions.calendar(timeZone)
         let month = period.month.map { calendar.component(.month, from: $0) }
-        let cells = period.days.map { day -> Cell in
-            let next = CalendarTimeGrid.nextMidnight(after: day, calendar: calendar)
-            let todays = events.filter { $0.overlaps(from: day, to: next) }.sorted { a, b in
-                if CalendarTimeGrid.belongsInAllDayRow(a) != CalendarTimeGrid.belongsInAllDayRow(b) {
-                    return CalendarTimeGrid.belongsInAllDayRow(a)
+        let days = period.days
+        let nextDays = days.map { CalendarTimeGrid.nextMidnight(after: $0, calendar: calendar) }
+        var perDay = Array(repeating: [(event: CalendarEvent, isAllDayRow: Bool)](), count: days.count)
+        let daysSorted = CalendarTimeGrid.areSortedNonOverlapping(starts: days, ends: nextDays)
+        for event in events {
+            let allDayRow = CalendarTimeGrid.belongsInAllDayRow(event)
+            if daysSorted {
+                guard let range = CalendarTimeGrid.overlappingDayRange(for: event, starts: days, ends: nextDays) else {
+                    continue
                 }
-                return a.start != b.start ? a.start < b.start : a.id < b.id
+                for index in range { perDay[index].append((event, allDayRow)) }
+            } else {
+                for index in days.indices where event.overlaps(from: days[index], to: nextDays[index]) {
+                    perDay[index].append((event, allDayRow))
+                }
+            }
+        }
+        let todayStart = calendar.startOfDay(for: now)
+        let cells = days.indices.map { index -> Cell in
+            let day = days[index]
+            let todays = perDay[index].sorted { a, b in
+                if a.isAllDayRow != b.isAllDayRow { return a.isAllDayRow }
+                return a.event.start != b.event.start ? a.event.start < b.event.start : a.event.id < b.event.id
             }
             return Cell(day: day, isInMonth: month.map { calendar.component(.month, from: day) == $0 } ?? true,
-                        isToday: calendar.isDate(day, inSameDayAs: now),
-                        events: Array(todays.prefix(Self.shownPerCell)), more: max(todays.count - Self.shownPerCell, 0))
+                        isToday: day == todayStart || calendar.isDate(day, inSameDayAs: now),
+                        events: todays.prefix(Self.shownPerCell).map(\.event),
+                        more: max(todays.count - Self.shownPerCell, 0))
         }
         weeks = stride(from: 0, to: cells.count, by: 7).map { Array(cells[$0..<min($0 + 7, cells.count)]) }
     }

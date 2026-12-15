@@ -89,18 +89,26 @@ public struct CalendarDayTimeline: Sendable, Hashable {
     public static func key(for event: CalendarEvent) -> String { event.copyKey }
 
     static func columns(_ events: [CalendarEvent]) -> [(event: CalendarEvent, column: Int, columns: Int)] {
-        let sorted = events.sorted { ($0.start, $1.end, $0.copyKey) < ($1.start, $0.end, $1.copyKey) }
+        guard !events.isEmpty else { return [] }
+        let keyed = events.map { (event: $0, key: $0.copyKey) }
+        let sorted = keyed.sorted {
+            if $0.event.start != $1.event.start { return $0.event.start < $1.event.start }
+            if $0.event.end != $1.event.end { return $0.event.end > $1.event.end }
+            return $0.key < $1.key
+        }
         var out: [(event: CalendarEvent, column: Int, columns: Int)] = []
+        out.reserveCapacity(sorted.count)
         var group: [(event: CalendarEvent, column: Int)] = []
         var columnEnds: [Date] = []
         var groupEnd = Date.distantPast
         func flush() {
             let count = max(columnEnds.count, 1)
-            out += group.map { ($0.event, $0.column, count) }
-            group = []
-            columnEnds = []
+            for item in group { out.append((item.event, item.column, count)) }
+            group.removeAll(keepingCapacity: true)
+            columnEnds.removeAll(keepingCapacity: true)
         }
-        for event in sorted {
+        for item in sorted {
+            let event = item.event
             if !group.isEmpty, event.start >= groupEnd { flush() }
             if let free = columnEnds.firstIndex(where: { $0 <= event.start }) {
                 columnEnds[free] = event.end
@@ -122,9 +130,17 @@ public struct CalendarDayTimeline: Sendable, Hashable {
     public static func colorIndex(forCalendar name: String?) -> Int {
         guard let name, !name.isEmpty else { return 0 }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-        for byte in name.lowercased().utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* 0x0000_0100_0000_01b3
+        if name.utf8.allSatisfy({ $0 < 0x80 }) {
+            for raw in name.utf8 {
+                let byte = (raw >= 0x41 && raw <= 0x5A) ? (raw + 32) : raw
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01b3
+            }
+        } else {
+            for byte in name.lowercased().utf8 {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01b3
+            }
         }
         return Int(hash % UInt64(colorCount))
     }
