@@ -105,16 +105,25 @@ public final class CalendarEventStore {
         guard covers(key, from: from, to: to), let slice = slices[key] else { return nil }
         let zone = timeZone
         let mine = ownAddresses[key.account] ?? []
-        return slice.records.values
-            .filter { includeDeclined || !$0.declinedByMe }
-            .map { record -> CalendarEvent in
-                var event = record.materialized(in: zone).event
-                if record.declinedByMe, event.myResponse == nil { event.myResponse = .declined }
-                return event.resolvingMyResponse(addresses: mine)
+        let allDayPadFrom = from.addingTimeInterval(-100_800)
+        let allDayPadTo = to.addingTimeInterval(100_800)
+        var out: [CalendarEvent] = []
+        for record in slice.records.values {
+            if !includeDeclined && record.declinedByMe { continue }
+            if record.event.isAllDay {
+                if record.event.end <= allDayPadFrom || record.event.start >= allDayPadTo { continue }
+            } else if !record.event.overlaps(from: from, to: to) {
+                continue
             }
-            .filter { includeDeclined || !Self.declinedAsAlias($0) }
-            .filter { $0.overlaps(from: from, to: to) }
-            .sorted(by: Self.soonestFirst)
+            var event = record.materialized(in: zone).event
+            if record.event.isAllDay, !event.overlaps(from: from, to: to) { continue }
+            if record.declinedByMe, event.myResponse == nil { event.myResponse = .declined }
+            event = event.resolvingMyResponse(addresses: mine)
+            if !includeDeclined && Self.declinedAsAlias(event) { continue }
+            out.append(event)
+        }
+        out.sort(by: Self.soonestFirst)
+        return out
     }
 
     // The account's own addresses by calendar account, so an answer given as an alias shows as the account's
@@ -142,12 +151,15 @@ public final class CalendarEventStore {
     public func busy(_ key: Key, from: Date, to: Date) -> [CalendarBusyInterval]? {
         guard covers(key, from: from, to: to), let slice = slices[key] else { return nil }
         let mine = ownAddresses[key.account] ?? []
-        let blocks = slice.records.values
-            .filter { $0.isBusy && !$0.event.isAllDay && !$0.declinedByMe
-                && $0.event.overlaps(from: from, to: to)
-                && !Self.declinedAsAlias($0.event.resolvingMyResponse(addresses: mine)) }
-            .map { CalendarBusyInterval(start: max($0.event.start, from), end: min($0.event.end, to)) }
-            .sorted { $0.start < $1.start }
+        var blocks: [CalendarBusyInterval] = []
+        for record in slice.records.values {
+            guard record.isBusy && !record.event.isAllDay && !record.declinedByMe
+                && record.event.overlaps(from: from, to: to) else { continue }
+            let resolved = mine.isEmpty ? record.event : record.event.resolvingMyResponse(addresses: mine)
+            if Self.declinedAsAlias(resolved) { continue }
+            blocks.append(CalendarBusyInterval(start: max(record.event.start, from), end: min(record.event.end, to)))
+        }
+        blocks.sort { $0.start < $1.start }
         return Self.merged(blocks)
     }
 
@@ -173,6 +185,8 @@ public final class CalendarEventStore {
     }
 
     public func stopObserving(_ id: UUID) { observers[id] = nil }
+
+    var observerCount: Int { observers.count }
 
     public func restore(now: Date) async {
         if isRestored { return }
@@ -674,10 +688,12 @@ public final class CalendarEventStore {
                 removed.append(id)
                 continue
             }
-            let before = change
+            let beforeInserted = change.inserted.count
+            let beforeUpdated = change.updated.count
+            let beforeRemoved = change.removed.count
             Self.upsert(record, into: &slice, change: &change)
-            if change.removed.count > before.removed.count { removed.append(record.event.id) }
-            if change.inserted.count > before.inserted.count || change.updated.count > before.updated.count {
+            if change.removed.count > beforeRemoved { removed.append(record.event.id) }
+            if change.inserted.count > beforeInserted || change.updated.count > beforeUpdated {
                 upserted.append(record)
             }
         }
@@ -708,10 +724,12 @@ public final class CalendarEventStore {
                 continue
             }
             guard slice.records[id] != nil || Self.overlapsAny(slice.ranges, record.event) else { continue }
-            let before = change
+            let beforeInserted = change.inserted.count
+            let beforeUpdated = change.updated.count
+            let beforeRemoved = change.removed.count
             Self.upsert(record, into: &slice, change: &change)
-            if change.removed.count > before.removed.count { removed.append(id) }
-            if change.inserted.count > before.inserted.count || change.updated.count > before.updated.count {
+            if change.removed.count > beforeRemoved { removed.append(id) }
+            if change.inserted.count > beforeInserted || change.updated.count > beforeUpdated {
                 upserted.append(record)
             }
         }
@@ -867,9 +885,17 @@ public final class CalendarEventStore {
         return around(from, to)
     }
 
+    private static func sortedByStart(_ ranges: [CalendarCoveredRange]) -> [CalendarCoveredRange] {
+        guard ranges.count > 1 else { return ranges }
+        for index in 1..<ranges.count where ranges[index].start < ranges[index - 1].start {
+            return ranges.sorted { $0.start < $1.start }
+        }
+        return ranges
+    }
+
     static func covers(_ ranges: [CalendarCoveredRange], from: Date, to: Date) -> Bool {
         var cursor = from
-        for range in ranges.sorted(by: { $0.start < $1.start }) where range.end > cursor {
+        for range in sortedByStart(ranges) where range.end > cursor {
             if range.start > cursor { return false }
             cursor = range.end
             if cursor >= to { return true }
@@ -880,7 +906,7 @@ public final class CalendarEventStore {
     static func gaps(in window: DateInterval, ranges: [CalendarCoveredRange]) -> [DateInterval] {
         var gaps: [DateInterval] = []
         var cursor = window.start
-        for range in ranges.sorted(by: { $0.start < $1.start }) where range.end > cursor && range.start < window.end {
+        for range in sortedByStart(ranges) where range.end > cursor && range.start < window.end {
             if range.start > cursor { gaps.append(DateInterval(start: cursor, end: range.start)) }
             cursor = max(cursor, range.end)
         }
@@ -890,7 +916,7 @@ public final class CalendarEventStore {
 
     static func block(containing day: Date, in ranges: [CalendarCoveredRange]) -> DateInterval? {
         var blocks: [DateInterval] = []
-        for range in ranges.sorted(by: { $0.start < $1.start }) {
+        for range in sortedByStart(ranges) {
             if let last = blocks.last, range.start <= last.end {
                 blocks[blocks.count - 1] = DateInterval(start: last.start, end: max(last.end, range.end))
             } else {

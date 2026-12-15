@@ -96,8 +96,7 @@ public enum InviteCardBuilder {
 
 
     public static func when(_ invite: CalendarInvite, in zone: TimeZone, locale: Locale) -> String {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        let calendar = CalendarDateMentions.calendar(zone)
         let day = Date.FormatStyle(date: .complete, time: .omitted, locale: locale, calendar: calendar, timeZone: zone)
         let shortDay = Date.FormatStyle(date: .abbreviated, time: .omitted, locale: locale, calendar: calendar, timeZone: zone)
         let clock = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: zone)
@@ -122,8 +121,7 @@ public enum InviteCardBuilder {
     static func organizerTime(_ invite: CalendarInvite, userZone: TimeZone, locale: Locale) -> String? {
         guard !invite.isAllDay, let id = invite.timeZoneID, let zone = TimeZone(identifier: id),
               zone.secondsFromGMT(for: invite.start) != userZone.secondsFromGMT(for: invite.start) else { return nil }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = zone
+        let calendar = CalendarDateMentions.calendar(zone)
         let clock = Date.FormatStyle(date: .omitted, time: .shortened, locale: locale, calendar: calendar, timeZone: zone)
         let name = zone.abbreviation(for: invite.start) ?? zone.identifier
         let range = invite.end > invite.start
@@ -180,9 +178,20 @@ public enum InviteCardBuilder {
             if trimmed.count >= 10, trimmed.allSatisfy({ "-:~".contains($0) }) { break }
             kept.append(line)
         }
-        var text = kept.joined(separator: "\n")
-        while text.contains("\n\n\n") { text = text.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
-        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let joined = kept.joined(separator: "\n")
+        var collapsed = ""
+        collapsed.reserveCapacity(joined.count)
+        var consecutiveNewlines = 0
+        for char in joined {
+            if char == "\n" {
+                consecutiveNewlines += 1
+                if consecutiveNewlines <= 2 { collapsed.append(char) }
+            } else {
+                consecutiveNewlines = 0
+                collapsed.append(char)
+            }
+        }
+        var text = collapsed.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.count > 4_000 { text = String(text.prefix(4_000)) + "…" }
         return text.isEmpty ? nil : text
     }

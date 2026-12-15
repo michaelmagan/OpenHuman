@@ -92,7 +92,7 @@ public enum ICSParser {
     public static let meetingHosts = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com"]
 
     public static func parse(_ text: String, defaultZone: TimeZone) -> CalendarInvite? {
-        let capped = text.utf8.count > maxBytes ? String(decoding: Array(text.utf8.prefix(maxBytes)), as: UTF8.self) : text
+        let capped = text.utf8.count > maxBytes ? String(decoding: text.utf8.prefix(maxBytes), as: UTF8.self) : text
         let lines = contentLines(capped)
         var method: String?
         var stack: [String] = []
@@ -140,7 +140,16 @@ public enum ICSParser {
 
     private static func invite(_ lines: [Line], method: CalendarInvite.Method, zones: [String: ZoneRule],
                                defaultZone: TimeZone) -> CalendarInvite? {
-        func first(_ name: String) -> Line? { lines.first { $0.name == name } }
+        var firstByName: [String: Line] = [:]
+        var attendeeLines: [Line] = []
+        for line in lines {
+            if line.name == "ATTENDEE" {
+                attendeeLines.append(line)
+            } else if firstByName[line.name] == nil {
+                firstByName[line.name] = line
+            }
+        }
+        func first(_ name: String) -> Line? { firstByName[name] }
         func text(_ name: String) -> String? {
             guard let value = first(name)?.value else { return nil }
             let unescaped = unescape(value).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -155,8 +164,7 @@ public enum ICSParser {
         } else if let duration = first("DURATION").flatMap({ seconds(duration: $0.value) }) {
             end = begins.date.addingTimeInterval(duration)
         } else if begins.allDay {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = defaultZone
+            let calendar = CalendarDateMentions.calendar(defaultZone)
             end = calendar.date(byAdding: .day, value: 1, to: begins.date) ?? begins.date.addingTimeInterval(86_400)
         } else {
             end = begins.date
@@ -178,7 +186,7 @@ public enum ICSParser {
                 .compactMap { meetingLink(in: $0) }.first
         }
         let organizer = first("ORGANIZER").flatMap(person)
-        let attendees = lines.filter { $0.name == "ATTENDEE" }.compactMap(person)
+        let attendees = attendeeLines.compactMap(person)
         return CalendarInvite(method: method, uid: uid, sequence: Int(first("SEQUENCE")?.value.trimmingCharacters(in: .whitespaces) ?? "") ?? 0,
                               recurrenceID: recurrence, repeatFrequency: frequency,
                               isCancelled: method == .cancel || status == "CANCELLED",
@@ -216,10 +224,13 @@ public enum ICSParser {
         return url
     }
 
+    private static let linkTrimCharacters = CharacterSet(charactersIn: ".,;)(")
+    private static let utcZone = TimeZone(identifier: "UTC") ?? .gmt
+
     static func meetingLink(in text: String) -> URL? {
         for word in text.split(whereSeparator: { $0.isWhitespace || $0 == "<" || $0 == ">" || $0 == "\"" }) {
             guard word.lowercased().hasPrefix("https://"),
-                  let url = safeURL(String(word).trimmingCharacters(in: CharacterSet(charactersIn: ".,;)("))),
+                  let url = safeURL(String(word).trimmingCharacters(in: linkTrimCharacters)),
                   let host = url.host(percentEncoded: false)?.lowercased() else { continue }
             if meetingHosts.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return url }
         }
@@ -256,6 +267,11 @@ public enum ICSParser {
         guard let colon else { return nil }
         let head = text[..<colon]
         let value = String(text[text.index(after: colon)...])
+        if !head.contains(";") {
+            let name = head.trimmingCharacters(in: .whitespaces).uppercased()
+            guard !name.isEmpty else { return nil }
+            return Line(name: name, params: [:], value: value)
+        }
         var parts: [String] = []
         var current = ""
         inQuotes = false
@@ -316,7 +332,7 @@ public enum ICSParser {
         }
         guard let wall = Wall(value) else { return nil }
         if value.uppercased().hasSuffix("Z") {
-            return wall.date(in: TimeZone(identifier: "UTC") ?? .gmt).map { Moment(date: $0, allDay: false, zoneID: nil) }
+            return wall.date(in: utcZone).map { Moment(date: $0, allDay: false, zoneID: nil) }
         }
         if var tzid = line.params["TZID"]?.trimmingCharacters(in: .whitespaces), !tzid.isEmpty {
             if tzid.hasPrefix("/") { tzid.removeFirst() }
@@ -371,32 +387,41 @@ public enum ICSParser {
         }
 
         init?(_ text: String) {
-            let digits = Array(text.uppercased().replacingOccurrences(of: "Z", with: ""))
-            func number(_ from: Int, _ count: Int) -> Int? {
-                guard digits.count >= from + count else { return nil }
-                return Int(String(digits[from..<(from + count)]))
+            var bytes = Array(text.utf8)
+            if let last = bytes.last, last == 0x5A || last == 0x7A { bytes.removeLast() }
+            func digits(_ from: Int, _ count: Int) -> Int? {
+                guard bytes.count >= from + count else { return nil }
+                var total = 0
+                for index in from..<(from + count) {
+                    let byte = bytes[index]
+                    guard byte >= 0x30 && byte <= 0x39 else { return nil }
+                    total = total * 10 + Int(byte - 0x30)
+                }
+                return total
             }
-            guard let year = number(0, 4), let month = number(4, 2), let day = number(6, 2), (1...12).contains(month),
+            guard let year = digits(0, 4), let month = digits(4, 2), let day = digits(6, 2), (1...12).contains(month),
                   (1...31).contains(day) else { return nil }
             var hour = 0, minute = 0, second = 0
-            if digits.count > 8 {
-                guard digits[8] == "T", let h = number(9, 2), let m = number(11, 2), (0...23).contains(h),
+            if bytes.count > 8 {
+                let sep = bytes[8]
+                guard (sep == 0x54 || sep == 0x74), let h = digits(9, 2), let m = digits(11, 2), (0...23).contains(h),
                       (0...59).contains(m) else { return nil }
                 hour = h
                 minute = m
-                second = number(13, 2) ?? 0
+                if bytes.count >= 15 {
+                    guard let s = digits(13, 2) else { return nil }
+                    second = min(s, 59)
+                }
             }
-            self.init(year: year, month: month, day: day, hour: hour, minute: minute, second: min(second, 59))
+            self.init(year: year, month: month, day: day, hour: hour, minute: minute, second: second)
         }
 
         func date(in zone: TimeZone) -> Date? {
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = zone
-            return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute,
-                                                      second: second))
+            CalendarDateMentions.calendar(zone).date(from: DateComponents(year: year, month: month, day: day, hour: hour,
+                                                                          minute: minute, second: second))
         }
 
-        var naive: Date { date(in: TimeZone(identifier: "UTC") ?? .gmt) ?? .distantPast }
+        var naive: Date { date(in: ICSParser.utcZone) ?? .distantPast }
     }
 
     struct Observance {
@@ -451,8 +476,7 @@ public enum ICSParser {
         static func day(year: Int, month: Int, weekday: Int, ordinal: Int) -> Int? {
             guard (1...12).contains(month), (1...7).contains(weekday), ordinals.contains(ordinal),
                   (1...9_999).contains(year) else { return nil }
-            var calendar = Calendar(identifier: .gregorian)
-            calendar.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+            let calendar = CalendarDateMentions.calendar(ICSParser.utcZone)
             guard let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
                   let days = calendar.range(of: .day, in: .month, for: first)?.count else { return nil }
             if ordinal > 0 {

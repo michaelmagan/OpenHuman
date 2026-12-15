@@ -43,6 +43,22 @@ struct CloudKitMappingTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
     }
 
+    @Test func assetRemovalDoesNotDeleteSiblingDirectoryWithSharedPrefix() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("ohcloudkit-\(UUID().uuidString)") // temp-ok: isolated asset folder prefix regression test
+        let folder = base.appendingPathComponent("assets")
+        let sibling = base.appendingPathComponent("assets-other")
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: true)
+        let siblingFile = sibling.appendingPathComponent("keep.asset")
+        try Data([1, 2, 3]).write(to: siblingFile)
+        let ck = CKRecord(recordType: "Setting", recordID: CloudKitMapping.recordID(record.id))
+        ck.setObject(CKAsset(fileURL: siblingFile), forKey: CloudRecordField.asset)
+
+        CloudKitAssetFolder(url: folder).remove(for: [ck])
+        #expect(FileManager.default.fileExists(atPath: siblingFile.path))
+    }
+
     @Test func systemFieldsRestoreTheSameRecord() throws {
         let ck = try CloudKitMapping.ckRecord(record, assetFile: noAsset)
         let fields = CloudKitMapping.systemFields(ck)

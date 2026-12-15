@@ -108,6 +108,11 @@ public final class CalendarWindowModel {
         }
     }
 
+    isolated deinit {
+        if let storeObserver { eventStore.stopObserving(storeObserver) }
+        settleTask?.cancel()
+    }
+
     public var calendar: Calendar {
         var calendar = CalendarDateMentions.calendar(timeZone)
         calendar.firstWeekday = firstWeekday
@@ -398,9 +403,10 @@ public final class CalendarWindowModel {
     }
 
     public var timeGrid: CalendarTimeGrid {
-        let sources = sources
+        let colorByKey = Dictionary(sources.map { ($0.key, $0.colorIndex) }, uniquingKeysWith: { first, _ in first })
+        let fallback = sources.first?.colorIndex ?? 0
         return CalendarTimeGrid(days: period.days, events: shownEvents, timeZone: timeZone, now: now(),
-                                colorIndex: { Self.colorIndex(of: $0, in: sources) })
+                                colorIndex: { colorByKey[($0.account ?? "").lowercased()] ?? fallback })
     }
 
     public func colorIndex(for event: CalendarEvent) -> Int { Self.colorIndex(of: event, in: sources) }
@@ -535,16 +541,23 @@ public final class CalendarWindowModel {
     func firstFreeSlot() -> DateInterval? {
         let busy = shownEvents.filter { !CalendarTimeGrid.belongsInAllDayRow($0) && $0.drawnAttendance != .declined }
         let current = now()
+        let cal = calendar
+        var busyIndex = 0
         for day in period.days {
-            guard let open = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: day),
-                  let close = calendar.date(bySettingHour: 18, minute: 0, second: 0, of: day) else { continue }
+            guard let open = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day),
+                  let close = cal.date(bySettingHour: 18, minute: 0, second: 0, of: day) else { continue }
             var cursor = open
             while cursor.addingTimeInterval(30 * 60) <= close {
-                let slot = DateInterval(start: cursor, duration: 30 * 60)
-                if cursor >= current, !busy.contains(where: { $0.overlaps(from: slot.start, to: slot.end) }) {
-                    return slot
+                let end = cursor.addingTimeInterval(30 * 60)
+                if cursor >= current {
+                    while busyIndex < busy.count && busy[busyIndex].end <= cursor {
+                        busyIndex += 1
+                    }
+                    if !(busyIndex < busy.count && busy[busyIndex].start < end) {
+                        return DateInterval(start: cursor, end: end)
+                    }
                 }
-                cursor = cursor.addingTimeInterval(30 * 60)
+                cursor = end
             }
         }
         return nil

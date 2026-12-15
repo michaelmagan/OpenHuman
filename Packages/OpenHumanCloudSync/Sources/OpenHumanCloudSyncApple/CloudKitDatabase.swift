@@ -60,6 +60,7 @@ public final class CloudKitDatabase: CloudDatabase {
 
     public func cancel() async {
         await engine.cancelOperations()
+        bridge.removeAssets()
     }
 }
 
@@ -79,6 +80,10 @@ final class CloudKitEngineBridge: CKSyncEngineDelegate {
 
     private var delegate: (any CloudDatabaseDelegate)? {
         target.withLock { $0.delegate }
+    }
+
+    func removeAssets() {
+        assets.removeAll()
     }
 
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
@@ -166,7 +171,8 @@ final class CloudKitAssetFolder: Sendable {
     }
 
     func remove(for records: [CKRecord]) {
-        let folder = url.standardizedFileURL.path
+        let raw = url.standardizedFileURL.path
+        let folder = raw.hasSuffix("/") ? raw : raw + "/"
         for record in records {
             guard let asset = record.object(forKey: CloudRecordField.asset) as? CKAsset, let file = asset.fileURL,
                   file.standardizedFileURL.path.hasPrefix(folder) else { continue }

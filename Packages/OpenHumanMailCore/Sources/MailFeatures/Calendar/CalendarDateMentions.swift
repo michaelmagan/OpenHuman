@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct CalendarDateMention: Sendable, Hashable {
     public let date: Date
@@ -30,38 +31,71 @@ public enum CalendarDateMentions {
     public static let maxMentions = 50
     public static let maxDays = 5
 
-    public static func find(in text: String, timeZone: TimeZone) -> [CalendarDateMention] {
-        guard !text.isEmpty,
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return [] }
-        let range = NSRange(text.startIndex..., in: text)
-        var out: [CalendarDateMention] = []
-        for match in detector.matches(in: text, options: [], range: range) {
-            guard let detected = match.date, let words = Range(match.range, in: text).map({ String(text[$0]) }) else {
-                continue
+    private static let calendarCache = Mutex<[TimeZone: Calendar]>([:])
+    private static let detectorCache = Mutex<NSDataDetector?>(nil)
+    private static let timePattern = try? NSRegularExpression(
+        pattern: #"\b\d{1,2}(:\d{2})?\s*([ap]\.?m\.?)(?![a-z])|\b\d{1,2}:\d{2}\b|\bnoon\b|\bmidnight\b"#,
+        options: [.caseInsensitive]
+    )
+
+    private struct RawDateMatch: Sendable {
+        let date: Date
+        let range: NSRange
+        let duration: TimeInterval
+        let named: Bool
+    }
+
+    private static func rawMatches(in text: String, minWordLength: Int = 0) -> [RawDateMatch] {
+        guard !text.isEmpty else { return [] }
+        let fullRange = NSRange(text.startIndex..., in: text)
+        return detectorCache.withLock { cached in
+            if cached == nil {
+                cached = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue)
             }
-            let named = match.timeZone != nil
-            let date = named ? detected : rebuild(detected, from: .current, in: timeZone)
+            guard let detector = cached else { return [] }
+            var raw: [RawDateMatch] = []
+            detector.enumerateMatches(in: text, options: [], range: fullRange) { match, _, stop in
+                guard let match, let detected = match.date, let range = Range(match.range, in: text) else { return }
+                if minWordLength > 0, text[range].trimmingCharacters(in: .whitespacesAndNewlines).count < minWordLength {
+                    return
+                }
+                raw.append(RawDateMatch(date: detected, range: match.range, duration: match.duration,
+                                        named: match.timeZone != nil))
+                if raw.count >= maxMentions { stop.pointee = true }
+            }
+            return raw
+        }
+    }
+
+    public static func find(in text: String, timeZone: TimeZone) -> [CalendarDateMention] {
+        let matches = rawMatches(in: text)
+        guard !matches.isEmpty else { return [] }
+        var out: [CalendarDateMention] = []
+        out.reserveCapacity(matches.count)
+        for match in matches {
+            guard let range = Range(match.range, in: text) else { continue }
+            let words = String(text[range])
+            let date = match.named ? match.date : rebuild(match.date, from: .current, in: timeZone)
             let duration = match.duration > 0 ? match.duration : nil
-            out.append(CalendarDateMention(date: date, hasTime: mentionsTime(words), duration: duration, namedTimeZone: named))
-            if out.count >= maxMentions { break }
+            out.append(CalendarDateMention(date: date, hasTime: mentionsTime(words), duration: duration,
+                                           namedTimeZone: match.named))
         }
         return out
     }
 
     public static func spans(in text: String, timeZone: TimeZone) -> [CalendarDateSpan] {
-        guard !text.isEmpty,
-              let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.date.rawValue) else { return [] }
+        let matches = rawMatches(in: text, minWordLength: 3)
+        guard !matches.isEmpty else { return [] }
         var out: [CalendarDateSpan] = []
-        for match in detector.matches(in: text, options: [], range: NSRange(text.startIndex..., in: text)) {
-            guard let detected = match.date, let range = Range(match.range, in: text) else { continue }
+        out.reserveCapacity(matches.count)
+        for match in matches {
+            guard let range = Range(match.range, in: text) else { continue }
             let words = String(text[range])
-            guard words.trimmingCharacters(in: .whitespacesAndNewlines).count >= 3 else { continue }
-            let named = match.timeZone != nil
-            let date = named ? detected : rebuild(detected, from: .current, in: timeZone)
+            let date = match.named ? match.date : rebuild(match.date, from: .current, in: timeZone)
             let mention = CalendarDateMention(date: date, hasTime: mentionsTime(words),
-                                              duration: match.duration > 0 ? match.duration : nil, namedTimeZone: named)
+                                              duration: match.duration > 0 ? match.duration : nil,
+                                              namedTimeZone: match.named)
             out.append(CalendarDateSpan(range: match.range, words: words, mention: mention))
-            if out.count >= maxMentions { break }
         }
         return out
     }
@@ -81,9 +115,14 @@ public enum CalendarDateMentions {
     }
 
     public static func calendar(_ timeZone: TimeZone) -> Calendar {
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = timeZone
-        return calendar
+        calendarCache.withLock { cache in
+            if let cached = cache[timeZone] { return cached }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone
+            if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+            cache[timeZone] = calendar
+            return calendar
+        }
     }
 
     static func rebuild(_ date: Date, from source: TimeZone, in zone: TimeZone) -> Date {
@@ -93,7 +132,7 @@ public enum CalendarDateMentions {
     }
 
     static func mentionsTime(_ words: String) -> Bool {
-        words.range(of: #"(?i)\b\d{1,2}(:\d{2})?\s*([ap]\.?m\.?)(?![a-z])|\b\d{1,2}:\d{2}\b|\bnoon\b|\bmidnight\b"#,
-                    options: .regularExpression) != nil
+        guard let timePattern else { return false }
+        return timePattern.firstMatch(in: words, range: NSRange(words.startIndex..., in: words)) != nil
     }
 }

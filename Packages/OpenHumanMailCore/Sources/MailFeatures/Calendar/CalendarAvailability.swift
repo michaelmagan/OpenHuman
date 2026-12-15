@@ -101,17 +101,65 @@ public struct CalendarAvailability: Sendable, Hashable {
         return Slot(start: open, end: close)
     }
 
+    private static func normalizedBusy(_ busy: [CalendarBusyInterval]) -> [CalendarBusyInterval] {
+        guard !busy.isEmpty else { return [] }
+        let sorted = busy.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
+        var merged: [CalendarBusyInterval] = []
+        merged.reserveCapacity(sorted.count)
+        for interval in sorted {
+            if let last = merged.last, interval.start <= last.end {
+                if interval.end > last.end {
+                    merged[merged.count - 1] = CalendarBusyInterval(start: last.start, end: interval.end)
+                }
+            } else {
+                merged.append(interval)
+            }
+        }
+        return merged
+    }
+
     // Every meeting-length time in the day's hours that starts on the step and is still ahead
     static func candidates(day: Date, busy: [CalendarBusyInterval], now: Date, calendar: Calendar, ignoreConflicts: Bool,
                            options: Options) -> [Slot] {
+        candidates(day: day, mergedBusy: ignoreConflicts ? [] : normalizedBusy(busy), now: now, calendar: calendar,
+                   ignoreConflicts: ignoreConflicts, options: options)
+    }
+
+    private static func candidates(day: Date, mergedBusy: [CalendarBusyInterval], now: Date, calendar: Calendar,
+                                   ignoreConflicts: Bool, options: Options) -> [Slot] {
         guard let window = window(of: day, calendar: calendar, options: options) else { return [] }
-        var out: [Slot] = []
+        let length = options.length
+        let step = options.step
         var start = window.start
-        while start.addingTimeInterval(options.length) <= window.end {
-            let slot = Slot(start: start, end: start.addingTimeInterval(options.length))
-            let clash = busy.contains { $0.start < slot.end && $0.end > slot.start }
-            if slot.start >= now, ignoreConflicts || !clash { out.append(slot) }
-            start = start.addingTimeInterval(options.step)
+        if now > start {
+            let steps = (now.timeIntervalSince(start) / step).rounded(.up)
+            start = start.addingTimeInterval(steps * step)
+            while start < now { start = start.addingTimeInterval(step) }
+        }
+        guard start.addingTimeInterval(length) <= window.end else { return [] }
+        var out: [Slot] = []
+        if ignoreConflicts || mergedBusy.isEmpty {
+            while start.addingTimeInterval(length) <= window.end {
+                out.append(Slot(start: start, end: start.addingTimeInterval(length)))
+                start = start.addingTimeInterval(step)
+            }
+            return out
+        }
+        // Binary search to first busy interval ending after `start`
+        var lo = 0, hi = mergedBusy.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if mergedBusy[mid].end <= start { lo = mid + 1 } else { hi = mid }
+        }
+        var busyIndex = lo
+        while start.addingTimeInterval(length) <= window.end {
+            let end = start.addingTimeInterval(length)
+            while busyIndex < mergedBusy.count && mergedBusy[busyIndex].end <= start {
+                busyIndex += 1
+            }
+            let clash = busyIndex < mergedBusy.count && mergedBusy[busyIndex].start < end
+            if !clash { out.append(Slot(start: start, end: end)) }
+            start = start.addingTimeInterval(step)
         }
         return out
     }
@@ -119,17 +167,28 @@ public struct CalendarAvailability: Sendable, Hashable {
     public static func slots(days: [Date], busy: [CalendarBusyInterval], now: Date, calendar: Calendar,
                              ignoreConflicts: Bool, excluding: Set<Slot> = [], count: Int = slotCount,
                              options: Options = .standard) -> [Slot] {
+        let mergedBusy = ignoreConflicts ? [] : normalizedBusy(busy)
         if options.ranges {
-            return ranges(days: days, busy: busy, now: now, calendar: calendar, ignoreConflicts: ignoreConflicts,
-                          excluding: excluding, count: count, options: options)
+            return ranges(days: days, mergedBusy: mergedBusy, now: now, calendar: calendar,
+                          ignoreConflicts: ignoreConflicts, excluding: excluding, count: count, options: options)
         }
-        let perDay = days.map { day in
-            candidates(day: day, busy: busy, now: now, calendar: calendar, ignoreConflicts: ignoreConflicts,
-                       options: options).filter { slot in !excluding.contains { $0.start < slot.end && $0.end > slot.start } }
+        let excludedMerged = excluding.isEmpty ? [] : merged(Array(excluding), touching: false)
+        let perDay = days.map { day -> [Slot] in
+            let found = candidates(day: day, mergedBusy: mergedBusy, now: now, calendar: calendar,
+                                   ignoreConflicts: ignoreConflicts, options: options)
+            guard !excludedMerged.isEmpty else { return found }
+            var excIndex = 0
+            return found.filter { slot in
+                while excIndex < excludedMerged.count && excludedMerged[excIndex].end <= slot.start {
+                    excIndex += 1
+                }
+                return !(excIndex < excludedMerged.count && excludedMerged[excIndex].start < slot.end)
+            }
         }
         var picked = perDay.compactMap(\.first).prefix(count).map { $0 }
         if picked.count < count {
-            let rest = perDay.flatMap { $0 }.filter { !picked.contains($0) }.sorted { $0.start < $1.start }
+            let pickedSet = Set(picked)
+            let rest = perDay.flatMap { $0 }.filter { !pickedSet.contains($0) }.sorted { $0.start < $1.start }
             picked += rest.prefix(count - picked.count)
         }
         return picked.sorted { $0.start < $1.start }
@@ -138,13 +197,25 @@ public struct CalendarAvailability: Sendable, Hashable {
     // The free stretches of the first days that have any, each at least a meeting long
     static func ranges(days: [Date], busy: [CalendarBusyInterval], now: Date, calendar: Calendar, ignoreConflicts: Bool,
                        excluding: Set<Slot>, count: Int, options: Options) -> [Slot] {
+        ranges(days: days, mergedBusy: ignoreConflicts ? [] : normalizedBusy(busy), now: now, calendar: calendar,
+               ignoreConflicts: ignoreConflicts, excluding: excluding, count: count, options: options)
+    }
+
+    private static func ranges(days: [Date], mergedBusy: [CalendarBusyInterval], now: Date, calendar: Calendar,
+                               ignoreConflicts: Bool, excluding: Set<Slot>, count: Int, options: Options) -> [Slot] {
         var out: [Slot] = []
         var daysUsed = 0
         for day in days where daysUsed < count {
-            let free = merged(candidates(day: day, busy: busy, now: now, calendar: calendar,
+            let free = merged(candidates(day: day, mergedBusy: mergedBusy, now: now, calendar: calendar,
                                          ignoreConflicts: ignoreConflicts, options: options), touching: true)
+            guard let firstStart = free.first?.start, let lastEnd = free.last?.end else { continue }
             var left = free
-            for skipped in excluding { left = removing(skipped, from: left) }
+            if !excluding.isEmpty {
+                for skipped in excluding where skipped.start < lastEnd && skipped.end > firstStart {
+                    left = removing(skipped, from: left)
+                    if left.isEmpty { break }
+                }
+            }
             let windows = left.filter { $0.duration >= options.length }.prefix(rangesPerDay)
             guard !windows.isEmpty else { continue }
             out += windows
@@ -223,12 +294,21 @@ public struct CalendarAvailability: Sendable, Hashable {
         let calendar = CalendarDateMentions.calendar(first)
         let shown = offered
         let introAt = shown.first?.start ?? asOf
+        let introAbbreviation = Self.abbreviation(first, at: introAt, locale: locale)
         // Abbreviations go on each time when there are several zones, or when one zone changes, such as PST to PDT
         let labelled = zones.count > 1 || shown.contains { slot in
-            Self.abbreviation(first, at: slot.start, locale: locale) != Self.abbreviation(first, at: introAt, locale: locale)
+            Self.abbreviation(first, at: slot.start, locale: locale) != introAbbreviation
         }
         let dayStyle = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: first)
             .weekday(.abbreviated).month(.abbreviated).day()
+        let zoneStyles = zones.map { zone -> (zone: TimeZone, calendar: Calendar,
+                                              rangeStyle: Date.IntervalFormatStyle, weekdayStyle: Date.FormatStyle) in
+            let cal = zone == first ? calendar : CalendarDateMentions.calendar(zone)
+            let rangeStyle = Date.IntervalFormatStyle(date: .omitted, time: .shortened, locale: locale,
+                                                      calendar: cal, timeZone: zone)
+            let weekdayStyle = Date.FormatStyle(locale: locale, calendar: cal, timeZone: zone).weekday(.abbreviated)
+            return (zone, cal, rangeStyle, weekdayStyle)
+        }
         var groups: [(day: Date, slots: [Slot])] = []
         for slot in shown {
             let day = calendar.startOfDay(for: slot.start)
@@ -240,13 +320,13 @@ public struct CalendarAvailability: Sendable, Hashable {
         }
         return groups.map { group in
             let times = group.slots.map { slot in
-                zones.map { zone in
-                    var piece = Self.range(slot.start, slot.end, zone, locale: locale)
-                    if labelled { piece += " " + Self.abbreviation(zone, at: slot.start, locale: locale) }
-                    if zone != first, !Self.sameDay(slot.start, first, zone) {
-                        let weekday = Date.FormatStyle(locale: locale, calendar: CalendarDateMentions.calendar(zone),
-                                                       timeZone: zone).weekday(.abbreviated)
-                        piece += " (" + slot.start.formatted(weekday) + ")"
+                let firstDay = zones.count > 1 ? calendar.dateComponents([.year, .month, .day], from: slot.start) : nil
+                return zoneStyles.map { entry in
+                    var piece = (slot.start..<max(slot.start, slot.end)).formatted(entry.rangeStyle)
+                    if labelled { piece += " " + Self.abbreviation(entry.zone, at: slot.start, locale: locale) }
+                    if entry.zone != first, let firstDay,
+                       entry.calendar.dateComponents([.year, .month, .day], from: slot.start) != firstDay {
+                        piece += " (" + slot.start.formatted(entry.weekdayStyle) + ")"
                     }
                     return piece
                 }.joined(separator: " / ")
@@ -303,6 +383,7 @@ public struct CalendarAvailability: Sendable, Hashable {
         guard seconds != 0 else { return "GMT" }
         let sign = seconds < 0 ? "-" : "+"
         let hours = abs(seconds) / 3600, minutes = abs(seconds) % 3600 / 60
-        return minutes == 0 ? "GMT\(sign)\(hours)" : String(format: "GMT%@%d:%02d", sign, hours, minutes)
+        return minutes == 0 ? "GMT\(sign)\(hours)"
+            : (minutes < 10 ? "GMT\(sign)\(hours):0\(minutes)" : "GMT\(sign)\(hours):\(minutes)")
     }
 }
