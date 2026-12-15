@@ -6,6 +6,39 @@ public enum AIWorkload: String, Sendable, Hashable, Codable, CaseIterable {
     case autoQuickReplies
 }
 
+/// How urgently the current task needs on-device inference.
+///
+/// The hint is advisory. A local runtime may use it to order work that competes for the same compute, for
+/// example by admitting interactive requests before queued background ones. It never changes which provider
+/// is selected, consent, or where data may go; those rules stay with `ProviderSelectionPolicy`.
+///
+/// The value travels as a task-local. Set it around the call that constructs a provider stream, because
+/// providers start their producer task synchronously and that task inherits the value. Use
+/// `AISchedulingHint.constructing(_:_:)` from synchronous or asynchronous code. Without a hint, work is
+/// treated as interactive.
+public enum AISchedulingHint: String, Sendable, Hashable, CaseIterable {
+    case interactive
+    case background
+
+    /// The hint for the current task. Defaults to `.interactive`.
+    @TaskLocal public static var current: AISchedulingHint = .interactive
+
+    /// Interactive for work the user asked for, except classification; background for automatic work,
+    /// including automatic quick replies.
+    public static func hint(for feature: AIFeature, trigger: AITrigger) -> AISchedulingHint {
+        trigger == .user && feature != .classify ? .interactive : .background
+    }
+
+    /// Runs `construct` with `hint` as the current value and returns its result.
+    ///
+    /// Tasks created inside `construct` inherit the hint; the hint ends when `construct` returns.
+    public static func constructing<Result>(_ hint: AISchedulingHint, _ construct: () throws -> Result) rethrows
+        -> Result
+    {
+        try $current.withValue(hint, operation: construct)
+    }
+}
+
 public struct ProviderCandidate: Sendable, Hashable {
     public enum Kind: Sendable, Hashable {
         case languageModel
