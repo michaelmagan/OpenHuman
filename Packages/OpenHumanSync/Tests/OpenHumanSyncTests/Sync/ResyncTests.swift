@@ -165,14 +165,40 @@ import Testing
         let newest = (await h.gmail.currentHistoryID).rawValue
 
         // A sent copy the drainer stored in this generation just before the walk asked for the thread, which Gmail's
-        // answer does not list yet (its history is newer than the thread's), and a row the answer has seen go
-        _ = try h.store.upsertMessages([.fixture("sent-copy", thread: target, labels: ["SENT"], history: newest + 50),
+        // answer does not list yet (its history is newer than the thread's), and a row the answer has seen go. The
+        // drainer stores a sent copy with its body, so the body pass does not ask Gmail for it again
+        _ = try h.store.upsertMessages([.fixture("sent-copy", thread: target, labels: ["SENT"], history: newest + 50,
+                                                 body: .fixture()),
                                         .fixture("seen-and-gone", thread: target, labels: ["CATEGORY_UPDATES"], history: 1)],
                                        account: h.account, generation: generation)
         #expect(await h.syncer.runBackfill() == .complete)
 
         #expect(try h.message("sent-copy") != nil)
         #expect(try h.message("seen-and-gone") == nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.status().generation == generation && h.status().backfillComplete)
+    }
+
+    @Test func aSentCopyWithUnknownHistoryStoredInTheResyncSurvivesALaggingWalkAnswer() async throws {
+        let h = try SyncHarness(settings: backfillSettings(pageSize: 100))
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        let target = seeded.threads[5]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        let generation = try h.status().generation
+
+        // The drainer could not read the sent copy back, so it stored its own with history id 0; the walk's answer
+        // comes from a replica that has not seen the send
+        _ = try h.store.upsertMessages([.fixture("sent-copy", thread: target, labels: ["SENT"], history: 0,
+                                                 body: .fixture())],
+                                       account: h.account, generation: generation)
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        #expect(try h.message("sent-copy") != nil)
         let serverMessages = try await serverMessageIDs(h.gmail)
         #expect(try h.localMessages(among: serverMessages) == serverMessages)
         #expect(try h.status().generation == generation && h.status().backfillComplete)

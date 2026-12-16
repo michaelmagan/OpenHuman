@@ -72,10 +72,12 @@ extension AccountSyncer {
                 let threadHistory = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
                 // Why: a row stored in this generation with history newer than the answer was written after Gmail
                 // built it (or by a replica the answer lags behind); its deletion, if real, arrives through history.
-                // A row from before the resync is held to the answer: its deletion may lie in the expired history
+                // A row from before the resync is held to the answer: its deletion may lie in the expired history.
+                // History id 0 means unknown (a sent copy stored from the send response alone), so it is not older
                 let stale = (before[GmailThreadID(id)] ?? []).filter { row in
                     !present.contains(row.gmailMessageID.rawValue)
-                        && (row.generation < generation || threadHistory.map { row.historyID <= $0 } == true)
+                        && (row.generation < generation
+                            || threadHistory.map { row.historyID.rawValue != 0 && row.historyID <= $0 } == true)
                 }
                 if !stale.isEmpty {
                     out.counts.deleted += try store.deleteMessagesIfUnchanged(stale, account: account,
