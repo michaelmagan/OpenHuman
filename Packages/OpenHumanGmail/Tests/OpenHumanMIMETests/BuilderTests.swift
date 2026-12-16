@@ -197,7 +197,8 @@ private func counter() -> () -> String {
     }
 
     @Test func aNonASCIISubjectStartsOnTheSubjectLine() throws {
-        for subject in ["Überraschung", String(repeating: "Überraschung für die Familie ", count: 6), "日本語のメール" + String(repeating: "あ", count: 40)] {
+        let repeated = String(repeating: "Überraschung für die Familie ", count: 6).dropLast()
+        for subject in ["Überraschung", String(repeated), "日本語のメール" + String(repeating: "あ", count: 40)] {
             let data = try MIMEBuilder.build(message { $0.subject = subject }, bcc: .strip)
             let all = lines(data)
             let start = try #require(all.firstIndex { $0.hasPrefix("Subject:") })
@@ -212,6 +213,41 @@ private func counter() -> () -> String {
         #expect(try MIMEParser.parse(rfc822: data).headers[longName] == "héllo", "a long field name still folds")
     }
 
+    static let roundTripSubjects: [String] = {
+        var subjects = [
+            "Hi", "Re:", "a  b", "Überraschung", "日本語のメール", "🙂", "👨‍👩‍👧‍👦 family", "e\u{301}clair", "=?UTF-8?B?QQ==?=",
+            " leading space", "under_score ?= =?", String(repeating: "x", count: 300) + "é",
+            String(repeating: "Überraschung für die Familie ", count: 12) + "Ende", String(repeating: "🙂 ", count: 50) + "!",
+            "日本語のメール" + String(repeating: "あ", count: 40),
+        ]
+        // Why: puts a space, or a run of two, at every byte offset where an encoded word can end
+        for n in 0..<48 {
+            subjects.append(String(repeating: "é", count: n) + " " + String(repeating: "ü ", count: 30) + "z")
+            subjects.append(String(repeating: "a", count: n) + "  日本 " + String(repeating: "🙂", count: 20))
+        }
+        return subjects
+    }()
+
+    @Test(arguments: ["Subject", "X-Note", "X-" + String(repeating: "Long", count: 10), "X-" + String(repeating: "Long", count: 20)])
+    func subjectsAndExtraHeadersRoundTrip(field: String) throws {
+        for subject in Self.roundTripSubjects {
+            let m = message {
+                if field == "Subject" { $0.subject = subject } else { $0.extraHeaders = [MIMEHeaderField(name: field, value: subject)] }
+            }
+            let data = try MIMEBuilder.build(m, bcc: .strip)
+            let parsed = try MIMEParser.parse(rfc822: data)
+            let decoded = field == "Subject" ? parsed.subject : parsed.headers[field]
+            #expect(decoded == subject, "\(field): \(subject.debugDescription)")
+            let all = lines(data)
+            let start = try #require(all.firstIndex { $0.hasPrefix(field + ":") })
+            var end = start + 1
+            while end < all.count, all[end].hasPrefix(" ") { end += 1 }
+            let limit = field.utf8.count + 2 + 72 > 76 ? 998 : 76
+            for line in all[start..<end] { #expect(line.utf8.count <= limit, "\(field): \(line)") }
+            #expect(all[start] != field + ":" || limit == 998, "\(field) starts on its own line")
+        }
+    }
+
     @Test func missingBodyAndSizeLimit() {
         #expect(throws: MIMEError.missingBody) { try MIMEBuilder.build(message { $0.textBody = nil }, bcc: .strip) }
         let big = OutgoingAttachment(filename: "big.bin", mimeType: "application/octet-stream",
@@ -222,7 +258,7 @@ private func counter() -> () -> String {
     }
 
     @Test func nonASCIIHeadersAndLineLengths() throws {
-        let longSubject = String(repeating: "Überraschung für die Familie ", count: 12)
+        let longSubject = String(String(repeating: "Überraschung für die Familie ", count: 12).dropLast())
         let m = message {
             $0.subject = longSubject
             $0.from = EmailAddress(name: "Zoë “Z” Ünal", email: "zoe@example.com")
