@@ -252,6 +252,72 @@ import Testing
         #expect(try uploads(h, discarded).isEmpty && uploads(h, atQuit).count == 1)
     }
 
+    @Test func aDraftEditedJustBeforeACrashIsUploadedAtTheNextLaunch() async throws {
+        let h = try await EngineHarness()
+        let first = h.engine()
+        await first.start()
+        try await h.waitForSyncs(first)
+        let created = try await first.newDraft(account: h.account, mode: .new, replyTo: nil, origin: .user,
+                                               initial: DraftContent(to: [EmailAddress(email: "bob@example.invalid")],
+                                                                     cc: [], bcc: [], subject: "Before the crash",
+                                                                     bodyHTML: "<p>First words.</p>", attachments: []))
+        try await first.flushDraft(created.id)
+        try await eventually("uploaded") { try uploads(h, created.id).first?.status == .succeeded }
+        let gmailDraft = try #require(try h.store.draft(created.id)?.gmailDraftID)
+        let untouched = try h.store.createDraft(account: h.account, mode: .new, replyTo: nil,
+                                                content: DraftContent(to: [], cc: [], bcc: [], subject: "", bodyHTML: "",
+                                                                      attachments: []),
+                                                origin: .user, reviewState: .none, agentNote: nil, extraHeaders: [:])
+        await first.stop()
+
+        // The autosave reached SQLite, then the process died before the upload timer fired
+        var content = try #require(try h.store.draft(created.id)).content
+        content.bodyHTML = "<p>Typed just before the crash.</p>"
+        _ = try h.store.updateDraft(created.id, content: content, expectedVersion: nil)
+        #expect(try uploads(h, created.id).count == 1)
+
+        let engine = h.engine()
+        await engine.start()
+        try await eventually("caught up") { try h.store.draft(created.id)?.isDirty == false }
+        let saved = try #require(try h.store.draft(created.id))
+        #expect(saved.gmailDraftID == gmailDraft)
+        #expect(try uploads(h, created.id).count == 2)
+        let message = try #require(saved.gmailMessageID)
+        #expect(try await h.rawOnGmail(message.rawValue).contains("Typed just before the crash."))
+        #expect(try uploads(h, untouched).isEmpty, "a composer never typed in is not uploaded")
+        await engine.stop()
+    }
+
+    @Test func theLaunchCatchUpSkipsCleanConflictedQueuedAndAlreadyFailedDrafts() {
+        let account = AccountID(rawValue: 1)
+        let id = DraftID(rawValue: "synthetic-draft")
+        let now = Date(timeIntervalSince1970: 1_790_000_000)
+        func draft(dirty: Bool = true, conflict: Bool = false, version: Int = 3, uploaded: Bool = true,
+                   origin: DraftOrigin = .user) -> DraftListItem {
+            DraftListItem(id: id, accountID: account, gmailDraftID: uploaded ? GmailDraftID("r-synthetic") : nil,
+                          composeMode: .new,
+                          content: DraftContent(to: [], cc: [], bcc: [], subject: "Synthetic", bodyHTML: "",
+                                                attachments: []),
+                          origin: origin, reviewState: .none, state: .editing, isDirty: dirty,
+                          hasRemoteConflict: conflict, updatedAt: now, localVersion: version)
+        }
+        func upload(_ status: OperationStatus, version: Int) -> OperationItem {
+            OperationItem(id: OperationID(rawValue: 7), accountID: account, kind: .upsertDraft,
+                          payload: .upsertDraft(draftID: id, version: version), status: status, attempts: 1,
+                          notBefore: now, nextRetryAt: now, origin: .app, createdAt: now, updatedAt: now)
+        }
+        #expect(MailEngine.needsCatchUpUpload(draft(), ops: []))
+        #expect(MailEngine.needsCatchUpUpload(draft(version: 2, uploaded: false), ops: []))
+        #expect(MailEngine.needsCatchUpUpload(draft(version: 1, uploaded: false, origin: .agent), ops: []))
+        #expect(!MailEngine.needsCatchUpUpload(draft(version: 1, uploaded: false), ops: []))
+        #expect(!MailEngine.needsCatchUpUpload(draft(dirty: false), ops: []))
+        #expect(!MailEngine.needsCatchUpUpload(draft(conflict: true), ops: []))
+        #expect(!MailEngine.needsCatchUpUpload(draft(), ops: [upload(.pending, version: 2)]))
+        #expect(!MailEngine.needsCatchUpUpload(draft(), ops: [upload(.inFlight, version: 3)]))
+        #expect(!MailEngine.needsCatchUpUpload(draft(), ops: [upload(.failed, version: 3)]))
+        #expect(MailEngine.needsCatchUpUpload(draft(), ops: [upload(.failed, version: 2), upload(.succeeded, version: 2)]))
+    }
+
     @Test func agentDraftsAreQueuedForReviewAndUpdatesKeepTheQuote() async throws {
         let h = try await EngineHarness()
         let (_, newest) = try await conversation(h)
