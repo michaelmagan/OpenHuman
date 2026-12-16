@@ -79,6 +79,9 @@ public final class RecipientFieldModel {
     @ObservationIgnored private var suggestTask: Task<Void, Never>?
     @ObservationIgnored private let debounce: Duration
     @ObservationIgnored private var applying = false
+    // The text the shown suggestions were looked up for, and whether the person moved the highlight since then
+    @ObservationIgnored private var suggestionQuery = ""
+    @ObservationIgnored private var highlightChosen = false
 
     public static let maxSuggestions = 6
 
@@ -114,11 +117,24 @@ public final class RecipientFieldModel {
 
     @discardableResult
     public func commit() -> Bool {
-        if !suggestions.isEmpty, suggestions.indices.contains(suggestionCursor), !text.isEmpty {
-            accept(suggestions[suggestionCursor])
+        if let highlighted = completion() {
+            accept(highlighted)
             return true
         }
         return commitText()
+    }
+
+    // The highlighted row wins only when the person chose it, or when the typed text is not yet an address of its
+    // own. A typed address that only starts a contact's address (jo@acme.co vs jo@acme.com) is kept as typed.
+    private func completion() -> EmailAddress? {
+        let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !typed.isEmpty, suggestions.indices.contains(suggestionCursor) else { return nil }
+        let highlighted = suggestions[suggestionCursor]
+        if highlightChosen { return highlighted }
+        guard suggestionQuery == typed else { return nil }
+        let parsed = RecipientParser.parse(typed)
+        guard parsed.count == 1, let address = parsed.first, RecipientParser.isValid(address.email) else { return highlighted }
+        return address.email.caseInsensitiveCompare(highlighted.email) == .orderedSame ? highlighted : nil
     }
 
     @discardableResult
@@ -148,18 +164,20 @@ public final class RecipientFieldModel {
     public func moveSuggestion(by delta: Int) {
         guard !suggestions.isEmpty else { return }
         suggestionCursor = min(max(suggestionCursor + delta, 0), suggestions.count - 1)
+        highlightChosen = true
     }
 
+    // Pointer hover; a mirrored list echoing the current row back is not a choice
     public func selectSuggestion(_ index: Int) {
         guard suggestions.indices.contains(index), index != suggestionCursor else { return }
         suggestionCursor = index
+        highlightChosen = true
     }
 
     // Escape closes the list and keeps the typed text; the next keystroke looks people up again
     public func dismissSuggestions() {
         suggestTask?.cancel()
-        suggestions = []
-        suggestionCursor = 0
+        clearSuggestions()
     }
 
     public func settle() async { await suggestTask?.value }
@@ -169,10 +187,16 @@ public final class RecipientFieldModel {
             tokens.append(address)
         }
         suggestTask?.cancel()
-        suggestions = []
-        suggestionCursor = 0
+        clearSuggestions()
         setTextQuietly("")
         onChange?(tokens)
+    }
+
+    private func clearSuggestions() {
+        suggestions = []
+        suggestionCursor = 0
+        suggestionQuery = ""
+        highlightChosen = false
     }
 
     private func setTextQuietly(_ value: String) {
@@ -192,11 +216,19 @@ public final class RecipientFieldModel {
                 return
             }
         }
-        let prefix = text.trimmingCharacters(in: .whitespaces)
+        let prefix = text.trimmingCharacters(in: .whitespacesAndNewlines)
         suggestTask?.cancel()
         guard let suggest, prefix.count >= 1 else {
-            suggestions = []
+            clearSuggestions()
             return
+        }
+        // Until the new answer arrives, only rows that still fit the text stay, and the highlight goes back to the top
+        if prefix != suggestionQuery {
+            let kept = suggestions.filter { Self.matches($0, prefix: prefix) }
+            if kept != suggestions { suggestions = kept }
+            suggestionCursor = 0
+            suggestionQuery = prefix
+            highlightChosen = false
         }
         let debounce = self.debounce
         suggestTask = Task { [weak self] in
@@ -204,9 +236,25 @@ public final class RecipientFieldModel {
             guard !Task.isCancelled else { return }
             let found = await suggest(prefix)
             guard !Task.isCancelled, let self else { return }
-            let existing = Set(self.tokens.map { $0.email.lowercased() })
-            self.suggestions = Array(found.filter { !existing.contains($0.email.lowercased()) }.prefix(Self.maxSuggestions))
-            self.suggestionCursor = 0
+            self.receive(found, for: prefix)
         }
+    }
+
+    private func receive(_ found: [EmailAddress], for query: String) {
+        guard query == text.trimmingCharacters(in: .whitespacesAndNewlines) else { return }
+        let existing = Set(tokens.map { $0.email.lowercased() })
+        suggestions = Array(found.filter { !existing.contains($0.email.lowercased()) }.prefix(Self.maxSuggestions))
+        suggestionCursor = 0
+        suggestionQuery = query
+        highlightChosen = false
+    }
+
+    // The address, the whole name or any word of the name starts with the typed text, as the contact lookup matches
+    nonisolated static func matches(_ address: EmailAddress, prefix: String) -> Bool {
+        let needle = prefix.lowercased()
+        guard !needle.isEmpty else { return false }
+        let name = address.name?.lowercased() ?? ""
+        let words = [address.email.lowercased(), name] + name.split(whereSeparator: \.isWhitespace).map(String.init)
+        return words.contains { $0.hasPrefix(needle) }
     }
 }

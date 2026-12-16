@@ -235,6 +235,146 @@ private func message(_ id: Int64, from: String, to: [String], cc: [String] = [],
         await field.settle()
         #expect(field.suggestions.count == 2, "typing again looks people up again")
     }
+
+    private static let contacts = [
+        EmailAddress(name: "John Other", email: "john@other.example"),
+        EmailAddress(name: "Jo Acme", email: "jo@acme.example.com"),
+        EmailAddress(email: "jo@acme.example.co.uk"),
+    ]
+
+    // Answers "jo" at once; longer lookups wait until cancelled, like a store read that hasn't returned yet
+    private static func slowAfterFirst(_ prefix: String) async -> [EmailAddress] {
+        if prefix != "jo" { try? await Task.sleep(for: .seconds(600)) }
+        return contacts.filter { RecipientFieldModel.matches($0, prefix: prefix) }
+    }
+
+    @MainActor
+    @Test func returnRightAfterTypingAddsTheTypedAddressNotAnOlderSuggestion() async {
+        let field = RecipientFieldModel(kind: .to, debounce: .zero, suggest: { await Self.slowAfterFirst($0) })
+        field.text = "jo"
+        await field.settle()
+        #expect(field.suggestions.first?.email == "john@other.example")
+        field.text = "jo@acme.example.io"
+        #expect(field.suggestions.isEmpty, "rows that no longer fit the text go at once")
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.io"])
+    }
+
+    @MainActor
+    @Test func aTypedAddressThatStartsAContactsAddressIsKept() async {
+        let field = RecipientFieldModel(kind: .to, debounce: .zero, suggest: { await Self.slowAfterFirst($0) })
+        field.text = "jo"
+        await field.settle()
+        field.text = "jo@acme.example.co"
+        #expect(field.suggestions.map(\.email) == ["jo@acme.example.com", "jo@acme.example.co.uk"],
+                "rows that still fit stay while the new lookup runs")
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.co"])
+
+        let settled = RecipientFieldModel(kind: .to, debounce: .zero) { prefix in
+            Self.contacts.filter { RecipientFieldModel.matches($0, prefix: prefix) }
+        }
+        settled.text = "jo@acme.example.co"
+        await settled.settle()
+        #expect(settled.suggestions.map(\.email) == ["jo@acme.example.com", "jo@acme.example.co.uk"])
+        #expect(settled.commit())
+        #expect(settled.tokens.map(\.email) == ["jo@acme.example.co"], "Return adds what was typed")
+        settled.setTokens([])
+        settled.text = "jo@acme.example.co"
+        await settled.settle()
+        settled.text = "jo@acme.example.co,"
+        #expect(settled.tokens.map(\.email) == ["jo@acme.example.co"] && settled.text.isEmpty,
+                "a comma adds the typed address")
+    }
+
+    @MainActor
+    @Test func aChosenSuggestionStillWins() async {
+        let field = RecipientFieldModel(kind: .to, debounce: .zero) { prefix in
+            Self.contacts.filter { RecipientFieldModel.matches($0, prefix: prefix) }
+        }
+        field.text = "jo@acme.example.co"
+        await field.settle()
+        field.moveSuggestion(by: 1)
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.co.uk"], "the arrow keys choose a row")
+
+        field.text = "jo@acme.example.co"
+        await field.settle()
+        #expect(field.suggestions.map(\.email) == ["jo@acme.example.com"])
+        field.moveSuggestion(by: -1)
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.co.uk", "jo@acme.example.com"],
+                "pressing an arrow on the top row also chooses it")
+
+        field.setTokens([])
+        field.text = "jo@acme.example.co"
+        await field.settle()
+        field.selectSuggestion(1)
+        field.text = "jo@acme.example.co."
+        field.text = "jo@acme.example.co"
+        await field.settle()
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.co"], "typing after hovering drops the choice")
+
+        field.setTokens([])
+        field.text = "jo@acme.example.co"
+        await field.settle()
+        field.selectSuggestion(1)
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["jo@acme.example.co.uk"], "hovering a row chooses it")
+
+        field.setTokens([])
+        field.text = "jo"
+        await field.settle()
+        #expect(field.commit())
+        #expect(field.tokens.map(\.email) == ["john@other.example"], "text that isn't an address yet completes to the top row")
+
+        field.text = "JO@ACME.EXAMPLE.COM"
+        await field.settle()
+        #expect(field.commit())
+        #expect(field.tokens.last == EmailAddress(name: "Jo Acme", email: "jo@acme.example.com"),
+                "typing a contact's whole address keeps their name")
+    }
+
+    @MainActor
+    @Test func anAnswerForOlderTextIsIgnored() async {
+        let gate = SuggestionGate()
+        let field = RecipientFieldModel(kind: .to, debounce: .zero) { prefix in
+            await gate.wait(prefix)
+            return Self.contacts.filter { RecipientFieldModel.matches($0, prefix: prefix) }
+        }
+        field.text = "jo"
+        await gate.arrived("jo")
+        field.text = "jo@acme.example.io"
+        await gate.arrived("jo@acme.example.io")
+        await gate.release("jo")
+        await gate.release("jo@acme.example.io")
+        await field.settle()
+        #expect(field.suggestions.isEmpty, "the answer for \"jo\" never shows under the longer text")
+        #expect(field.commit() && field.tokens.map(\.email) == ["jo@acme.example.io"])
+    }
+}
+
+// Holds each lookup until the test lets it answer, ignoring cancellation like a slow store read
+private actor SuggestionGate {
+    private var waiting: [String: CheckedContinuation<Void, Never>] = [:]
+    private var arrivals: [String: CheckedContinuation<Void, Never>] = [:]
+
+    func wait(_ prefix: String) async {
+        await withCheckedContinuation { continuation in
+            waiting[prefix] = continuation
+            arrivals.removeValue(forKey: prefix)?.resume()
+        }
+    }
+
+    func arrived(_ prefix: String) async {
+        guard waiting[prefix] == nil else { return }
+        await withCheckedContinuation { arrivals[prefix] = $0 }
+    }
+
+    func release(_ prefix: String) {
+        waiting.removeValue(forKey: prefix)?.resume()
+    }
 }
 
 @Suite struct QuoteSplitTests {
