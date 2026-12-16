@@ -115,7 +115,7 @@ public final class AIComposerModel: Identifiable {
                 scope = .notes
                 range = all
                 original = ""
-                parts = editor.document(in: all).map(RewriteDraft.init).flatMap { $0.keepsParts ? $0 : nil }
+                parts = editor.document(in: all).map { RewriteDraft($0) }.flatMap { $0.keepsParts ? $0 : nil }
             }
             snapshot = editor.text(in: range ?? all)
             caret = selection.lowerBound
@@ -149,17 +149,24 @@ public final class AIComposerModel: Identifiable {
         voiceTask?.cancel()
     }
 
-    // The words of the range for the model. With pictures, quotes, a signature or links in it, only the words go and
-    // the rest is kept to put back; nil when there are no words to rewrite
+    // The words of the range for the model. With pictures, quotes, a signature, links, formatting or a list in it,
+    // only the words go and the rest is kept to put back; nil when there are no words to rewrite. Plain words take
+    // the plain path.
     static func words(in range: Range<Int>, editor: any ComposeTextEditing) -> (text: String, parts: RewriteDraft?)? {
         if let document = editor.document(in: range) {
-            let draft = RewriteDraft(document)
+            let draft = RewriteDraft(document, startsInsideParagraph: startsInsideParagraph(range, editor: editor))
             if draft.keepsParts {
                 return draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (draft.text, draft)
             }
         }
         let raw = editor.text(in: range) ?? ""
         return raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : (raw, nil)
+    }
+
+    static func startsInsideParagraph(_ range: Range<Int>, editor: any ComposeTextEditing) -> Bool {
+        let text = editor.editorText as NSString
+        guard range.lowerBound > 0, range.lowerBound <= text.length else { return false }
+        return ![0x0A, 0x0D, 0x2029].contains(text.character(at: range.lowerBound - 1))
     }
 
     public var shownPresets: [Preset] { voiceExamples.isEmpty ? Self.presets : Self.presets + [Self.voicePreset] }
@@ -576,7 +583,7 @@ public final class AIComposerModel: Identifiable {
         close()
     }
 
-    // The new words with the range's pictures, quotes, signature and links put back, as one undoable edit
+    // The new words with the range's pictures, quotes, signature, links, formatting and lists put back, as one undoable edit
     private func put(_ document: RichTextDocument, text: String, over target: Range<Int>, expected: String?,
                      editor: any ComposeTextEditing, session: ComposeSession, center: AICenter) {
         let stale = (expected.map { editor.text(in: target) != $0 } ?? false) || target.upperBound > editor.fullRange.upperBound

@@ -48,6 +48,28 @@ import Testing
         #expect(text.string == original && text.document == before, "one undo, and the picture is back as it was")
     }
 
+    @Test func aRewriteKeepsBoldAndTheListAndOneUndoBringsBackTheOriginal() async throws {
+        let text = editor()
+        let before = RichTextDocument(blocks: [
+            p("Bring:"), .list(ordered: false, items: [[.paragraph([.text("tickets", .bold)])], [p("snacks")]]),
+        ])
+        text.load(before)
+        #expect(text.document == before)
+        let original = text.string
+        let full = NSRange(location: 0, length: (original as NSString).length)
+        let parts = try draft(text, full)
+        #expect(parts.keepsParts && parts.text == "Bring:\n- tickets\n- snacks")
+
+        #expect(text.replaceText(in: full, with: parts.merged("Please bring:\n- tickets\n- some snacks")) != nil)
+        #expect(text.document == RichTextDocument(blocks: [
+            p("Please bring:"), .list(ordered: false, items: [[.paragraph([.text("tickets", .bold)])], [p("some snacks")]]),
+        ]), "\(text.document)")
+
+        await runLoopGoesIdle()
+        text.undoManager?.undo()
+        #expect(text.string == original && text.document == before, "one undo")
+    }
+
     @Test func aRewriteOfASelectionKeepsThePictureInsideIt() async throws {
         let text = editor()
         let before = RichTextDocument(blocks: [p("Hi Dana,"), p("Here is the chart."), picture, p("Thanks")])
