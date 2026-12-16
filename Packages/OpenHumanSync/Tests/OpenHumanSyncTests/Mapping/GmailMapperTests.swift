@@ -90,6 +90,33 @@ import Testing
         }
     }
 
+    @Test func missingFieldsFallBackToTheFetchContextAndTheDateHeader() throws {
+        var bare = message(payload: GmailMessagePart(mimeType: "text/plain", headers: headers))
+        bare.threadId = nil
+        bare.historyId = nil
+        bare.internalDate = nil
+        #expect(throws: GmailMapperError.missingField("messages/m1.threadId")) {
+            _ = try GmailMapper.messageUpsert(bare, includeBody: false)
+        }
+        let fallback = GmailMapper.MessageFallback(threadID: "t9", historyID: HistoryID(1300))
+        let u = try GmailMapper.messageUpsert(bare, includeBody: false, fallback: fallback)
+        #expect(u.gmailThreadID == GmailThreadID("t9") && u.historyID == HistoryID(1300))
+        #expect(u.internalDate == Date(timeIntervalSince1970: 1_057_049_557))
+
+        var own = message(payload: nil)
+        own.historyId = "1250"
+        let kept = try GmailMapper.messageUpsert(own, includeBody: false, fallback: fallback)
+        #expect(kept.gmailThreadID == GmailThreadID("t1") && kept.historyID == HistoryID(1250))
+        #expect(kept.internalDate == Date(timeIntervalSince1970: 1_789_900_060))
+    }
+
+    @Test func historyBatchRemembersTheThreadOfEachMessage() {
+        let added = GmailHistoryRecord(id: "1300",
+                                       messagesAdded: [GmailHistoryMessageRef(message: GmailMessage(id: "m7", threadId: "t7"))])
+        let batch = GmailMapper.labelDeltas([added], knownLabelIDs: [])
+        #expect(batch.threadIDs == ["m7": "t7"] && batch.addedHistoryIDs == ["m7": HistoryID(1300)])
+    }
+
     @Test func labelMapping() {
         let u = GmailMapper.labelUpsert(GmailLabel(id: "Label_3", name: "Clients/Acme", type: "user",
                                                    labelListVisibility: "labelShow",

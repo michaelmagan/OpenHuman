@@ -167,6 +167,10 @@ extension FakeGmail {
         var out = GmailMessage(id: m.id, threadId: m.threadID, labelIds: m.labels.sorted(), snippet: m.snippet,
                                historyId: String(m.historyID), internalDate: String(m.internalDate),
                                sizeEstimate: m.sizeEstimate)
+        let omitted = omittedFields[m.id] ?? []
+        if omitted.contains(.threadId) { out.threadId = nil }
+        if omitted.contains(.historyId) { out.historyId = nil }
+        if omitted.contains(.internalDate) { out.internalDate = nil }
         switch format {
         case .minimal:
             break

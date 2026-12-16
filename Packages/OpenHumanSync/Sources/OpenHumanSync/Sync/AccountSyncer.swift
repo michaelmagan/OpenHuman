@@ -26,6 +26,15 @@ public struct SyncSettings: Sendable {
     public var bodyDownload = BodyDownloadPolicy()
     public var inviteChecksPerRun: Int = 20
     public var charsetRechecksPerRun: Int = 20
+    // A message or thread Gmail fails on this many runs in a row is skipped and retried later
+    public var failedItemAttempts: Int = 3
+    // More skipped items than this looks like an outage: sync waits instead of skipping more
+    public var failedItemCap: Int = 200
+    public var failedItemRetriesPerRun: Int = 20
+    // First retry delay after a skip; doubles per failed retry up to 128 times this
+    public var failedItemRetryDelay: Duration = .seconds(300)
+    // Why: a fetch that read Gmail before a delete can land after it; a fresh tombstone keeps that copy out
+    public var tombstoneRetention: Duration = .seconds(86_400)
 
     public init(inboxThreads: Int = 50, prefetchFullBodies: Int = 10, bodyHorizon: Duration = .seconds(90 * 86_400),
                 historyPageSize: Int = 500, labelsRefreshEveryCycles: Int = 10, resyncReconcileLimit: Int = 500,
@@ -85,6 +94,7 @@ public actor AccountSyncer {
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0
     var draftCache: [String: RemoteDraftUpsert] = [:]
+    var failedItems: [String: SyncFailedItem]?
     let draftEchoes: DraftEchoCache?
     let muting: (any MailMutating)?
     let blocking: (any BlockStoring)?
@@ -294,7 +304,7 @@ public actor AccountSyncer {
             $0.backfillComplete = false
         }
         SyncSignposts.end(firstInbox)
-        if let error = fetched.firstError { throw error }
+        try settleItemOutcomes(fetched.outcomes)
 
         let top = stubs.prefix(settings.prefetchFullBodies).compactMap { stub in
             fetched.threads[stub.id]?.messages?.max { ($0.internalDateValue ?? .distantPast) < ($1.internalDateValue ?? .distantPast) }?.id
@@ -316,7 +326,7 @@ public actor AccountSyncer {
         guard !missing.isEmpty else { return Counts() }
         let result = try await fetchThreadChunk(missing, generation: generation, priority: .interactive, sweep: true,
                                                 tombstone: tombstone)
-        if let error = result.firstError { throw error }
+        try settleItemOutcomes(result.outcomes)
         return result.counts
     }
 
@@ -385,6 +395,8 @@ public actor AccountSyncer {
             let unknown = candidates.filter {
                 !known.contains($0) && !echo.skipFetchMessageIDs.contains($0.rawValue) && seen.insert($0).inserted
             }.map(\.rawValue)
+            let hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            var outcomes = ItemOutcomes()
             for start in stride(from: 0, to: unknown.count, by: chunkSize) {
                 var fetched: [GmailMessage] = []
                 defer {
@@ -392,8 +404,11 @@ public actor AccountSyncer {
                     applyBlockRule(fetched)
                 }
                 counts += try await fetchMessagesFull(Array(unknown[start..<min(start + chunkSize, unknown.count)]),
-                                                      generation: generation, tombstone: pageNewest, fetched: &fetched)
+                                                      generation: generation, tombstone: pageNewest, hints: hints,
+                                                      fetched: &fetched, outcomes: &outcomes)
             }
+            // Why: a message Gmail keeps failing on is skipped after a few runs, so history can move past it
+            try settleItemOutcomes(outcomes)
             // Why: a message stored before this run is not fetched again, so label changes after its arrival apply as deltas
             let applicable = (batch.labelDeltas + batch.addedLabelDeltas).filter { known.contains($0.gmailMessageID) }
             if !applicable.isEmpty {
@@ -408,6 +423,7 @@ public actor AccountSyncer {
             $0.historyID = newest
             $0.lastIncrementalAt = now
         }
+        counts += try await retryFailedItems(generation: generation, tombstone: newest)
         recheckMuteRule()
         recheckBlockRule()
         try await checkInvites()
@@ -457,7 +473,7 @@ public actor AccountSyncer {
         try store.updateSyncState(account: account) { $0.sendAsRefreshedAt = now }
     }
 
-    private func applyMuteRule(_ arrived: [GmailMessage]) {
+    func applyMuteRule(_ arrived: [GmailMessage]) {
         guard let muting, !arrived.isEmpty else { return }
         do {
             let changed = try MuteRule.apply(arrived: arrived, account: account, store: store, mutating: muting)
@@ -469,7 +485,7 @@ public actor AccountSyncer {
         }
     }
 
-    private func applyBlockRule(_ arrived: [GmailMessage]) {
+    func applyBlockRule(_ arrived: [GmailMessage]) {
         guard let blocking, !arrived.isEmpty else { return }
         do {
             let changed = try BlockIngest.apply(arrived: arrived, account: account, store: blocking, mutating: blocking)
