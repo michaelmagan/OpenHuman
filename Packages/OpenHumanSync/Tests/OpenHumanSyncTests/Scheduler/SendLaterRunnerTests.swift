@@ -261,9 +261,9 @@ import Testing
         let editing = EditingFlag()
         let events = EventLog()
         let runner = runner(h, syncer, editing: editing, events: events)
-        let limit = SendLaterRunner.heldOpenLimit.timeInterval
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
 
-        for seconds in [1.0, 61, 121, 15 * 60, limit - 1] {
+        for seconds: TimeInterval in [1, 61, 121, 900, limit - 1] {
             try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(seconds))
         }
         #expect(heldOpen(events) == [id], "the hold is announced as new once, when it starts")
@@ -287,7 +287,7 @@ import Testing
         let editing = EditingFlag()
         let events = EventLog()
         let runner = runner(h, syncer, editing: editing, events: events)
-        let limit = SendLaterRunner.heldOpenLimit.timeInterval
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
 
         try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
         try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(limit))
@@ -316,7 +316,7 @@ import Testing
         let reachable = EditingFlag()
         let events = EventLog()
         let runner = runner(h, syncer, editing: editing, events: events, reachable: reachable)
-        let limit = SendLaterRunner.heldOpenLimit.timeInterval
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
 
         try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
         #expect(heldOpen(events) == [id])

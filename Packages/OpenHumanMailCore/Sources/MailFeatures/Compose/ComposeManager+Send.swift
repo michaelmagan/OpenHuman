@@ -59,17 +59,17 @@ extension ComposeManager {
         }
         if warnsBeforeSending(session, .send) { return }
         if await asksSendConfirmation(session, .send) { return }
-        // Read before the save, so nothing waits between the save and the send
-        let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
-        undoSendSeconds = seconds
-        let marksDone = await marksDoneWhenSent(session)
+        // Why: the forced save comes first, before any other wait, so a pending autosave is cancelled rather than run
         guard await session.save(force: true), let key = session.draftKey else {
             guard stillSending(session) else { return }
             session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't save the draft, so it wasn't sent."),
                                                    offersSendAgain: true)
             return
         }
-        // Why: Discard or Delete pressed while the save ran wins; it owns the draft from here
+        let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
+        undoSendSeconds = seconds
+        let marksDone = await marksDoneWhenSent(session)
+        // Why: Discard or Delete pressed while the save or these reads ran wins; it owns the draft from here
         guard stillSending(session) else { return }
         session.expectsDraftGone = true
         let token: SendToken

@@ -153,7 +153,7 @@ import Testing
         await f.loaded()
         let own = try await ownReplyDraft(f)
         let thread = try #require(own.thread)
-        let reader = try await openReader(f, thread)
+        var reader = try await openReader(f, thread)
         await soon { reader.drafts.contains { $0.id == own.id } }
 
         // Cancelled from the conversation's row action
@@ -161,6 +161,8 @@ import Testing
         await soon { f.compose.windowSession?.draftKey == own.id }
         var session = try #require(f.compose.windowSession)
         await f.compose.schedule(session, at: fixedNow.addingTimeInterval(7_200))
+        // Scheduling from the docked composer returns to the list; the conversation is opened again
+        reader = try await openReader(f, thread)
         await soon { !reader.drafts.contains { $0.id == own.id } }
         guard case .started(let cancelling) = f.compose.cancelScheduledSend(in: thread) else {
             Issue.record("expected the cancel to start")
@@ -177,6 +179,8 @@ import Testing
         await soon { f.compose.windowSession?.draftKey == own.id }
         session = try #require(f.compose.windowSession)
         await f.compose.schedule(session, at: fixedNow.addingTimeInterval(7_200))
+        // Scheduling from the docked composer returns to the list; the conversation is opened again
+        reader = try await openReader(f, thread)
         await soon { !reader.drafts.contains { $0.id == own.id } }
         try await f.store.cancelScheduledSend(own.id)
         await soon { reader.drafts.contains { $0.id == own.id } }
