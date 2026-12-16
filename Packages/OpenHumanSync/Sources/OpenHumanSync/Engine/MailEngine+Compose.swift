@@ -198,6 +198,54 @@ extension MailEngine {
         await draftDebouncer?.cancel(id)
     }
 
+    // Why: autosave writes SQLite at once but the upload waits for a pause; a crash in that gap left the Gmail copy
+    // old with nothing queued to update it, so at launch every draft with local changes gets its upload queued
+    @discardableResult
+    func queueUnsavedDraftUploads(_ account: AccountItem) -> [DraftID] {
+        guard EnginePolicy.runsDrainer(account: account) else { return [] }
+        let drafts: [DraftListItem]
+        let ops: [OperationItem]
+        do {
+            drafts = try store.drafts(account: account.id, states: [.editing, .scheduled, .failed],
+                                      limit: Self.catchUpDraftLimit)
+            ops = try store.operations(account: account.id, statuses: [.pending, .inFlight, .failed],
+                                       limit: Self.catchUpOperationLimit)
+        } catch {
+            log.error("account \(account.id.rawValue): draft catch-up skipped (\(AccountSyncer.code(error)))")
+            return []
+        }
+        var queued: [DraftID] = []
+        // Runs with no suspension point so a second launch of the same account cannot interleave
+        for draft in drafts where Self.needsCatchUpUpload(draft, ops: ops) {
+            do {
+                _ = try store.saveDraftRemotely(draft.id)
+                queued.append(draft.id)
+            } catch {
+                log.notice("draft \(draft.id.rawValue): catch-up upload skipped (\(String(describing: type(of: error))))")
+            }
+        }
+        if !queued.isEmpty {
+            log.notice("account \(account.id.rawValue): queued \(queued.count) unsaved draft upload(s)")
+        }
+        return queued
+    }
+
+    static let catchUpDraftLimit = 5_000
+    static let catchUpOperationLimit = 5_000
+
+    static func needsCatchUpUpload(_ draft: DraftListItem, ops: [OperationItem]) -> Bool {
+        guard draft.isDirty, !draft.hasRemoteConflict else { return false }
+        // A composer opened and never typed in: nothing worth a Gmail draft (closing it uploads or discards it)
+        if draft.origin == .user, draft.gmailDraftID == nil, draft.localVersion <= 1 { return false }
+        for op in ops {
+            guard case let .upsertDraft(id, version) = op.payload, id == draft.id else { continue }
+            if op.status == .pending || op.status == .inFlight { return false }
+            // A permanent failure for this exact version is already shown; the next edit retries it
+            if op.status == .failed, version == draft.localVersion { return false }
+        }
+        return true
+    }
+
     func saveRemotelyNow(_ id: DraftID, account: AccountID) async throws {
         _ = try store.saveDraftRemotely(id)
         await poke([account])
