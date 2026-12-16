@@ -39,12 +39,14 @@ extension FakeGmail {
     }
 
     @discardableResult
+    // `attachments` holds what attachments.get serves for each attachment ID the payload names
     public func deliver(payload: GmailMessagePart, snippet: String = "", labels: [String] = ["INBOX", "UNREAD"],
-                        threadID: String? = nil, date: Date? = nil) -> (messageID: String, threadID: String) {
+                        threadID: String? = nil, date: Date? = nil,
+                        attachments: [String: Data] = [:]) -> (messageID: String, threadID: String) {
         let id = nextID()
         let thread = threadID ?? id
         insert(StoredMessage(id: id, threadID: thread, labels: Set(labels), internalDate: nextDate(date), historyID: 0,
-                             snippet: snippet, payload: payload, sizeEstimate: 4_000))
+                             snippet: snippet, payload: payload, sizeEstimate: 4_000, attachments: attachments))
         return (id, thread)
     }
 

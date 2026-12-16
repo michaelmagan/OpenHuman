@@ -111,9 +111,10 @@ public final class GmailClient: GmailAPI {
                                   query: Self.formatItems(format, metadataHeaders), priority: priority)
     }
 
-    public func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
+    public func getAttachment(messageID: String, attachmentID: String,
+                              priority: RequestPriority) async throws -> Data {
         let body: GmailMessagePartBody = try await get(.getAttachment, "messages/\(messageID)/attachments/\(attachmentID)",
-                                                       priority: .interactive)
+                                                       priority: priority)
         guard let encoded = body.data else {
             if body.size == 0 { return Data() }
             throw GmailError.decoding("attachment has no data")

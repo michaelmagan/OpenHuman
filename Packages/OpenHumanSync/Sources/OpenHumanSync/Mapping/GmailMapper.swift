@@ -216,6 +216,13 @@ enum GmailMapper {
         return batch
     }
 
+    // A draft's attachments. Why: a body part Gmail sent by attachment ID is listed as a file only for reading; sent
+    // with the draft, it would reach recipients as a stray attachment.
+    static func draftFiles(_ parsed: ParsedMessage) -> [ParsedAttachment] {
+        let pending = Set(parsed.pendingBodyParts.map(\.partID))
+        return parsed.attachments.filter { !pending.contains($0.partID) }
+    }
+
     static func remoteDraft(_ d: GmailDraft) throws -> RemoteDraftUpsert {
         guard let m = d.message else { throw GmailMapperError.missingField("drafts/\(d.id).message") }
         guard let thread = m.threadId else { throw GmailMapperError.missingField("drafts/\(d.id).message.threadId") }
@@ -236,7 +243,7 @@ enum GmailMapper {
             plainTextOnly = parsed.htmlBody == nil
         }
         let html = plainTextOnly ? "" : (parsed.htmlBody ?? textAsHTML(text ?? ""))
-        let attachments = parsed.attachments.map {
+        let attachments = draftFiles(parsed).map {
             DraftAttachment(filename: $0.filename, mimeType: $0.mimeType, size: $0.size, contentID: $0.contentID,
                             isInline: $0.isInline)
         }

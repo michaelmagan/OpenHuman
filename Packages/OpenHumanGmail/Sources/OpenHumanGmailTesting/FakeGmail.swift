@@ -322,7 +322,8 @@ public actor FakeGmail: GmailAPI {
         return results
     }
 
-    public func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
+    public func getAttachment(messageID: String, attachmentID: String,
+                              priority: RequestPriority) async throws -> Data {
         try await call(.getAttachment) {
             guard let data = messages[messageID]?.attachments[attachmentID] else {
                 throw GmailError.notFound("messages/\(messageID)/attachments/\(attachmentID)")

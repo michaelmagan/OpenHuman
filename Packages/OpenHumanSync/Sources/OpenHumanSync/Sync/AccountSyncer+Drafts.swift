@@ -52,11 +52,26 @@ extension AccountSyncer {
                 units += QuotaCost.units(.getDraft)
                 continue
             }
+            var draft = full
+            var partial = false
+            if let message = full.message {
+                let parts = BodyPartFetcher.requestable(message).count
+                calls += parts
+                units += QuotaCost.units(.getAttachment) * parts
+                do {
+                    draft.message = try await BodyPartFetcher.fill(message, api: api, priority: .sync, log: log,
+                                                                   account: account)
+                } catch let error as GmailError where !error.abortsFanOut {
+                    // Why: the draft keeps its text this time, and is read again on the next refresh
+                    partial = true
+                    log.notice("account \(account.rawValue): body of draft \(stub.id) deferred (\(Self.code(error)))")
+                }
+            }
             do {
-                let upsert = try GmailMapper.remoteDraft(full)
+                let upsert = try GmailMapper.remoteDraft(draft)
                 drafts.append(upsert)
-                cache[stub.id] = upsert
-                if let message = full.message {
+                if !partial { cache[stub.id] = upsert }
+                if let message = draft.message {
                     let inHorizon = (message.internalDateValue ?? .distantPast) >= horizon
                     messages.append(try GmailMapper.messageUpsert(message, includeBody: inHorizon))
                 }
