@@ -31,6 +31,21 @@ enum EventDetailActions {
         card.form != nil && card.rights.hasAnyEditable
     }
 
+    /// A card without a full form (a calendar that edits only title, place, notes and time) is edited in place, as
+    /// on the Mac: its fields turn into inputs with Save and Cancel.
+    static func editsInPlace(_ card: CalendarEventCard) -> Bool {
+        CalendarCardMode.make(card, userAskedToEdit: false) == .legacyEdit
+    }
+
+    /// The times the in-place editor shows: the end never goes before the start.
+    static func moved(_ card: CalendarEventCard, start: Date) -> CalendarEventCard {
+        var card = card
+        let length = max(card.end.timeIntervalSince(card.start), 15 * 60)
+        card.start = start
+        card.end = start.addingTimeInterval(length)
+        return card
+    }
+
     static func canDuplicate(_ card: CalendarEventCard) -> Bool {
         canEdit(card) && !card.event.id.isEmpty
     }

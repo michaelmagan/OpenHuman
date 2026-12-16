@@ -29,6 +29,28 @@ enum AvailabilityGrid {
         return out
     }
 
+    /// The row a vertical position falls on, given each row's frame top to bottom; a gap or a position past either end
+    /// counts for the nearest row, so a finger that slips off the grid keeps the stretch it has.
+    static func rowIndex(at y: CGFloat, frames: [CGRect]) -> Int? {
+        guard !frames.isEmpty else { return nil }
+        if let hit = frames.firstIndex(where: { y >= $0.minY && y < $0.maxY }) { return hit }
+        if y < frames[0].minY { return 0 }
+        if y >= frames[frames.count - 1].maxY { return frames.count - 1 }
+        return frames.indices.min { abs(frames[$0].midY - y) < abs(frames[$1].midY - y) }
+    }
+
+    /// The times a press-and-drag from one row to another hands to `CalendarSidebarModel.dragOffered`: the stretch
+    /// covers both rows and everything between, whichever way the finger moved. The start sits inside the pressed
+    /// row, so the model removes the stretch when that row was offered and offers it otherwise.
+    static func dragSpan(anchor: Int, current: Int, rows: [Row], step: TimeInterval) -> (from: Date, to: Date)? {
+        guard rows.indices.contains(anchor), rows.indices.contains(current) else { return nil }
+        let low = rows[min(anchor, current)].start
+        let high = rows[max(anchor, current)].start.addingTimeInterval(step)
+        if current >= anchor { return (low, high) }
+        // Dragging up: the pressed row is the last one, so the start is inside it, not at the top
+        return (high.addingTimeInterval(-1), low)
+    }
+
     static func dayTitle(_ day: Date, zone: TimeZone) -> String {
         day.formatted(Date.FormatStyle(timeZone: zone).weekday(.abbreviated).day())
     }
@@ -48,12 +70,27 @@ enum AvailabilityGrid {
     }
 }
 
+private struct RowFrames: PreferenceKey {
+    static let defaultValue: [Date: CGRect] = [:]
+    static func reduce(value: inout [Date: CGRect], nextValue: () -> [Date: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
+/// A press-and-drag across the rows: where it began and the row the finger is on now.
+private struct DragState: Equatable {
+    let anchor: Int
+    let current: Int
+}
+
 /// Free times for an email: pick the times offered, then put them in the draft.
 struct AvailabilitySheet: View {
     let phone: PhoneMail
     let session: ComposeSession.ID
     @State private var day: Date?
     @State private var addsZone = false
+    @State private var rowFrames: [Date: CGRect] = [:]
+    @GestureState private var drag: DragState?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.touch) private var theme
 
@@ -252,7 +289,7 @@ struct AvailabilitySheet: View {
         let days = CalendarAvailability.days(from: sidebar.now(), calendar: calendar, options: sidebar.shownAvailabilityOptions)
         let shown = day.flatMap { current in days.first { calendar.isDate($0, inSameDayAs: current) } } ?? days.first
         return VStack(alignment: .leading, spacing: theme.tokens.space2) {
-            Text("Tap a time to offer or remove it. Nothing is added to your calendar.")
+            Text("Tap a time to offer or remove it, or press and drag across times. Nothing is added to your calendar.")
                 .font(theme.caption).foregroundStyle(theme.textTertiary)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: theme.tokens.space2) {
@@ -272,8 +309,9 @@ struct AvailabilitySheet: View {
             if let shown {
                 let rows = AvailabilityGrid.rows(day: shown, options: sidebar.shownAvailabilityOptions,
                                                  offered: suggestion.offered, zone: sidebar.timeZone)
+                let previewed = drag.flatMap { dragRange($0) }
                 VStack(spacing: 2) {
-                    ForEach(rows) { row in
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                         let text = row.start.formatted(Date.FormatStyle(timeZone: sidebar.timeZone).hour().minute())
                         Button { sidebar.toggleOffered(at: row.start) } label: {
                             HStack {
@@ -288,17 +326,60 @@ struct AvailabilitySheet: View {
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .background(RoundedRectangle(cornerRadius: theme.tokens.radiusMD, style: .continuous)
                                 .fill(row.isOffered ? theme.accentSubtle : theme.sunken))
+                            .overlay(RoundedRectangle(cornerRadius: theme.tokens.radiusMD, style: .continuous)
+                                .stroke(theme.accent, lineWidth: previewed?.contains(index) == true ? 2 : 0))
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .background(GeometryReader { proxy in
+                            Color.clear.preference(key: RowFrames.self,
+                                                   value: [row.start: proxy.frame(in: .named(Self.gridSpace))])
+                        })
                         .accessibilityLabel(text)
                         .accessibilityValue(row.isOffered ? String(localized: "Offered") : String(localized: "Not offered"))
                         .accessibilityHint(row.isOffered ? String(localized: "Removes this time") : String(localized: "Offers this time"))
                     }
                 }
+                .coordinateSpace(name: Self.gridSpace)
+                .onPreferenceChange(RowFrames.self) { rowFrames = $0 }
+                .simultaneousGesture(dragGesture(sidebar, rows: rows))
                 .accessibilityIdentifier("availability.grid")
             }
         }
+    }
+
+    // MARK: Press and drag
+
+    private static let gridSpace = "availability.gridSpace"
+
+    private func orderedFrames(_ rows: [AvailabilityGrid.Row]) -> [CGRect]? {
+        let frames = rows.compactMap { rowFrames[$0.start] }
+        return frames.count == rows.count ? frames : nil
+    }
+
+    private func dragRange(_ state: DragState) -> ClosedRange<Int> {
+        min(state.anchor, state.current)...max(state.anchor, state.current)
+    }
+
+    // Why: a press first, so a plain swipe still scrolls the page and a tap still toggles one row
+    private func dragGesture(_ sidebar: CalendarSidebarModel, rows: [AvailabilityGrid.Row]) -> some Gesture {
+        let frames = orderedFrames(rows)
+        func state(_ value: SequenceGesture<LongPressGesture, DragGesture>.Value) -> DragState? {
+            guard let frames, case .second(true, let moving?) = value,
+                  let anchor = AvailabilityGrid.rowIndex(at: moving.startLocation.y, frames: frames),
+                  let current = AvailabilityGrid.rowIndex(at: moving.location.y, frames: frames) else { return nil }
+            return DragState(anchor: anchor, current: current)
+        }
+        let step = max(min(sidebar.shownAvailabilityOptions.step, 30 * 60), 15 * 60)
+        return LongPressGesture(minimumDuration: 0.25)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.gridSpace)))
+            .updating($drag) { value, current, _ in current = state(value) }
+            .onEnded { value in
+                guard let reached = state(value),
+                      let span = AvailabilityGrid.dragSpan(anchor: reached.anchor, current: reached.current, rows: rows,
+                                                           step: step) else { return }
+                sidebar.dragOffered(from: span.from, to: span.to)
+            }
     }
 
     // MARK: Text, checked line and stale line

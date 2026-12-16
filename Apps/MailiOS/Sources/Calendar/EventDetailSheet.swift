@@ -26,11 +26,21 @@ struct EventDetailSheet: View {
                 .navigationTitle("Event")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Close") { dismiss() }.accessibilityIdentifier("event.close")
-                    }
-                    if let card = window?.card, phase == .shown {
-                        ToolbarItem(placement: .primaryAction) { actionsMenu(card) }
+                    if let card = window?.card, phase == .shown, EventDetailActions.editsInPlace(card) {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { window?.closeCard() }.accessibilityIdentifier("event.cancel")
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Save") { Task { await window?.saveCard() } }.fontWeight(.semibold)
+                                .disabled(!card.hasChanges).accessibilityIdentifier("event.save")
+                        }
+                    } else {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Close") { dismiss() }.accessibilityIdentifier("event.close")
+                        }
+                        if let card = window?.card, phase == .shown {
+                            ToolbarItem(placement: .primaryAction) { actionsMenu(card) }
+                        }
                     }
                 }
                 .navigationDestination(isPresented: editing) {
@@ -46,6 +56,23 @@ struct EventDetailSheet: View {
         // Why: on the stack, not the root view, so pushing the editor does not close the card
         .onDisappear { leave() }
         .modifier(DetailDialogs(phone: phone))
+        .confirmationDialog(inPlaceScopeQuestion?.text ?? "", isPresented: inPlaceScopeShown, titleVisibility: .visible) {
+            // Why: these calendars change one event of a series at a time; the window answers "all" with a note
+            Button("This event") { Task { await window?.answerScope(.thisEvent) } }
+            Button("All events") { Task { await window?.answerScope(.allEvents) } }
+            Button("Cancel", role: .cancel) { Task { await window?.escape() } }
+        }
+    }
+
+    // The save question of an in-place edit; the editor's own form answers its question in its own dialog
+    private var inPlaceScopeQuestion: CalendarScopeQuestion? {
+        guard editor == nil, let window, let card = window.card, card.form == nil,
+              let question = window.scopeQuestion, question.action == .save else { return nil }
+        return question
+    }
+
+    private var inPlaceScopeShown: Binding<Bool> {
+        Binding(get: { inPlaceScopeQuestion != nil }, set: { _ in })
     }
 
     @ViewBuilder
@@ -59,7 +86,7 @@ struct EventDetailSheet: View {
                           close: { dismiss() })
         case .shown:
             if let window, let card = window.card {
-                EventDetailBody(phone: phone, window: window, card: card)
+                EventDetailBody(phone: phone, window: window, card: card, editsInPlace: EventDetailActions.editsInPlace(card))
             }
         }
     }
@@ -157,6 +184,7 @@ struct EventDetailBody: View {
     let phone: PhoneMail
     let window: CalendarWindowModel
     let card: CalendarEventCard
+    var editsInPlace = false
     @Environment(\.touch) private var theme
 
     private var details: CalendarEventDetails {
@@ -171,13 +199,25 @@ struct EventDetailBody: View {
         let details = details
         ScrollView {
             VStack(alignment: .leading, spacing: theme.tokens.space4) {
-                header(details)
+                if editsInPlace, card.canEditDetails { titleField } else { header(details) }
                 if !card.copies.isEmpty { copies }
-                whenRow(details)
+                if editsInPlace, card.canMove { timeFields } else { whenRow(details) }
                 if let link = details.joinLink { joinRow(link) }
-                if let place = details.location { placeRow(place) }
+                if editsInPlace, card.canEditDetails {
+                    locationField
+                } else if let place = details.location {
+                    placeRow(place)
+                }
                 if !details.guests.isEmpty { guestsSection(details) }
-                if let notes = details.notes { notesRow(notes) }
+                if editsInPlace, card.canEditDetails {
+                    notesField
+                } else if let notes = details.notes {
+                    notesRow(notes)
+                }
+                if editsInPlace, let reason = card.reason, !card.canMove || !card.canEditDetails {
+                    Text(verbatim: reason).font(theme.caption).foregroundStyle(theme.textSecondary)
+                        .accessibilityIdentifier("event.locked")
+                }
                 calendarRow(details)
                 answerSection(details)
                 if let note = card.note {
@@ -189,6 +229,53 @@ struct EventDetailBody: View {
             .padding(theme.tokens.space4)
         }
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    // MARK: Fields of an in-place edit
+
+    private func edited<Value>(_ path: WritableKeyPath<CalendarEventCard, Value>) -> Binding<Value> {
+        Binding(get: { (window.card ?? card)[keyPath: path] }, set: { window.card?[keyPath: path] = $0 })
+    }
+
+    private var startBinding: Binding<Date> {
+        Binding(get: { (window.card ?? card).start }, set: { start in
+            guard let current = window.card else { return }
+            window.card = EventDetailActions.moved(current, start: start)
+        })
+    }
+
+    private var titleField: some View {
+        TextField("Title", text: edited(\.title), axis: .vertical).font(theme.title)
+            .textFieldStyle(.roundedBorder).frame(minHeight: 44)
+            .accessibilityIdentifier("event.titleField")
+    }
+
+    private var timeFields: some View {
+        let zone = window.cardTimeZone
+        return VStack(alignment: .leading, spacing: theme.tokens.space2) {
+            DatePicker("Starts", selection: startBinding).environment(\.timeZone, zone)
+            DatePicker("Ends", selection: edited(\.end), in: (window.card ?? card).start...).environment(\.timeZone, zone)
+        }
+        .font(theme.body)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("event.timeFields")
+    }
+
+    private var locationField: some View {
+        Label { TextField("Location", text: edited(\.location)).font(theme.body) } icon: {
+            Image(systemName: "mappin.and.ellipse")
+        }
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("event.locationField")
+    }
+
+    private var notesField: some View {
+        TextEditor(text: edited(\.notes)).font(theme.snippet).frame(minHeight: 120)
+            .scrollContentBackground(.hidden)
+            .padding(theme.tokens.space2)
+            .background(RoundedRectangle(cornerRadius: theme.tokens.radiusMD, style: .continuous).fill(theme.sunken))
+            .accessibilityLabel("Agenda or notes")
+            .accessibilityIdentifier("event.notesField")
     }
 
     // MARK: Rows
