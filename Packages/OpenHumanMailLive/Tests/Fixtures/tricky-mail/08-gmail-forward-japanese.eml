@@ -1,0 +1,32 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: =?UTF-8?B?RndkOiDkvJrloLTjga7lpZHntIQ=?=
+Date: Tue, 01 Dec 2026 09:08:00 +0000
+Message-ID: <corpus-08@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="000000000000a1b2c3d4e5f608"
+
+--000000000000a1b2c3d4e5f608
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: base64
+
+5Lul5LiL44KS44GU6Kan44GP44Gg44GV44GE44CCCgotLS0tLS0tLS0tIOi7oumAgeOBleOCjOOB
+n+ODoeODg+OCu+ODvOOCuCAtLS0tLS0tLS0KRnJvbTogQ2Fyb2wgRXhhbXBsZSA8Y2Fyb2xAZXhh
+bXBsZS5uZXQ+CkRhdGU6IDIwMjblubQxMeaciDMw5pelKOaciCkgOTowMApTdWJqZWN0OiDkvJrl
+oLTjga7lpZHntIQKVG86IDxhbGljZUBleGFtcGxlLmNvbT4KCgrkvJrloLTjga7lpZHntITjga/n
+vbLlkI3muIjjgb/jgafjgZnjgIIK
+--000000000000a1b2c3d4e5f608
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: base64
+
+PGRpdiBkaXI9Imx0ciI+5Lul5LiL44KS44GU6Kan44GP44Gg44GV44GE44CCPGJyPjxicj48ZGl2
+IGNsYXNzPSJnbWFpbF9xdW90ZSI+PGRpdiBkaXI9Imx0ciIgY2xhc3M9ImdtYWlsX2F0dHIiPi0t
+LS0tLS0tLS0g6Lui6YCB44GV44KM44Gf44Oh44OD44K744O844K4IC0tLS0tLS0tLTxicj5Gcm9t
+OiA8c3Ryb25nIGNsYXNzPSJnbWFpbF9zZW5kZXJuYW1lIiBkaXI9ImF1dG8iPkNhcm9sIEV4YW1w
+bGU8L3N0cm9uZz4gPHNwYW4gZGlyPSJhdXRvIj4mbHQ7PGEgaHJlZj0ibWFpbHRvOmNhcm9sQGV4
+YW1wbGUubmV0Ij5jYXJvbEBleGFtcGxlLm5ldDwvYT4mZ3Q7PC9zcGFuPjxicj5EYXRlOiAyMDI2
+5bm0MTHmnIgzMOaXpSjmnIgpIDk6MDA8YnI+U3ViamVjdDog5Lya5aC044Gu5aWR57SEPGJyPlRv
+OiAmbHQ7PGEgaHJlZj0ibWFpbHRvOmFsaWNlQGV4YW1wbGUuY29tIj5hbGljZUBleGFtcGxlLmNv
+bTwvYT4mZ3Q7PGJyPjwvZGl2Pjxicj48YnI+PGRpdiBkaXI9Imx0ciI+5Lya5aC044Gu5aWR57SE
+44Gv572y5ZCN5riI44G/44Gn44GZ44CCPC9kaXY+PC9kaXY+PC9kaXY+Cg==
+--000000000000a1b2c3d4e5f608--

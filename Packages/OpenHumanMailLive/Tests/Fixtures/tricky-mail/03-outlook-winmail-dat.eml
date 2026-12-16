@@ -1,0 +1,22 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Proposal
+Date: Tue, 01 Dec 2026 09:03:00 +0000
+Message-ID: <corpus-03@example.com>
+MIME-Version: 1.0
+X-MS-TNEF-Correlator: <corpus-03-tnef@example.com>
+Content-Type: multipart/mixed; boundary="_tnef_boundary_"
+
+--_tnef_boundary_
+Content-Type: text/plain; charset="us-ascii"
+Content-Transfer-Encoding: 7bit
+
+Please see the attached proposal.
+
+--_tnef_boundary_
+Content-Type: application/ms-tnef; name="winmail.dat"
+Content-Disposition: attachment; filename="winmail.dat"
+Content-Transfer-Encoding: base64
+
+eJ8+IgAAAAAAAAAAAAAAAAAAAAAAAAAAc3ludGhldGljIHRuZWYgcGF5bG9hZA==
+--_tnef_boundary_--

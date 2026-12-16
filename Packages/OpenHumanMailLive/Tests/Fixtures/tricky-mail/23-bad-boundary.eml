@@ -1,0 +1,17 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Wrong boundary
+Date: Tue, 01 Dec 2026 09:23:00 +0000
+Message-ID: <corpus-23@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="declared-boundary"
+
+--actual-boundary
+Content-Type: text/plain; charset=us-ascii
+
+The body text survives a wrong boundary.
+--actual-boundary
+Content-Type: text/html; charset=us-ascii
+
+<p>The body text survives a wrong boundary.</p>
+--actual-boundary--

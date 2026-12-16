@@ -1,0 +1,37 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Fwd: Vertrag
+Date: Tue, 01 Dec 2026 09:06:00 +0000
+Message-ID: <corpus-06@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="000000000000a1b2c3d4e5f606"
+
+--000000000000a1b2c3d4e5f606
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+Siehe unten.
+
+---------- Weitergeleitete Nachricht ---------
+Von: Carol Example <carol@example.net>
+Date: Mo., 30. Nov. 2026 um 09:00 Uhr
+Subject: Vertrag
+To: <alice@example.com>
+
+
+Der Vertrag f=C3=BCr den Veranstaltungsort ist unterschrieben.
+
+--000000000000a1b2c3d4e5f606
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Siehe unten.<br><br><div class=3D"gmail_quote"><div dir=3D=
+"ltr" class=3D"gmail_attr">---------- Weitergeleitete Nachricht ---------<b=
+r>Von: <strong class=3D"gmail_sendername" dir=3D"auto">Carol Example</stron=
+g> <span dir=3D"auto">&lt;<a href=3D"mailto:carol@example.net">carol@exampl=
+e.net</a>&gt;</span><br>Date: Mo., 30. Nov. 2026 um 09:00 Uhr<br>Subject: V=
+ertrag<br>To: &lt;<a href=3D"mailto:alice@example.com">alice@example.com</a=
+>&gt;<br></div><br><br><div dir=3D"ltr">Der Vertrag f=C3=BCr den Veranstalt=
+ungsort ist unterschrieben.</div></div></div>
+
+--000000000000a1b2c3d4e5f606--

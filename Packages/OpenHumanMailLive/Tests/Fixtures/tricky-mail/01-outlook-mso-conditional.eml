@@ -1,0 +1,60 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Quarterly figures
+Date: Tue, 01 Dec 2026 09:01:00 +0000
+Message-ID: <corpus-01@example.com>
+MIME-Version: 1.0
+X-Mailer: Microsoft Outlook 16.0
+Content-Type: multipart/alternative; boundary="----=_NextPart_000_0001_01DA0000.00000000"
+
+This is a multi-part message in MIME format.
+
+------=_NextPart_000_0001_01DA0000.00000000
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Quarterly figures are ready for review.
+
+Open report: https://example.com/report
+
+Regards,
+Alice
+
+------=_NextPart_000_0001_01DA0000.00000000
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html xmlns:v=3D"urn:schemas-microsoft-com:vml" xmlns:o=3D"urn:schemas-micr=
+osoft-com:office:office" xmlns:w=3D"urn:schemas-microsoft-com:office:word">
+<head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=3Dutf=
+-8">
+<!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/></o:OfficeDo=
+cumentSettings></xml><![endif]-->
+<style><!--
+p.MsoNormal, li.MsoNormal, div.MsoNormal {margin:0cm; font-size:11.0pt; fon=
+t-family:"Calibri",sans-serif;}
+@page WordSection1 {size:612.0pt 792.0pt; margin:72.0pt 72.0pt 72.0pt 72.0p=
+t;}
+div.WordSection1 {page:WordSection1;}
+--></style></head>
+<body lang=3D"EN-US" link=3D"#0563C1" vlink=3D"#954F72" style=3D"word-wrap:=
+break-word">
+<div class=3D"WordSection1">
+<p class=3D"MsoNormal">Quarterly figures are ready for review.<o:p></o:p></=
+p>
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<!--[if mso]><v:roundrect xmlns:v=3D"urn:schemas-microsoft-com:vml" href=3D=
+"https://example.com/report" style=3D"height:40px;v-text-anchor:middle;widt=
+h:200px;" arcsize=3D"10%" fillcolor=3D"#1F4E79"><w:anchorlock/><center styl=
+e=3D"color:#ffffff;">Open report</center></v:roundrect><![endif]-->
+<!--[if !mso]><!--><a href=3D"https://example.com/report" style=3D"backgrou=
+nd-color:#1F4E79;color:#ffffff;display:inline-block;padding:10px 20px;text-=
+decoration:none">Open report</a><!--<![endif]-->
+<p class=3D"MsoNormal"><o:p>&nbsp;</o:p></p>
+<p class=3D"MsoNormal">Regards,<o:p></o:p></p>
+<p class=3D"MsoNormal">Alice<o:p></o:p></p>
+</div>
+</body>
+</html>
+
+------=_NextPart_000_0001_01DA0000.00000000--

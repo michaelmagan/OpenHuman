@@ -1,0 +1,21 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Signature logo
+Date: Tue, 01 Dec 2026 09:22:00 +0000
+Message-ID: <corpus-22@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel22"
+
+--rel22
+Content-Type: text/html; charset=utf-8
+
+<p>Signature logo test.</p><p><img src="cid:Image001.PNG@01DA0000.00000000" width="64" height="64"></p>
+--rel22
+Content-Type: image/png; name="image001.png"
+Content-Description: image001.png
+Content-Disposition: inline; filename="image001.png"
+Content-ID: <image001.png@01da0000.00000000>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=
+--rel22--

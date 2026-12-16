@@ -1,0 +1,36 @@
+From: Mail Delivery Subsystem <mailer-daemon@example.net>
+To: alice@example.com
+Subject: Delivery Status Notification (Failure)
+Date: Tue, 01 Dec 2026 09:15:00 +0000
+Message-ID: <corpus-15@example.net>
+Auto-Submitted: auto-replied
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status; boundary="dsn15"
+
+--dsn15
+Content-Type: text/plain; charset=us-ascii
+
+Delivery to the following recipient failed permanently:
+
+    nobody@example.invalid
+
+The recipient's domain does not exist.
+--dsn15
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.net
+
+Final-Recipient: rfc822; nobody@example.invalid
+Action: failed
+Status: 5.1.2
+--dsn15
+Content-Type: message/rfc822
+
+From: Alice Example <alice@example.com>
+To: nobody@example.invalid
+Subject: Quarterly plan
+Date: Tue, 01 Dec 2026 08:00:00 +0000
+Message-ID: <orig-15@example.com>
+
+Here is the quarterly plan.
+--dsn15--

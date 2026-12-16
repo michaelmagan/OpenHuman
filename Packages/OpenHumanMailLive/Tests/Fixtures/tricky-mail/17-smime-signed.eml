@@ -1,0 +1,31 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Payment approval
+Date: Tue, 01 Dec 2026 09:17:00 +0000
+Message-ID: <corpus-17@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="sig17"
+
+This is a cryptographically signed message in MIME format.
+
+--sig17
+Content-Type: multipart/alternative; boundary="alt17"
+
+--alt17
+Content-Type: text/plain; charset=utf-8
+
+Signed statement: the payment is approved.
+--alt17
+Content-Type: text/html; charset=utf-8
+
+<p>Signed statement: the payment is approved.</p>
+--alt17--
+
+--sig17
+Content-Type: application/pkcs7-signature; name="smime.p7s"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7s"
+Content-Description: S/MIME Cryptographic Signature
+
+MIIBAHN5bnRoZXRpYy1ub3QtYS1yZWFsLXNpZ25hdHVyZQ==
+--sig17--

@@ -1,0 +1,17 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Lunch
+Date: Tue, 01 Dec 2026 09:12:00 +0000
+Message-ID: <corpus-12@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="siblings12"
+
+--siblings12
+Content-Type: text/plain; charset=utf-8
+
+Lunch is at noon in the atrium.
+--siblings12
+Content-Type: text/html; charset=utf-8
+
+<html><body><p>Lunch is at noon in the atrium.</p></body></html>
+--siblings12--

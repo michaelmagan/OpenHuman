@@ -1,0 +1,41 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Agenda
+Date: Tue, 01 Dec 2026 09:04:00 +0000
+Message-ID: <corpus-04@example.com>
+MIME-Version: 1.0
+X-Mailer: Apple Mail (2.3826)
+Content-Type: multipart/alternative; boundary="Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000001"
+
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000001
+Content-Transfer-Encoding: 7bit
+Content-Type: text/plain; charset=us-ascii
+
+Here is the agenda for Thursday.
+
+<agenda.pdf>
+
+See you Thursday.
+
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000001
+Content-Type: multipart/mixed; boundary="Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000002"
+
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000002
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html; charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=us-ascii"></head><body style="word-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;"><div>Here is the agenda for Thursday.</div><div><br></div></body></html>
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000002
+Content-Disposition: inline; filename=agenda.pdf
+Content-Type: application/pdf; x-unix-mode=0644; name="agenda.pdf"
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKJSBzeW50aGV0aWMgYWdlbmRhCiUlRU9GCg==
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000002
+Content-Transfer-Encoding: 7bit
+Content-Type: text/html; charset=us-ascii
+
+<html><head><meta http-equiv="Content-Type" content="text/html; charset=us-ascii"></head><body style="word-wrap: break-word; -webkit-nbsp-mode: space; line-break: after-white-space;"><div><br></div><div>See you Thursday.</div></body></html>
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000002--
+
+--Apple-Mail=_0A1B2C3D-0000-4000-8000-000000000001--
