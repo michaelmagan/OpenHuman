@@ -198,7 +198,53 @@ import Testing
         #expect(editor.document == changed && f.pasteboard.copied == ["New words."])
     }
 
-    @Test func aDraftWithoutPicturesOrLinksIsReplacedAsBefore() async throws {
+    @Test func aBoldWordStaysBoldThroughARewrite() async throws {
+        let provider = rewriting(to: "Lunch at noon is fine.")
+        let f = AIFixture(providers: [provider])
+        await f.loaded()
+        let session = try #require(f.compose.openNew(placement: .modal))
+        let before = RichTextDocument(blocks: [.paragraph([.text("Lunch at ", []), .text("noon", .bold), .text(" works.", [])])])
+        let editor = RichFakeEditor(session: session, document: before)
+        let panel = try #require(f.env.ai?.togglePanel(session))
+        #expect(panel.parts != nil)
+        panel.instruction = "Improve writing"
+        panel.submit()
+        await eventually { panel.phase == .done }
+        panel.submit()
+        #expect(editor.document.blocks == [.paragraph([.text("Lunch at ", []), .text("noon", .bold), .text(" is fine.", [])])])
+        #expect(editor.edits == 1 && editor.plainReplacements == 0)
+        editor.undo()
+        #expect(editor.document == before, "undo brings back exactly what was there")
+    }
+
+    @Test func aListStaysAListThroughARewrite() async throws {
+        let provider = rewriting(to: "Please bring:\n- tickets\n- some snacks")
+        let f = AIFixture(providers: [provider])
+        await f.loaded()
+        let session = try #require(f.compose.openNew(placement: .modal))
+        let before = RichTextDocument(blocks: [
+            p("Bring:"), .list(ordered: false, items: [[.paragraph([.text("tickets", .bold)])], [p("snacks")]]),
+        ])
+        let editor = RichFakeEditor(session: session, document: before)
+        let panel = try #require(f.env.ai?.togglePanel(session))
+        #expect(panel.original == "Bring:\n- tickets\n- snacks", "the model sees plain list lines, not editor markers")
+        panel.instruction = "Shorten"
+        panel.submit()
+        await eventually { panel.phase == .done }
+
+        let request = try #require(provider.requests.last(where: { $0.task == .rewrite }))
+        #expect(request.untrusted.contains { $0.kind == .draft && $0.text == "Bring:\n- tickets\n- snacks" })
+
+        panel.submit()
+        #expect(editor.document.blocks == [
+            p("Please bring:"), .list(ordered: false, items: [[.paragraph([.text("tickets", .bold)])], [p("some snacks")]]),
+        ])
+        #expect(editor.edits == 1 && editor.plainReplacements == 0, "one edit, so one undo")
+        editor.undo()
+        #expect(editor.document == before)
+    }
+
+    @Test func aPlainDraftIsReplacedAsBefore() async throws {
         let provider = rewriting(to: "Short.")
         let f = AIFixture(providers: [provider])
         await f.loaded()

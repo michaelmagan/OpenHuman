@@ -2,6 +2,8 @@ import Foundation
 
 // A draft prepared for an AI rewrite. The model gets only the words. Pictures, quoted text, a typed "-- " signature
 // and link targets stay here and are put back around the new words, so a model can't lose, copy or invent them.
+// Bold, italic, underline and links go back on the words that survive, and lists the model returns as "- " or "1. "
+// lines become real lists again.
 public struct RewriteDraft: Sendable, Hashable {
     public typealias Block = RichTextDocument.Block
     public typealias Inline = RichTextDocument.Inline
@@ -14,6 +16,10 @@ public struct RewriteDraft: Sendable, Hashable {
     let spans: [Span]
     let leading: Int
     let trailing: Int
+    // The draft had a list, so list lines in the answer become a list again
+    let hasList: Bool
+    // The range starts inside a paragraph, so the first line of the answer continues it
+    let continuing: Bool
 
     struct Kept: Sendable, Hashable {
         var block: Block
@@ -21,6 +27,8 @@ public struct RewriteDraft: Sendable, Hashable {
         var after: Int
         var blankBefore = false
         var blankAfter = false
+        // A picture or quote that sat inside a list item goes back into the item it follows
+        var inList = false
     }
 
     struct Span: Sendable, Hashable {
@@ -30,19 +38,32 @@ public struct RewriteDraft: Sendable, Hashable {
         var marks: RichTextDocument.Marks
     }
 
-    // True when replacing the range with plain text would lose something
+    // True when replacing the range with plain text would lose something: pictures, quotes, a signature, links,
+    // mentions, formatted words or a list
     public var keepsParts: Bool {
-        !kept.isEmpty || !tail.isEmpty || spans.contains { $0.link != nil || $0.mention != nil }
+        !kept.isEmpty || !tail.isEmpty || hasList
+            || spans.contains { $0.link != nil || $0.mention != nil || !$0.marks.isEmpty }
     }
 
     public var hasWords: Bool { !lines.isEmpty }
 
     public var imageIDs: [String] { RichTextDocument(blocks: kept.map(\.block) + tail).inlineImageIDs }
 
-    public init(_ document: RichTextDocument) {
+    // `startsInsideParagraph` is true when the range begins after the start of a paragraph, such as a selection that
+    // starts inside a list item: that item's words are rewritten as a plain line that stays in the item
+    public init(_ document: RichTextDocument, startsInsideParagraph: Bool = false) {
         var blocks = document.blocks
         let leading = blocks.prefix { Self.isEmpty($0) }.count
         blocks.removeFirst(leading)
+        let continuing = startsInsideParagraph && leading == 0
+        if continuing, case .list(let ordered, let items, let start)? = blocks.first, let first = items.first {
+            var opened = first
+            if items.count > 1 {
+                let next = ordered ? (RichTextDocument.listStart(start, ordered: ordered) ?? 1) + 1 : nil
+                opened.append(.list(ordered: ordered, items: Array(items.dropFirst()), start: next))
+            }
+            blocks.replaceSubrange(0...0, with: opened)
+        }
         var tail: [Block] = []
         if let start = blocks.firstIndex(where: Self.isSignatureLine) {
             tail = Array(blocks[start...])
@@ -75,14 +96,17 @@ public struct RewriteDraft: Sendable, Hashable {
             case .paragraph, .list:
                 lastWasKept = false
                 skipBlank = false
-                var images: [Block] = []
-                let words = Self.wordsOnly(block, images: &images)
-                spans += Self.spans(in: words)
-                for line in Self.lines(of: Self.flatten(words)) {
-                    lines.append(line)
-                    if !line.trimmingCharacters(in: .whitespaces).isEmpty { nonBlank.append(Self.normalized(line)) }
+                // A list goes one item at a time, so a picture in an item is placed after that item's line
+                for (piece, inList) in Self.pieces(of: block) {
+                    var images: [Block] = []
+                    let words = Self.wordsOnly(piece, images: &images)
+                    spans += Self.spans(in: words)
+                    for line in Self.lines(of: Self.flatten(words)) {
+                        lines.append(line)
+                        if !line.trimmingCharacters(in: .whitespaces).isEmpty { nonBlank.append(Self.normalized(line)) }
+                    }
+                    for image in images { kept.append(Kept(block: image, after: nonBlank.count, inList: inList)) }
                 }
-                for image in images { kept.append(Kept(block: image, after: nonBlank.count)) }
             }
         }
         while lines.first == "" { lines.removeFirst() }
@@ -94,6 +118,20 @@ public struct RewriteDraft: Sendable, Hashable {
         self.spans = spans
         self.leading = leading
         self.trailing = trailing
+        self.hasList = blocks.contains { if case .list = $0 { return true } else { return false } }
+        self.continuing = continuing
+    }
+
+    // A list as one single-item list per item, numbered as in the whole list; any other block as itself
+    static func pieces(of block: Block) -> [(Block, Bool)] {
+        guard case .list(let ordered, let items, let start) = block, items.count > 1 else {
+            if case .list = block { return [(block, true)] }
+            return [(block, false)]
+        }
+        let first = RichTextDocument.listStart(start, ordered: ordered) ?? 1
+        return items.enumerated().map { n, item in
+            (Block.list(ordered: ordered, items: [item], start: ordered ? first + n : nil), true)
+        }
     }
 
     // The new words with everything kept put back: pictures and quotes next to the line they followed when that line
@@ -138,8 +176,10 @@ public struct RewriteDraft: Sendable, Hashable {
         }
 
         var body: [Block] = []
+        var keptInList: Set<Int> = []
         func emitKept(_ part: Kept, next: Block?) {
             if part.blankBefore, let last = body.last, !Self.isEmpty(last) { body.append(.paragraph([])) }
+            if part.inList { keptInList.insert(body.count) }
             body.append(part.block)
             if part.blankAfter, let next, !Self.isEmpty(next) { body.append(.paragraph([])) }
         }
@@ -154,6 +194,11 @@ public struct RewriteDraft: Sendable, Hashable {
                 body.append(out[index])
             }
         }
+        if hasList {
+            // Inside a paragraph, the first line continues it and can't open a list
+            let opening = continuing ? body.firstIndex(where: { !Self.isEmpty($0) }) : nil
+            body = Self.rebuildingLists(body, keptInList: keptInList, notAt: opening)
+        }
         while let last = body.last, Self.isEmpty(last) { body.removeLast() }
         while let first = body.first, Self.isEmpty(first) { body.removeFirst() }
 
@@ -164,6 +209,134 @@ public struct RewriteDraft: Sendable, Hashable {
         for _ in 0..<trailing { blocks += empty }
         blocks += tail
         return RichTextDocument(blocks: blocks)
+    }
+
+    enum ListLine {
+        case item(indent: Int, ordered: Bool, number: Int, inlines: [Inline])
+        case more([Inline])
+        case kept(Block)
+    }
+
+    // Runs of "- ", "* ", "• " or "1. " lines as lists, nested by indent; indented lines under an item continue it
+    static func rebuildingLists(_ blocks: [Block], keptInList: Set<Int>, notAt skipped: Int?) -> [Block] {
+        var out: [Block] = []
+        var i = 0
+        while i < blocks.count {
+            if i == skipped {
+                // A marker the model put on it is dropped: the line is already inside a list item
+                if case .item(_, _, _, let inlines)? = listLine(blocks[i]) {
+                    out.append(.paragraph(inlines))
+                } else {
+                    out.append(blocks[i])
+                }
+                i += 1
+                continue
+            }
+            guard let head = listLine(blocks[i]), case .item = head else {
+                out.append(blocks[i])
+                i += 1
+                continue
+            }
+            var run = [head]
+            i += 1
+            while i < blocks.count {
+                if keptInList.contains(i) {
+                    run.append(.kept(blocks[i]))
+                    i += 1
+                    continue
+                }
+                // A blank line between two items doesn't end the list
+                if isEmpty(blocks[i]), i + 1 < blocks.count, case .item? = listLine(blocks[i + 1]) {
+                    i += 1
+                    continue
+                }
+                guard let line = listLine(blocks[i]) else { break }
+                run.append(line)
+                i += 1
+            }
+            var at = 0
+            while at < run.count {
+                if case .item(let indent, _, _, _) = run[at] {
+                    out.append(listBlock(run, at: &at, indent: indent))
+                } else {
+                    if case .kept(let block) = run[at] { out.append(block) }
+                    if case .more(let inlines) = run[at] { out.append(.paragraph(inlines)) }
+                    at += 1
+                }
+            }
+        }
+        return out
+    }
+
+    static func listBlock(_ run: [ListLine], at: inout Int, indent base: Int) -> Block {
+        var ordered = false
+        var first = 1
+        if case .item(_, let o, let number, _) = run[at] {
+            ordered = o
+            first = number
+        }
+        var items: [[Block]] = []
+        loop: while at < run.count {
+            switch run[at] {
+            case .item(let indent, let o, _, let inlines):
+                if items.isEmpty || (indent == base && o == ordered) {
+                    items.append([.paragraph(inlines)])
+                    at += 1
+                } else if indent > base {
+                    let nested = listBlock(run, at: &at, indent: indent)
+                    items[items.count - 1].append(nested)
+                } else {
+                    break loop
+                }
+            case .more(let inlines):
+                if case .paragraph(let previous)? = items[items.count - 1].last {
+                    items[items.count - 1][items[items.count - 1].count - 1] = .paragraph(previous + [Inline.lineBreak] + inlines)
+                } else {
+                    items[items.count - 1].append(.paragraph(inlines))
+                }
+                at += 1
+            case .kept(let block):
+                items[items.count - 1].append(block)
+                at += 1
+            }
+        }
+        return .list(ordered: ordered, items: items, start: RichTextDocument.listStart(first, ordered: ordered))
+    }
+
+    // A line of the answer as a list item, a continuation (indented, no marker) or nil for an ordinary line
+    static func listLine(_ block: Block) -> ListLine? {
+        guard case .paragraph(let inlines) = block, case .text(let text, _)? = inlines.first, !isEmpty(block) else {
+            return nil
+        }
+        let indent = text.prefix { $0 == " " }.count
+        let rest = text.dropFirst(indent)
+        if let found = marker(atStartOf: rest), ComposeSerializer.text(inlines).count > indent + found.length {
+            return .item(indent: indent, ordered: found.ordered, number: found.number,
+                         inlines: dropping(indent + found.length, from: inlines))
+        }
+        guard indent > 0 else { return nil }
+        return .more(dropping(indent, from: inlines))
+    }
+
+    static func marker(atStartOf text: Substring) -> (ordered: Bool, number: Int, length: Int)? {
+        let chars = Array(text.prefix(5))
+        guard chars.count >= 2 else { return nil }
+        if ["-", "*", "\u{2022}"].contains(chars[0]) {
+            return chars[1] == " " ? (false, 1, 2) : nil
+        }
+        let digits = chars.prefix { $0.isASCII && $0.isNumber }.count
+        guard (1...3).contains(digits), chars.count >= digits + 2, chars[digits] == ".", chars[digits + 1] == " ",
+              let number = Int(String(chars[0..<digits])), number >= 1 else { return nil }
+        return (true, number, digits + 2)
+    }
+
+    // The inlines without their first `count` characters, which are all in the first text run
+    static func dropping(_ count: Int, from inlines: [Inline]) -> [Inline] {
+        guard case .text(let text, let marks)? = inlines.first, text.count >= count else { return inlines }
+        let rest = String(text.dropFirst(count))
+        var out: [Inline] = rest.isEmpty ? [] : [.text(rest, marks)]
+        out += inlines.dropFirst()
+        return out
     }
 
     // Where a kept part goes: the gap before output block `gap`, and the row it was matched to
