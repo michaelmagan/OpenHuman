@@ -289,6 +289,10 @@ public final class SystemCenter {
     }
 
     public func handle(_ notice: AppEngineNotice) async {
+        if case .scheduledSendHeldOpen(let draft) = notice {
+            // Only the composer that holds the draft can offer Send now and Show draft
+            environment.composeIfStarted?.scheduledSendHeldOpen(draft)
+        }
         if let notifications {
             await notifications.handle(notice)
             return

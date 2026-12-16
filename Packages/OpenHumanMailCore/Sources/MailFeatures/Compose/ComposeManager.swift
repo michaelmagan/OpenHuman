@@ -42,6 +42,8 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored var goingOut: [UUID: HeldSend] = [:]
     @ObservationIgnored var undoingSends: Set<UUID> = []
     @ObservationIgnored var reportsStoppedForUndo: Set<UUID> = []
+    // The notice for each draft whose due scheduled send waits for its open composer
+    @ObservationIgnored var heldOpenNotices: [DraftKey: Toast.ID] = [:]
     @ObservationIgnored var sendsStarting: Set<UUID> = []
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
     @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
@@ -327,7 +329,7 @@ public final class ComposeManager: ActionPresenting {
         if session.placement == .window { openWindow?(session) }
     }
 
-    private func bringForward(_ session: ComposeSession) {
+    func bringForward(_ session: ComposeSession) {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
         sessions.remove(at: index)
         sessions.append(session)
@@ -418,6 +420,7 @@ public final class ComposeManager: ActionPresenting {
     func updateOpenDrafts() {
         let ids = sessions.compactMap { $0.draftKey?.rawValue }
         if router.openDraftIDs != ids { router.openDraftIDs = ids }
+        dropHeldOpenNotices()
     }
 
     private func makeSession(account: Account, mode: DraftMode, thread: ThreadKey?,

@@ -187,6 +187,111 @@ import Testing
         #expect(f.store.sentMessages.isEmpty)
     }
 
+    @Test func discardWhileTheStoreTakesTheSendCancelsItAndDiscards() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        #expect(await f.run(.reply))
+        let session = try #require(f.compose.windowSession)
+        await session.settle()
+        let key = try #require(session.draftKey)
+        session.updateBody(doc("Not meant to go"))
+        let checkpoint = Checkpoint()
+        f.recorder.holdSends(at: checkpoint)
+
+        guard case .started(let sending) = f.compose.send(session) else {
+            Issue.record("expected the send to start")
+            return
+        }
+        await checkpoint.arrived()
+        #expect(f.store.heldSendCount == 1, "the store already has the send")
+        #expect(await f.run(.discardDraft, in: session))
+        checkpoint.release()
+        await sending.value
+        #expect(f.recorder.calls.contains("cancelSend"), "the send, still in its undo window, is cancelled")
+        #expect(f.store.heldSendCount == 0 && f.compose.heldSendCount == 0)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Reply sent") })
+
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(f.recorder.calls.contains("discardDraft"))
+        #expect(await f.draftRow(key) == nil)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Couldn't discard") })
+        #expect(f.store.sentMessages.isEmpty)
+    }
+
+    @Test func aDueSendHeldForItsOpenComposerPostsOneNoticeAndItsSendNowSendsWithAnUndoWindow() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) }
+
+        f.compose.scheduledSendHeldOpen(draft.id)
+        f.compose.scheduledSendHeldOpen(draft.id)
+        let waiting = f.env.notices.toasts.filter { $0.message.hasSuffix("It's waiting because its draft is open.") }
+        #expect(waiting.count == 1, "one notice for the hold")
+        let notice = try #require(waiting.first)
+        #expect(notice.message.hasPrefix("Scheduled message to "))
+        #expect(notice.actionTitle == "Send now" && notice.secondaryActionTitle == "Show draft")
+        #expect(notice.expiresAt == nil, "it stays until acted on or the composer closes")
+
+        await f.env.notices.activate(notice.id)
+        await soon { f.compose.heldSendCount == 1 }
+        #expect(!session.isOpen)
+        #expect(f.store.heldSendCount == 1, "sent through the composer, inside the normal undo window")
+        #expect(await f.draftRow(draft.id)?.status == .sending)
+    }
+
+    @Test func theHeldOpenNoticeGoesWhenItsComposerCloses() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) }
+
+        f.compose.scheduledSendHeldOpen(draft.id)
+        #expect(f.toasts.contains { $0.hasSuffix("It's waiting because its draft is open.") })
+        f.compose.close(session)
+        #expect(!f.toasts.contains { $0.hasSuffix("It's waiting because its draft is open.") })
+        #expect(!f.recorder.calls.contains("send"))
+    }
+
+    @Test func cancellingASendLaterTheSchedulerJustTookSaysItIsTooLate() async throws {
+        let (f, _) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+        let store = f.store
+        let key = draft.id
+        f.recorder.beforeCancellingSchedules { _ = try? await store.send(key, undoWindow: .zero) }
+
+        guard case .started(let cancelling) = f.compose.cancelScheduledSend(in: thread) else {
+            Issue.record("expected the cancel to start")
+            return
+        }
+        await cancelling.value
+        #expect(f.postedToasts.contains(ComposeManager.tooLateToCancelText))
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Send later canceled") })
+    }
+
+    @Test func deleteInDraftsSaysSoWhenTheSchedulerTookTheDraftFirst() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+
+        f.compose.deleteDrafts(in: [thread], applyLocally: { {} })
+        await soon { registry.isOpen(draft.id) }
+        await f.toast("Deleted draft")
+        // The scheduler's pass read the draft before the hold and sends it anyway
+        _ = try await f.store.send(draft.id, undoWindow: .zero)
+        f.discardGate.release()
+        await soon { f.recorder.calls.contains("discardDrafts") }
+        await f.compose.settle()
+        #expect(f.postedToasts.contains("One draft wasn't deleted: it was already on its way."))
+        #expect(await f.draftRow(draft.id)?.status == .sending)
+    }
+
     @Test func undoRightAfterTheUndoWindowEndsStillCancelsTheSend() async throws {
         let f = ComposeFixture()
         await f.loaded()

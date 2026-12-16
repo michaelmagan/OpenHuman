@@ -3,10 +3,12 @@ import MailModel
 
 struct PendingThreadDiscard {
     let threads: [ThreadKey]
-    let sessions: [ComposeSession]
+    var sessions: [ComposeSession]
     let restore: @MainActor () -> Void
     // The drafts kept claimed from the scheduler until the delete is stored or undone
     var holds: [DraftKey] = []
+    // The scheduled drafts found in these conversations; one the scheduler sent anyway is reported, not called deleted
+    var scheduledDrafts: [DraftKey] = []
 }
 
 extension ComposeManager {
@@ -66,6 +68,7 @@ extension ComposeManager {
                 }.map(\.id)
             }
             guard let self, self.pendingThreadDiscards[id] != nil else { return }
+            self.pendingThreadDiscards[id]?.scheduledDrafts = found
             let held = Set(self.pendingThreadDiscards[id]?.holds ?? [])
             for key in found where !held.contains(key) {
                 if let hold = self.holdDraft(key) { self.pendingThreadDiscards[id]?.holds.append(hold) }
@@ -93,6 +96,20 @@ extension ComposeManager {
             return
         }
         for key in pending.sessions.compactMap(\.draftKey) { recovery.remove(key) }
+        await reportDraftsAlreadyGoing(Set(pending.scheduledDrafts + pending.holds))
+    }
+
+    // Why: the store leaves a draft that is already going out alone, so "Deleted draft" was not true for it
+    private func reportDraftsAlreadyGoing(_ keys: Set<DraftKey>) async {
+        var going = 0
+        for key in keys {
+            if await isOnItsWay(key) { going += 1 }
+        }
+        guard going > 0 else { return }
+        let text = going == 1
+            ? String(localized: "One draft wasn't deleted: it was already on its way.")
+            : String(localized: "\(going) drafts weren't deleted: they were already on their way.")
+        environment.notices.post(text, style: .info, duration: NoticeCenter.infoDuration)
     }
 
     func undoDeletingDrafts(_ id: UUID) {

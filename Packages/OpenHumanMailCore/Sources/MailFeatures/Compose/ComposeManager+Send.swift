@@ -76,15 +76,20 @@ extension ComposeManager {
         let intentWrite: Task<Void, Never>?
         do {
             token = try await commands.send(key, undoWindow: .seconds(seconds))
-            intentWrite = await rememberSendReminder(of: session, draft: key)
         } catch {
             session.expectsDraftGone = false
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't send. \(detail)"), offersSendAgain: true)
             return
         }
+        // Why: the composer stays open until `hide` below, so Discard or Delete can still be pressed during each wait
+        // from here on. Each check lets the discard win while the send can still be cancelled
+        if await yieldsToDiscard(session, token: token, commands: commands) { return }
+        intentWrite = await rememberSendReminder(of: session, draft: key)
+        if await yieldsToDiscard(session, token: token, commands: commands, intentWrite: intentWrite) { return }
         var earlier: Set<MessageKey> = []
         if let thread = session.thread { earlier = await knownMessages(in: thread) }
+        if await yieldsToDiscard(session, token: token, commands: commands, intentWrite: intentWrite) { return }
         addOutgoing(session, earlier: earlier)
         hide(session)
         returnToList(after: session)
@@ -106,6 +111,69 @@ extension ComposeManager {
     private func stillSending(_ session: ComposeSession) -> Bool {
         pendingDiscards[session.id] == nil && held[session.id] == nil
             && !pendingThreadDiscards.values.contains { $0.sessions.contains { $0 === session } }
+    }
+
+    // A discard or delete pressed after the send was stored owns the draft. The send is still inside its undo window,
+    // so it is cancelled and the discard then finishes on a plain draft. Returns true when the send was given up.
+    // With no undo window the cancel can come too late: the message is going out, so the discard gives way instead
+    // and never reports "Couldn't discard" for a message already sent
+    private func yieldsToDiscard(_ session: ComposeSession, token: SendToken, commands: any MailCommanding,
+                                 intentWrite: Task<Void, Never>? = nil) async -> Bool {
+        guard !stillSending(session) else { return false }
+        if (try? await commands.cancelSend(token)) == true {
+            await intentWrite?.value
+            if intentWrite != nil { forgetSendReminder(token.draft) }
+            session.expectsDraftGone = false
+            return true
+        }
+        giveUpDiscards(of: session)
+        return false
+    }
+
+    private func giveUpDiscards(of session: ComposeSession) {
+        if let pending = pendingDiscards.removeValue(forKey: session.id) { releaseDraft(pending.hold) }
+        for (id, pending) in pendingThreadDiscards where pending.sessions.contains(where: { $0 === session }) {
+            pendingThreadDiscards[id]?.sessions.removeAll { $0 === session }
+        }
+    }
+
+    // Why: a due scheduled draft waits while its composer is open, which a person away from that window can't see. The
+    // notice says so and offers both ways out; it goes when the composer no longer has the draft
+    func scheduledSendHeldOpen(_ key: DraftKey) {
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        if let shown = heldOpenNotices[key], environment.notices.toasts.contains(where: { $0.id == shown }) { return }
+        let who = Self.recipientSummary(session.allRecipients)
+        heldOpenNotices[key] = environment.notices.post(
+            String(localized: "Scheduled message to \(who) is due. It's waiting because its draft is open."),
+            style: .info, actionTitle: String(localized: "Send now"), duration: nil,
+            secondary: NoticeCenter.Choice(String(localized: "Show draft")) { [weak self] in self?.showHeldOpenDraft(key) },
+            action: { [weak self] in self?.sendHeldOpenDraft(key) })
+    }
+
+    private func showHeldOpenDraft(_ key: DraftKey) {
+        heldOpenNotices[key] = nil
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        showPlace(of: session)
+        bringForward(session)
+    }
+
+    // The composer's own send: its save, its checks and the normal undo window all apply
+    private func sendHeldOpenDraft(_ key: DraftKey) {
+        heldOpenNotices[key] = nil
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        showPlace(of: session)
+        bringForward(session)
+        perform(.send, in: session)
+    }
+
+    // A held-open notice goes once no open composer has its draft
+    func dropHeldOpenNotices() {
+        guard !heldOpenNotices.isEmpty else { return }
+        let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
+        for (key, toast) in heldOpenNotices where !open.contains(key) {
+            heldOpenNotices[key] = nil
+            environment.notices.dismiss(toast)
+        }
     }
 
     static func recipientSummary(_ recipients: [EmailAddress]) -> String {
@@ -502,6 +570,13 @@ extension ComposeManager {
 
     static let restoreLead: TimeInterval = 60
 
+    static let tooLateToCancelText = String(localized: "Too late to cancel: the message is already on its way.")
+
+    func isOnItsWay(_ key: DraftKey) async -> Bool {
+        let row = await Self.first(environment.data.draft(key)) ?? nil
+        return row?.status == .sending || row?.status == .sent
+    }
+
     static let tooSoonText = String(localized: "Pick a time at least a minute from now.")
 
     static let ifNoReplySuffix = String(localized: " if no reply")
@@ -519,6 +594,12 @@ extension ComposeManager {
             }
             do {
                 try await commands.cancelScheduledSend(row.id)
+                // The scheduler may have taken it after the lookup; the store then leaves it going out
+                if await self.isOnItsWay(row.id) {
+                    self.environment.notices.post(Self.tooLateToCancelText, style: .info,
+                                                  duration: NoticeCenter.infoDuration)
+                    return
+                }
                 self.forgetSending(draft: row.id)
                 self.push("Send later canceled", .reschedule(draft: row.id.rawValue, to: at, condition: row.sendCondition),
                           threads: [thread])

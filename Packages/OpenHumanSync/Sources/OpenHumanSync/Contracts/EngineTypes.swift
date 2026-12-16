@@ -111,6 +111,8 @@ public enum EngineEvent: Sendable {
     case sendInterrupted(DraftID)
     case scheduledSendNeedsConfirmation(DraftID)
     case scheduledSendCancelledByReply(DraftID)
+    /// A due scheduled send waits because a composer has its draft open.
+    case scheduledSendHeldOpen(DraftID)
     case snoozeWoke(ThreadRef, overdueBy: Duration)
     case reminderFired(ThreadRef, overdueBy: Duration)
     case schedulerDegraded(ScheduleKind, String)
