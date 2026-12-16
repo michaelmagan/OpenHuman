@@ -112,7 +112,7 @@ CREATE TABLE importance_rules (
   split_id    TEXT REFERENCES splits(split_id) ON DELETE CASCADE, -- exempt_from_split only; NULL = every split but the importance split
   source      TEXT NOT NULL DEFAULT 'user' CHECK (source IN ('user','ai')),
   created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL, sync_id TEXT,
   CHECK (split_id IS NULL OR (effect = 'exempt_from_split' AND account_id IS NOT NULL))
 );
 
@@ -316,7 +316,7 @@ CREATE TABLE snippets (
   last_used_at    INTEGER,
   created_at      INTEGER NOT NULL,
   updated_at      INTEGER NOT NULL
-, to_json TEXT NOT NULL DEFAULT '[]', cc_json TEXT NOT NULL DEFAULT '[]', bcc_json TEXT NOT NULL DEFAULT '[]', attachments_json TEXT NOT NULL DEFAULT '[]');
+, to_json TEXT NOT NULL DEFAULT '[]', cc_json TEXT NOT NULL DEFAULT '[]', bcc_json TEXT NOT NULL DEFAULT '[]', attachments_json TEXT NOT NULL DEFAULT '[]', sync_id TEXT);
 
 -- table snoozes
 CREATE TABLE snoozes (
@@ -341,7 +341,7 @@ CREATE TABLE splits (
   enabled     INTEGER NOT NULL DEFAULT 1,
   role        TEXT CHECK (role IS NULL OR role = 'important'), -- 'important' = the importance split ("Primary", 5.5.2)
   created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL, sync_id TEXT,
   UNIQUE (account_id, name)
 );
 
@@ -481,6 +481,9 @@ CREATE UNIQUE INDEX importance_rules_key ON importance_rules (
   COALESCE(account_id, 0), kind, value, source,
   CASE effect WHEN 'exempt_from_split' THEN 'x:' || COALESCE(split_id, '*') ELSE 'i' END);
 
+-- index importance_rules_sync_id
+CREATE UNIQUE INDEX importance_rules_sync_id ON importance_rules (sync_id);
+
 -- index messages_body_stored
 CREATE INDEX messages_body_stored ON messages (account_id, body_state) WHERE body_state = 2;
 
@@ -529,11 +532,17 @@ CREATE INDEX reminders_due ON reminders (state, due_at);
 -- index reminders_one_active
 CREATE UNIQUE INDEX reminders_one_active ON reminders (tid) WHERE state = 'active';
 
+-- index snippets_sync_id
+CREATE UNIQUE INDEX snippets_sync_id ON snippets (sync_id);
+
 -- index snoozes_due
 CREATE INDEX snoozes_due ON snoozes (status, wake_at);
 
 -- index splits_one_importance
 CREATE UNIQUE INDEX splits_one_importance ON splits (account_id) WHERE role = 'important';
+
+-- index splits_sync_id
+CREATE UNIQUE INDEX splits_sync_id ON splits (sync_id);
 
 -- index sync_log_recent
 CREATE INDEX sync_log_recent ON sync_log (account_id, started_at DESC);
@@ -565,6 +574,16 @@ CREATE TRIGGER message_search_docs_au AFTER UPDATE ON message_search_docs BEGIN
   VALUES ('delete', OLD.mid, OLD.subject, OLD.participants, OLD.body, OLD.attachment_names);
   INSERT INTO messages_fts (rowid, subject, participants, body, attachment_names)
   VALUES (NEW.mid, NEW.subject, NEW.participants, NEW.body, NEW.attachment_names);
+END;
+
+-- trigger snippets_sync_id_ai
+CREATE TRIGGER snippets_sync_id_ai AFTER INSERT ON snippets WHEN NEW.sync_id IS NULL BEGIN
+  UPDATE snippets SET sync_id = NEW.snippet_id WHERE snippet_id = NEW.snippet_id;
+END;
+
+-- trigger splits_sync_id_ai
+CREATE TRIGGER splits_sync_id_ai AFTER INSERT ON splits WHEN NEW.sync_id IS NULL BEGIN
+  UPDATE splits SET sync_id = NEW.split_id WHERE split_id = NEW.split_id;
 END;
 
 -- trigger thread_labels_ad

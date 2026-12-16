@@ -243,14 +243,14 @@ enum ImportanceRuleWriter {
         d.effect == .exemptFromSplit ? "x:" + (d.splitID?.rawValue ?? "*") : "i"
     }
 
-    static func add(_ definition: ImportanceRuleDefinition, in db: Database) throws -> ImportanceRuleReceipt {
+    static func add(_ definition: ImportanceRuleDefinition, syncID: String? = nil, in db: Database) throws -> ImportanceRuleReceipt {
         let d = try validate(definition, in: db)
         let collisions = try colliding(d, in: db)
         if let same = collisions.first(where: { $0.definition == d }) {
             return ImportanceRuleReceipt(ruleIDs: [same.id], undo: nil)
         }
         for rule in collisions { try deleteRow(rule.id, in: db) }
-        let rule = try insertNew(d, createdAt: nowMillis(), in: db)
+        let rule = try insertNew(d, createdAt: nowMillis(), syncID: syncID, in: db)
         try reevaluate(accounts: Set([d.accountID] + collisions.map(\.definition.accountID)), in: db)
         return ImportanceRuleReceipt(ruleIDs: [rule.id], undo: ImportanceRuleEdit(insert: collisions, delete: [rule]))
     }
@@ -398,24 +398,28 @@ enum ImportanceRuleWriter {
             && millis(a.updatedAt) == millis(b.updatedAt)
     }
 
-    private static func insertNew(_ d: ImportanceRuleDefinition, createdAt: Int64, in db: Database) throws -> ImportanceRule {
+    private static func insertNew(_ d: ImportanceRuleDefinition, createdAt: Int64, syncID: String? = nil,
+                                  in db: Database) throws -> ImportanceRule {
         let now = nowMillis()
+        let syncID = try syncID ?? ImportanceRuleSyncID.unused(for: d, in: db)
         try db.execute(sql: """
-            INSERT INTO importance_rules (account_id, kind, value, effect, split_id, source, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO importance_rules (account_id, kind, value, effect, split_id, source, sync_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [d.accountID?.rawValue, d.kind.rawValue, d.value, d.effect.rawValue, d.splitID?.rawValue,
-                             d.source.rawValue, createdAt, now])
+                             d.source.rawValue, syncID, createdAt, now])
         return ImportanceRule(id: ImportanceRuleID(rawValue: db.lastInsertedRowID), definition: d, createdAt: date(createdAt),
                               updatedAt: date(now))
     }
 
     private static func insertExact(_ rule: ImportanceRule, in db: Database) throws {
         let d = rule.definition
+        // The model carries no sync id, so a restored rule gets the id its content derives (or a random one if taken)
+        let syncID = try ImportanceRuleSyncID.unused(for: d, in: db)
         try db.execute(sql: """
-            INSERT INTO importance_rules (rule_rid, account_id, kind, value, effect, split_id, source, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO importance_rules (rule_rid, account_id, kind, value, effect, split_id, source, sync_id, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [rule.id.rawValue, d.accountID?.rawValue, d.kind.rawValue, d.value, d.effect.rawValue,
-                             d.splitID?.rawValue, d.source.rawValue, millis(rule.createdAt), millis(rule.updatedAt)])
+                             d.splitID?.rawValue, d.source.rawValue, syncID, millis(rule.createdAt), millis(rule.updatedAt)])
     }
 
     private static func deleteRow(_ id: ImportanceRuleID, in db: Database) throws {

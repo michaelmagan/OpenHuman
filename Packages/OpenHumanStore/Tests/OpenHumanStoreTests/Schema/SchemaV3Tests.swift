@@ -91,7 +91,13 @@ private func indexNames(_ db: Database) throws -> [String] {
             try db.execute(sql: "DROP TABLE pending_operations")
             for statement in v2QueueSQL { try db.execute(sql: statement) }
             try db.execute(sql: "PRAGMA foreign_keys = ON")
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v3', 'v4')")
+            // Schema v5 added a sync id column, two triggers and unique indexes
+            for trigger in ["splits_sync_id_ai", "snippets_sync_id_ai"] { try db.execute(sql: "DROP TRIGGER IF EXISTS \(trigger)") }
+            for index in ["splits_sync_id", "snippets_sync_id", "importance_rules_sync_id"] {
+                try db.execute(sql: "DROP INDEX IF EXISTS \(index)")
+            }
+            for table in ["splits", "snippets", "importance_rules"] { try db.execute(sql: "ALTER TABLE \(table) DROP COLUMN sync_id") }
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v3', 'v4', 'v5')")
             for name in v3Indexes { try db.execute(sql: "DROP INDEX IF EXISTS \(name)") }
         }
         #expect(try file.read(indexNames).isEmpty, "the file is now a v2 store")
@@ -103,7 +109,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.read(indexNames) == v3Indexes)
         #expect(try again.read(facts) == before)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4"])
+        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4", "v5"])
         #expect(try again.accounts().map(\.email).sorted() == ["user0@example.com", "user1@example.com"])
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")
