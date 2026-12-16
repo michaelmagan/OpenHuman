@@ -16,6 +16,8 @@ let package = Package(
         .package(path: "../OpenHumanCore"),
         .package(path: "../OpenHumanLinks"),
         .package(path: "../OpenHumanAI"),
+        // Why: NestingLimiter replays the SwiftSoup 2.14.1 tree builder; before any upgrade, NestingLimiterParseTests
+        // must pass against the new version
         .package(url: "https://github.com/scinfu/SwiftSoup.git", exact: "2.14.1"),
     ],
     targets: [

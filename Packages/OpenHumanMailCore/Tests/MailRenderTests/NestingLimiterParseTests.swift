@@ -38,6 +38,8 @@ private func limitedDepth(_ html: String) throws -> Int {
         r("<div><script><!--<script></script></div></script>"), r("<!-- --!><div>"), r("<![CDATA[</div>]]><div>"),
         "<head><noscript>" + r("<li><ul>", 100) + "</noscript></head><body>" + r(r("<span>", 40) + "<li>", 20),
         r("<span>", 80) + r("<a href=x><object><a href=y>"),
+        r("<table><object></table>", 2_000), r("<table><object></table>", 1_000) + r("<i>x", 2_000),
+        r("<p><font face=\"Times &amp; Co\">x</p>", 100), r("<p><font face=Arial nowrap>x</p>", 100),
     ]
     for html in inputs {
         #expect(try limitedDepth(html) <= 2 * depthLimit, "\(html.prefix(80))")
@@ -65,5 +67,36 @@ private func limitedDepth(_ html: String) throws -> Int {
         }
         let html = (seed % 3 == 0 ? "" : "x") + String(repeating: unit, count: 250)
         #expect(try limitedDepth(html) <= 2 * depthLimit, "\(unit.debugDescription)")
+    }
+}
+
+private func links(_ html: String) throws -> [String] {
+    try SwiftSoup.parse(html).select("a[href]").array().map { try $0.attr("href") }
+}
+
+@Test func markerFloodsAreLimitedCorrectly() throws {
+    let markers = String(repeating: "<table><object></table>", count: (4 << 20) / 23)
+    let flood = NestingLimiter.limit(markers, maxDepth: 200, maxTableDepth: 24)
+    #expect(!flood.changed, "closed tables never nest")
+    let half = String(repeating: "<table><object></table>", count: (2 << 20) / 23)
+        + String(repeating: "<i>x", count: (2 << 20) / 4)
+    let mixed = NestingLimiter.limit(half, maxDepth: 200, maxTableDepth: 24)
+    #expect(mixed.changed)
+    #expect(try parsedDepth(mixed.html) <= 200)
+    #expect(mixed.html.hasPrefix(String(repeating: "<table><object></table>", count: 100)))
+}
+
+@Test func linksSurviveManyUnclosedFonts() throws {
+    let lines = (0..<40).map { String(format: "<p><font color=\"#%06X\">Line \($0)</p>", $0 * 4_111) }.joined()
+    let html = lines + "<p>Read the <a href=\"https://docs.example.com/spec?a=1&amp;b=2\">full specification</a> now.</p>"
+    let limited = NestingLimiter.limit(html, maxDepth: 200, maxTableDepth: 24).html
+    #expect(try links(limited) == ["https://docs.example.com/spec?a=1&b=2"])
+    #expect(try parsedDepth(limited) <= 2 * 200)
+}
+
+@Test func fontsWithEntitiesOrBareAttributesKeepTheirStyling() {
+    for font in ["<font face=\"Times &amp; Co\">", "<font face=Arial nowrap>", "<font face=\"A&#38;B\">"] {
+        let html = String(repeating: "<p>\(font)line</p>", count: 40)
+        #expect(NestingLimiter.limit(html, maxDepth: 200, maxTableDepth: 24).html == html, "\(font)")
     }
 }

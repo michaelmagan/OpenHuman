@@ -148,6 +148,18 @@ private func check(_ href: String, _ text: String) -> SuspiciousLink? { LinkAnal
     #expect(check("tel:+1-555-0100", "555 0199 or 555 0100") == nil, "any shown number may match")
 }
 
+@Test func telLinksInCommonFormatsAreNotFlagged() {
+    #expect(check("tel:+44-20-7123-4567", "+44 (0)20 7123 4567") == nil, "the (0) trunk prefix is not dialled")
+    #expect(check("tel:+15550100123,12", "+1 555 010 0123, ext 12") == nil, "a comma starts tones dialled later")
+    #expect(check("tel:+15550100123p4567", "+1 555 010 0123, ext 12") == nil, "a p starts tones dialled later")
+    #expect(check("tel:+15550100123", "+1 555 010 0123 (24/7)") == nil, "a note in brackets is not part of the number")
+    #expect(check("tel:+15550100123", "555-010-0123 / 555-010-0124") == nil, "a spaced slash separates two numbers")
+    #expect(check("tel:+15550100123", "Call 2026-12-16 10:00") == nil, "a date is not a number")
+    #expect(check("tel:+49301234567", "030/1234567") == nil, "a bare slash still joins a number")
+    #expect(check("tel:+1-900-555-0199", "Call PayPal: +1 888 221 1161 (24/7)")?.reasons == [.phoneMismatch])
+    #expect(check("tel:+1-900-555-0199,1", "+1 888 221 1161")?.reasons == [.phoneMismatch])
+}
+
 @Test func fragmentAndScriptHrefsStayDropped() {
     for raw in ["#section", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "vbscript:x",
                 "data:text/html,hi", "file:///etc/passwd", "tel:javascript:alert(1)"] {

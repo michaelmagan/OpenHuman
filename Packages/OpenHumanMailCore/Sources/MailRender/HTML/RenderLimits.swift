@@ -126,10 +126,13 @@ enum NestingLimiter {
             var uid: Int
             var phantom: Bool
         }
+        // Why: adjacent markers are stored as one entry with a count, so markers left behind by popped tables cannot
+        // grow the list without bound
         struct Active {
             var uid: Int
             var tag: Int32
             var key: Int
+            var markers = 0
             var isMarker: Bool { uid < 0 }
         }
 
@@ -139,6 +142,10 @@ enum NestingLimiter {
         private(set) var stack: [Entry] = []
         private(set) var active: [Active] = []
         private var live = Set<Int>()
+        // Why: kept in step with every change to active and live, so the limiter never rescans the list per tag
+        private var activeUIDs = Set<Int>()
+        private(set) var activeCount = 0
+        private var liveActive = 0
         private var nextUID = 0
         private var formUID: Int?
         private var formOpen = false
@@ -149,13 +156,8 @@ enum NestingLimiter {
         init(flags: [Flags]) { self.flags = flags }
 
         var depth: Int { stack.count }
-        var pending: Int {
-            var count = 0
-            for item in active where !item.isMarker && !live.contains(item.uid) { count += 1 }
-            return count
-        }
+        var pending: Int { activeCount - liveActive }
         var beforeBody: Bool { mode == .beforeHead || mode == .inHead || mode == .afterHead }
-        var activeCount: Int { active.reduce(0) { $0 + ($1.isMarker ? 0 : 1) } }
         var inTableMode: Bool {
             switch mode {
             case .inTable, .inTableBody, .inRow, .inColumnGroup: return true
@@ -202,7 +204,7 @@ enum NestingLimiter {
         private mutating func pop(to index: Int) {
             guard index >= 0, index < stack.count else { return }
             for entry in stack[index...] where !entry.phantom {
-                live.remove(entry.uid)
+                makeDead(entry.uid)
                 if entry.tag == T.table { tables -= 1 }
             }
             stack.removeSubrange(index...)
@@ -216,7 +218,7 @@ enum NestingLimiter {
 
         private mutating func remove(uid: Int, keepDepth: Bool) {
             guard let index = stack.lastIndex(where: { !$0.phantom && $0.uid == uid }) else { return }
-            live.remove(uid)
+            makeDead(uid)
             if stack[index].tag == T.table { tables -= 1 }
             if keepDepth {
                 stack[index].phantom = true
@@ -239,7 +241,7 @@ enum NestingLimiter {
             let uid = nextUID
             nextUID += 1
             stack.append(Entry(tag: tag, uid: uid, phantom: false))
-            live.insert(uid)
+            makeLive(uid)
             if tag == T.table { tables += 1 }
             if selfClosing { closeAfter = tag }
             return uid
@@ -252,10 +254,56 @@ enum NestingLimiter {
             }
             return nil
         }
-        private func activeIndex(uid: Int) -> Int? { active.lastIndex { $0.uid == uid } }
-        private mutating func removeActive(uid: Int) { if let index = activeIndex(uid: uid) { active.remove(at: index) } }
+        private func activeIndex(uid: Int) -> Int? {
+            guard activeUIDs.contains(uid) else { return nil }
+            return active.lastIndex { $0.uid == uid }
+        }
+        private mutating func removeActive(uid: Int) { if let index = activeIndex(uid: uid) { removeActive(at: index) } }
+
+        private mutating func makeLive(_ uid: Int) {
+            if live.insert(uid).inserted, activeUIDs.contains(uid) { liveActive += 1 }
+        }
+        private mutating func makeDead(_ uid: Int) {
+            if live.remove(uid) != nil, activeUIDs.contains(uid) { liveActive -= 1 }
+        }
+        private mutating func track(_ item: Active, _ sign: Int) {
+            guard !item.isMarker else { return }
+            if sign > 0 { activeUIDs.insert(item.uid) } else { activeUIDs.remove(item.uid) }
+            activeCount += sign
+            if live.contains(item.uid) { liveActive += sign }
+        }
+        private mutating func appendActive(_ item: Active) {
+            track(item, 1)
+            active.append(item)
+        }
+        private mutating func pushMarker() {
+            if let last = active.last, last.isMarker {
+                active[active.count - 1].markers += 1
+            } else {
+                active.append(Active(uid: -1, tag: -1, key: -1, markers: 1))
+            }
+        }
+        private mutating func removeActive(at index: Int) {
+            track(active[index], -1)
+            active.remove(at: index)
+            if index > 0, index < active.count, active[index - 1].isMarker, active[index].isMarker {
+                active[index - 1].markers += active[index].markers
+                active.remove(at: index)
+            }
+        }
+        private mutating func setActiveUID(_ index: Int, _ uid: Int) {
+            track(active[index], -1)
+            active[index].uid = uid
+            track(active[index], 1)
+        }
         private mutating func clearToMarker() {
-            while let last = active.popLast(), !last.isMarker {}
+            while let last = active.last {
+                if last.isMarker {
+                    if last.markers > 1 { active[active.count - 1].markers -= 1 } else { active.removeLast() }
+                    return
+                }
+                removeActive(at: active.count - 1)
+            }
         }
 
         // Why: SwiftSoup drops the earliest of three equal entries; an unknown key makes that outcome unknowable
@@ -278,11 +326,11 @@ enum NestingLimiter {
                 if active[index].isMarker { break }
                 if active[index].tag == tag && active[index].key == key && key >= 0 { seen += 1 }
                 if seen == 3 {
-                    active.remove(at: index)
+                    removeActive(at: index)
                     break
                 }
             }
-            active.append(Active(uid: uid, tag: tag, key: key))
+            appendActive(Active(uid: uid, tag: tag, key: key))
         }
 
         private mutating func reconstruct() {
@@ -294,7 +342,7 @@ enum NestingLimiter {
                 position -= 1
             }
             for index in position..<active.count {
-                active[index].uid = insert(active[index].tag)
+                setActiveUID(index, insert(active[index].tag))
             }
         }
 
@@ -487,7 +535,7 @@ enum NestingLimiter {
             } else if has(tag, .applet) {
                 reconstruct()
                 insert(tag, selfClosing: selfClosing)
-                active.append(Active(uid: -1, tag: -1, key: -1))
+                pushMarker()
             } else if has(tag, .voidReopens) {
                 reconstruct()
             } else if tag == T.rp || tag == T.rt {
@@ -589,7 +637,7 @@ enum NestingLimiter {
                 guard let formatIndex = activeIndex(tag) else { return anyOtherEnd(tag) }
                 let format = active[formatIndex]
                 guard live.contains(format.uid) else {
-                    active.remove(at: formatIndex)
+                    removeActive(at: formatIndex)
                     return anyOtherEnd(tag)
                 }
                 guard inScope(tag) else { return false }
@@ -624,11 +672,11 @@ enum NestingLimiter {
                     if node == format.uid { break }
                     let clone = nextUID
                     nextUID += 1
-                    active[activeAt].uid = clone
+                    setActiveUID(activeAt, clone)
                     if let index = stack.lastIndex(where: { !$0.phantom && $0.uid == node }) {
                         stack[index].uid = clone
-                        live.remove(node)
-                        live.insert(clone)
+                        makeDead(node)
+                        makeLive(clone)
                     }
                     node = clone
                 }
@@ -638,7 +686,7 @@ enum NestingLimiter {
                     let uid = nextUID
                     nextUID += 1
                     stack.insert(Entry(tag: tag, uid: uid, phantom: false), at: index + 1)
-                    live.insert(uid)
+                    makeLive(uid)
                 }
             }
             return true
@@ -671,7 +719,7 @@ enum NestingLimiter {
                 switch tag {
                 case T.caption:
                     clear { $0 == T.table }
-                    active.append(Active(uid: -1, tag: -1, key: -1))
+                    pushMarker()
                     insert(tag, selfClosing: selfClosing)
                     mode = .inCaption
                 case T.colgroup:
@@ -795,7 +843,7 @@ enum NestingLimiter {
                 clear { $0 == T.tr }
                 insert(tag, selfClosing: selfClosing)
                 mode = .inCell
-                active.append(Active(uid: -1, tag: -1, key: -1))
+                pushMarker()
                 return true
             case .start(let tag, _, _, _) where has(tag, .tableRows):
                 if end(T.tr) { return dispatch(token) }
@@ -1013,7 +1061,7 @@ enum NestingLimiter {
                 var end: Int
                 var name: [UInt8]
                 var selfClosing = false
-                var attributes: [(name: [UInt8], value: [UInt8]?, unsure: Bool)] = []
+                var attributes: [(name: [UInt8], value: [UInt8]?, unsure: Bool, entity: Bool)] = []
             }
 
             // Why: follows SwiftSoup's tokenizer so the tag boundaries and self-closing flags match what it emits
@@ -1052,14 +1100,16 @@ enum NestingLimiter {
                 var attrName: [UInt8] = []
                 var attrValue: [UInt8] = []
                 var unsure = false
+                var entity = false
                 var hasValue = false
                 func finish() {
                     if !attrName.isEmpty || hasValue {
-                        tag.attributes.append((attrName, hasValue ? attrValue : nil, unsure))
+                        tag.attributes.append((attrName, hasValue ? attrValue : nil, unsure, entity))
                     }
                     attrName = []
                     attrValue = []
                     unsure = false
+                    entity = false
                     hasValue = false
                 }
                 while j < n {
@@ -1093,17 +1143,20 @@ enum NestingLimiter {
                         hasValue = true
                         if b == 34 || b == 39 { state = .quoted(b); break }
                         if b == 62 { finish(); tag.end = j + 1; return tag }
-                        if b == 38 || b == 0 || b == 13 { unsure = true }
+                        if b == 0 || b == 13 { unsure = true }
+                        if b == 38 { entity = true }
                         attrValue.append(b)
                         state = .unquoted
                     case .quoted(let quote):
                         if b == quote { finish(); state = .afterQuoted; break }
-                        if b == 38 || b == 0 || b == 13 { unsure = true }
+                        if b == 0 || b == 13 { unsure = true }
+                        if b == 38 { entity = true }
                         attrValue.append(b)
                     case .unquoted:
                         if isSpace(b) { finish(); state = .beforeName; break }
                         if b == 62 { finish(); tag.end = j + 1; return tag }
-                        if b == 38 || b == 0 || b == 13 { unsure = true }
+                        if b == 0 || b == 13 { unsure = true }
+                        if b == 38 { entity = true }
                         attrValue.append(b)
                     case .afterQuoted:
                         if isSpace(b) { state = .beforeName; break }
@@ -1121,11 +1174,48 @@ enum NestingLimiter {
                 return nil
             }
 
+            // Why: decodes only references whose meaning is certain; anything else leaves the key unknown
+            func decoded(_ value: [UInt8]) -> [UInt8]? {
+                var out: [UInt8] = []
+                var j = 0
+                while j < value.count {
+                    guard value[j] == 38 else {
+                        out.append(value[j])
+                        j += 1
+                        continue
+                    }
+                    guard let semicolon = value[j...].firstIndex(of: 59), semicolon - j <= 9 else { return nil }
+                    let body = value[(j + 1)..<semicolon]
+                    switch String(decoding: body, as: UTF8.self) {
+                    case "amp": out.append(38)
+                    case "lt": out.append(60)
+                    case "gt": out.append(62)
+                    case "quot": out.append(34)
+                    default:
+                        guard body.first == 35 else { return nil }
+                        let digits = body.dropFirst()
+                        let hex = digits.first == 120 || digits.first == 88
+                        guard let text = String(bytes: hex ? digits.dropFirst() : digits, encoding: .ascii), !text.isEmpty,
+                              text.allSatisfy({ $0.isHexDigit && (hex || $0.isNumber) }),
+                              let code = UInt8(text, radix: hex ? 16 : 10), code >= 32, code < 127 else { return nil }
+                        out.append(code)
+                    }
+                    j = semicolon + 1
+                }
+                return out
+            }
+
             func key(_ tag: Tag) -> Int {
                 var seen = Set<[UInt8]>()
                 var parts: [UInt8] = []
                 for attribute in tag.attributes where seen.insert(attribute.name).inserted {
-                    guard let value = attribute.value, !attribute.unsure else { return -1 }
+                    // Why: SwiftSoup gives an attribute without a value the empty value when it compares formatting elements
+                    guard !attribute.unsure else { return -1 }
+                    var value = attribute.value ?? []
+                    if attribute.entity {
+                        guard let plain = decoded(value) else { return -1 }
+                        value = plain
+                    }
                     parts.append(contentsOf: attribute.name)
                     parts.append(0)
                     parts.append(contentsOf: value)
@@ -1139,7 +1229,7 @@ enum NestingLimiter {
 
             func hiddenInput(_ tag: Tag) -> Bool? {
                 guard let type = tag.attributes.first(where: { $0.name == Array("type".utf8) }) else { return false }
-                if type.unsure { return nil }
+                if type.unsure || type.entity { return nil }
                 return type.value.map { $0.map(lower) == Array("hidden".utf8) } ?? false
             }
 
@@ -1365,8 +1455,10 @@ enum NestingLimiter {
                     let effective = model.depth + model.pending
                     let over = id == T.a ? effective >= 2 * maxDepth : effective >= maxDepth
                     let overTable = id == T.table && model.tables >= maxTableDepth
+                    // Why: a link closes any open link first, so links add at most one entry per marker and need no cap
+                    let capped = flags.contains(.formatter) && model.activeCount >= maxReopened
                     let reopens = flags.contains(.formatter) || id == T.a
-                    let tooManyReopens = reopens && (model.activeCount >= maxReopened || model.reopenIsAmbiguous(id, key: keyID))
+                    let tooManyReopens = capped || (reopens && model.reopenIsAmbiguous(id, key: keyID))
                     if over || overTable || tooManyReopens {
                         strip(range, id, afterBreak: afterBreak)
                         continue

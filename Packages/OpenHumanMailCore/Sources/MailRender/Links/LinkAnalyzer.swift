@@ -136,16 +136,28 @@ public enum LinkAnalyzer {
         "msg", "odt", "ods", "odp", "epub", "aac", "m4a", "avi", "mkv", "py", "rb", "java", "cpp", "yaml", "yml",
     ]
 
+    // Why: a comma, p or w starts the tones dialled after the call connects, so the digits after it are not the number
     static func telephoneNumber(_ href: String) -> (text: String, digits: String) {
-        let number = href.dropFirst(4).prefix { $0 != ";" }
+        let number = href.dropFirst(4).prefix { !";,pPwW".contains($0) }
         let text = number.replacingOccurrences(of: "%20", with: " ").replacingOccurrences(of: "%2B", with: "+")
             .replacingOccurrences(of: "%2b", with: "+")
         return (text, String(text.filter { $0.isASCII && $0.isNumber }))
     }
 
+    // Why: a date has as many digits as a phone number but is never one
+    private static let datePattern = try? NSRegularExpression(pattern:
+        "(?<![0-9])(?:(?:19|20)[0-9]{2}([-./])[0-9]{1,2}\\1[0-9]{1,2}|[0-9]{1,2}([-./])[0-9]{1,2}\\2(?:19|20)[0-9]{2})(?![0-9])")
+    // Why: "+44 (0)20" shows the trunk zero that is dropped after a country code; it is not dialled
+    private static let trunkPattern = try? NSRegularExpression(pattern: "((?:\\+|(?<![0-9])00)[0-9]{1,3})[ \u{00A0}]*\\(0\\)")
+
     // Why: a run of 7 or more digits joined by the usual separators reads as a phone number to a person
-    static func phoneNumbers(in text: String) -> [(text: String, digits: String)] {
-        let joiners: Set<Character> = [" ", "-", ".", "(", ")", "/", "+", "\u{00A0}", "\u{2010}", "\u{2011}", "\u{2012}",
+    static func phoneNumbers(in rawText: String) -> [(text: String, digits: String)] {
+        var text = rawText
+        for (pattern, template) in [(datePattern, " | "), (trunkPattern, "$1 ")] {
+            guard let pattern else { continue }
+            text = pattern.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: template)
+        }
+        let joiners: Set<Character> = [" ", "-", ".", "(", ")", "+", "\u{00A0}", "\u{2010}", "\u{2011}", "\u{2012}",
                                        "\u{2013}", "\u{2212}"]
         var found: [(text: String, digits: String)] = []
         var run = "", digits = ""
@@ -155,11 +167,23 @@ public enum LinkAnalyzer {
             run = ""
             digits = ""
         }
-        for c in text {
-            if c.unicodeScalars.count == 1, c.unicodeScalars.first!.properties.numericType == .decimal,
-               let value = c.wholeNumberValue {
+        func isDigit(_ c: Character?) -> Bool {
+            guard let c, c.unicodeScalars.count == 1 else { return false }
+            return c.unicodeScalars.first!.properties.numericType == .decimal
+        }
+        let characters = Array(text)
+        for (index, c) in characters.enumerated() {
+            if isDigit(c), let value = c.wholeNumberValue {
                 run.append(c)
                 digits += String(value)
+            } else if c == "/", isDigit(index > 0 ? characters[index - 1] : nil),
+                      isDigit(index + 1 < characters.count ? characters[index + 1] : nil) {
+                // Why: "030/1234567" joins with a bare slash, while " / " separates two numbers
+                run.append(c)
+            } else if c == "(", digits.count >= 7 {
+                // Why: a bracket after a whole number starts a note such as "(24/7)", not more of the number
+                finish()
+                run.append(c)
             } else if joiners.contains(c), !(c == "+" && !digits.isEmpty) {
                 if !run.isEmpty || c == "+" || c == "(" { run.append(c) }
             } else {
