@@ -422,8 +422,14 @@ public actor AccountSyncer {
             let unknown = candidates.filter {
                 !known.contains($0) && !echo.skipFetchMessageIDs.contains($0.rawValue) && seen.insert($0).inserted
             }.map(\.rawValue)
-            let hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            var hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            for delta in batch.labelDeltas {
+                let id = delta.gmailMessageID.rawValue
+                hints.seenAt[id] = max(hints.seenAt[id] ?? delta.historyID, delta.historyID)
+            }
             var outcomes = ItemOutcomes()
+            // Why: a message history deletes is settled, so one kept after a 404 that was not proven leaves the list
+            for id in deleted { outcomes.succeed(.message, id.rawValue) }
             for start in stride(from: 0, to: unknown.count, by: chunkSize) {
                 var fetched: [GmailMessage] = []
                 defer {
@@ -683,6 +689,7 @@ public actor AccountSyncer {
         case let e as GmailError: return e.code
         case is GmailMapperError: return "mapping"
         case is SyncItemsHeld: return "items_held"
+        case is MessageNotProvenGone: return "not_found"
         case is StoreError: return "store"
         case is CancellationError: return "cancelled"
         default: return "error"

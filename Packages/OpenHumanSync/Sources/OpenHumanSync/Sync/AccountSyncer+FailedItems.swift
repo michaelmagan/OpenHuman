@@ -44,13 +44,17 @@ public struct SyncItemsHeld: Error, Equatable, Sendable {
     public init(count: Int) { self.count = count }
 }
 
+// Gmail answered 404 for a message that is not proven deleted: it may be new to the replica that answered. It fails as
+// an item, so it is fetched again by the same rules as any failing item and never deleted on that answer alone
+struct MessageNotProvenGone: Error, Equatable, Sendable {}
+
 extension AccountSyncer {
     // The most retired items kept for Diagnostics and "fetch again"; the oldest go first
     static let retiredItemsKept = 500
 
     static func isItemFault(_ error: Error) -> Bool {
         switch error {
-        case is SyncItemsHeld:
+        case is SyncItemsHeld, is MessageNotProvenGone:
             return true
         case GmailError.server, GmailError.decoding, GmailError.badRequest, GmailError.preconditionFailed,
              GmailError.payloadTooLarge:
@@ -169,6 +173,17 @@ extension AccountSyncer {
         if !retired.isEmpty { changed = true }
         var retiredIndex: [String: Int] = [:]
         for (index, item) in retired.enumerated() { retiredIndex[Self.failedItemKey(item.kind, item.gmailID)] = index }
+        // Why: an item retired in an earlier call that fails again is the same case: it stays retired with the failure
+        // recorded, instead of coming back unskipped in both lists to hold history
+        if !outcomes.failures.isEmpty {
+            let failing = Set(outcomes.failures.map { Self.failedItemKey($0.kind, $0.id) })
+            for item in try store.syncRetiredItems(account: account) {
+                let key = Self.failedItemKey(item.kind, item.gmailID)
+                guard failing.contains(key), retiredIndex[key] == nil, items[key] == nil else { continue }
+                retiredIndex[key] = retired.count
+                retired.append(item)
+            }
+        }
         let windowStart = now.addingTimeInterval(-settings.failedItemBurstWindow.timeInterval)
         var recentSkips = items.values.filter { $0.skipped && ($0.skippedAt ?? .distantPast) >= windowStart }.count
         // Why: only items this brake skipped count toward the cap; one put back by "fetch again" has no skip time and
@@ -180,13 +195,14 @@ extension AccountSyncer {
             let key = Self.failedItemKey(failure.kind, failure.id)
             let code = Self.code(failure.error)
             if let index = retiredIndex[key] {
-                // Why: an item retiring in this call that failed again stays retired with the new failure recorded;
-                // made anew it would be in both lists, unskipped, and hold history again
+                // Why: an item retired in this call or an earlier one that failed again stays retired with the new
+                // failure recorded; made anew it would be in both lists, unskipped, and hold history again
                 retired[index].attempts += 1
                 retired[index].errorCode = code
                 retired[index].lastFailedAt = now
                 retired[index].threadID = failure.threadID ?? retired[index].threadID
                 retired[index].historyID = failure.historyID ?? retired[index].historyID
+                changed = true
                 continue
             }
             var item = items[key] ?? SyncFailedItem(kind: failure.kind, gmailID: failure.id, attempts: 0, errorCode: code,

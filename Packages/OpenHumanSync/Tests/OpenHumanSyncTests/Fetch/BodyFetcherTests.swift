@@ -85,6 +85,26 @@ import Testing
         #expect(try h.message(third) == nil, "history brings the deletion")
     }
 
+    @Test func aRateLimitOnTheDeletionCheckDoesNotFailTheOpen() async throws {
+        let h = try harness()
+        let (first, thread) = await h.gmail.deliver(subject: "Plans")
+        let (second, _) = await h.gmail.deliver(subject: "Re: Plans", threadID: thread)
+        let (third, _) = await h.gmail.deliver(subject: "Re: Re: Plans", threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        await h.gmail.deleteMessagePermanently(first)
+        await h.gmail.failNext(.getMessage, with: .rateLimited(retryAfter: nil))
+        let fetcher = BodyFetcher(account: h.account, store: h.store, api: h.gmail)
+        let ref = try #require(try h.store.thread(account: h.account, gmailThreadID: GmailThreadID(thread)))
+
+        let stored = try await fetcher.ensureBodies(thread: ref.rowID)
+
+        #expect(stored == 2)
+        #expect(try h.message(second)?.bodyState == .stored && (try h.message(third))?.bodyState == .stored)
+        #expect(try h.message(first) != nil, "not confirmed gone, so kept until history says so")
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(first) == nil)
+    }
+
     @Test func aMessageGmailMovedToAnotherThreadIsKept() async throws {
         let h = try harness()
         let (moved, thread) = await h.gmail.deliver(subject: "Plans")
