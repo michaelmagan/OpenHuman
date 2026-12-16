@@ -182,10 +182,11 @@ import Testing
         f.heldGate.release()
         await soon { f.compose.sending.first?.step == .sending }
         #expect(f.compose.sending.first?.offersUndo == false, "the view offers no Undo once the window closed")
-        await f.compose.undoSending(session.id)
-        #expect(f.compose.windowSession == nil)
+        // An Undo before the store hands the message over still cancels it; once it is out, Undo changes nothing
         f.store.completeHeldSends()
         await soon { f.compose.sending.first?.state == .sent }
+        await f.compose.undoSending(session.id)
+        #expect(f.compose.windowSession == nil)
         #expect(f.store.sentMessages.count == 1)
     }
 

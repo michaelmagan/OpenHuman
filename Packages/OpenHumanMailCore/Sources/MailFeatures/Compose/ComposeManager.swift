@@ -38,6 +38,12 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored let handler: ComposeActionHandler
     @ObservationIgnored lazy var undoer = ComposeUndoer(manager: self)
     @ObservationIgnored var held: [UUID: HeldSend] = [:]
+    // Sends whose undo window ended and whose outcome is being watched; the store may still cancel them
+    @ObservationIgnored var goingOut: [UUID: HeldSend] = [:]
+    @ObservationIgnored var undoingSends: Set<UUID> = []
+    @ObservationIgnored var reportsStoppedForUndo: Set<UUID> = []
+    // The notice for each draft whose due scheduled send waits for its open composer
+    @ObservationIgnored var heldOpenNotices: [DraftKey: Toast.ID] = [:]
     @ObservationIgnored var sendsStarting: Set<UUID> = []
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
     @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
@@ -323,7 +329,7 @@ public final class ComposeManager: ActionPresenting {
         if session.placement == .window { openWindow?(session) }
     }
 
-    private func bringForward(_ session: ComposeSession) {
+    func bringForward(_ session: ComposeSession) {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
         sessions.remove(at: index)
         sessions.append(session)
@@ -383,6 +389,18 @@ public final class ComposeManager: ActionPresenting {
         updateOpenDrafts()
     }
 
+    // Why: hiding a composer gives up its claim on the draft, and the send-later scheduler sends a due draft once no
+    // composer has it. A discard, delete or reschedule still under way keeps the draft claimed until the store has it
+    func holdDraft(_ key: DraftKey?) -> DraftKey? {
+        guard let key else { return nil }
+        openDrafts.opened(key)
+        return key
+    }
+
+    func releaseDraft(_ key: DraftKey?) {
+        if let key { openDrafts.closed(key) }
+    }
+
     func reopen(_ session: ComposeSession) {
         session.isOpen = true
         session.notice = nil
@@ -402,6 +420,7 @@ public final class ComposeManager: ActionPresenting {
     func updateOpenDrafts() {
         let ids = sessions.compactMap { $0.draftKey?.rawValue }
         if router.openDraftIDs != ids { router.openDraftIDs = ids }
+        dropHeldOpenNotices()
     }
 
     private func makeSession(account: Account, mode: DraftMode, thread: ThreadKey?,
@@ -496,4 +515,8 @@ struct HeldSend {
 struct PendingDiscard {
     let session: ComposeSession
     let wasPendingReview: Bool
+    // The draft kept claimed from the scheduler until the discard is stored or undone
+    var hold: DraftKey?
+    // Its "Discarded draft" undo entry, withdrawn if the discard gives way to a send already going out
+    var undoEntry: UndoCoordinator.Entry.ID?
 }

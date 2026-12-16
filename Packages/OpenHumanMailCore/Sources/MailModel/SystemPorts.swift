@@ -208,6 +208,11 @@ public enum AppEngineNotice: Sendable, Hashable {
     case sendInterrupted
     case scheduledSendNeedsConfirmation
     case scheduledSendCancelledByReply
+    /// A due scheduled send waits because a composer has its draft open. Sent on every held pass; `first` marks the
+    /// pass that started the hold.
+    case scheduledSendHeldOpen(DraftKey, dueAt: Date, first: Bool)
+    /// A scheduled send held open past its limit was not sent and needs the person.
+    case scheduledSendHeldOpenExpired(DraftKey)
     case snoozeWoke(ThreadKey, overdue: TimeInterval)
     case reminderFired(ThreadKey, overdue: TimeInterval)
     case schedulerDegraded(kind: String)
