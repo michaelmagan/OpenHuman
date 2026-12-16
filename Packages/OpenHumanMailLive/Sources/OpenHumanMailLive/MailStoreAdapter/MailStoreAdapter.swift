@@ -219,6 +219,18 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         Self.map(store.observeDraft(key).values()) { $0.flatMap(Self.draft) }
     }
 
+    public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
+        guard let item = try store.draft(draft) else { return nil }
+        return switch item.state {
+        case .editing: .editing
+        case .scheduled: .scheduled
+        case .sending: .sending
+        case .failed: .failed
+        case .sent: .sent
+        case .discarded: .discarded
+        }
+    }
+
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {
         Self.map(store.observeReviewQueue(account: account).values()) { $0.compactMap(Self.draft) }
     }
@@ -480,7 +492,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                     attachments: content.attachments.map {
                         DraftAttachmentInfo(localPath: $0.localPath, sourceAttachmentID: $0.sourceAttachmentID,
                                             filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
-                                            contentID: $0.contentID, isInline: $0.isInline)
+                                            contentID: $0.contentID, isInline: $0.isInline,
+                                            remotePartID: $0.remotePartID, remoteMessageID: $0.remoteMessageID)
                     })
     }
 
@@ -490,7 +503,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                      attachments: fields.attachments.map {
                          DraftAttachment(localPath: $0.localPath, sourceAttachmentID: $0.sourceAttachmentID,
                                          filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
-                                         contentID: $0.contentID, isInline: $0.isInline)
+                                         contentID: $0.contentID, isInline: $0.isInline,
+                                         remotePartID: $0.remotePartID, remoteMessageID: $0.remoteMessageID)
                      })
     }
 

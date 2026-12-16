@@ -788,6 +788,7 @@ extension ComposeManager {
             return
         }
         recovery.remove(key)
+        await forgetSendReminderIfDiscarded(key)
     }
 
     func undoDiscard(session id: UUID) async throws {

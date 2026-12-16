@@ -94,6 +94,7 @@ extension ComposeManager {
         }
         // Why: kept hidden until the conversation's next update drops the draft, so it doesn't flash back
         recovery.remove(key)
+        await forgetSendReminderIfDiscarded(key)
     }
 
     func undoDiscardingDraft(_ id: UUID) {

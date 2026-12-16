@@ -10,6 +10,8 @@ enum DraftRowCodec {
         var size: Int
         var contentId: String?
         var inline: Bool
+        var remotePart: String?
+        var remoteMessage: String?
     }
 
     struct RemoteConflict: Codable, Equatable {
@@ -30,7 +32,8 @@ enum DraftRowCodec {
         guard !list.isEmpty else { return "[]" }
         let wire = list.map {
             WireAttachment(localPath: $0.localPath, sourceAid: $0.sourceAttachmentID, filename: $0.filename,
-                           mimeType: $0.mimeType, size: $0.size, contentId: $0.contentID, inline: $0.isInline)
+                           mimeType: $0.mimeType, size: $0.size, contentId: $0.contentID, inline: $0.isInline,
+                           remotePart: $0.remotePartID, remoteMessage: $0.remoteMessageID)
         }
         return encode(wire) ?? "[]"
     }
@@ -40,7 +43,8 @@ enum DraftRowCodec {
         else { return [] }
         return list.map {
             DraftAttachment(localPath: $0.localPath, sourceAttachmentID: $0.sourceAid, filename: $0.filename,
-                            mimeType: $0.mimeType, size: $0.size, contentID: $0.contentId, isInline: $0.inline)
+                            mimeType: $0.mimeType, size: $0.size, contentID: $0.contentId, isInline: $0.inline,
+                            remotePartID: $0.remotePart, remoteMessageID: $0.remoteMessage)
         }
     }
 
