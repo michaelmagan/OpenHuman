@@ -131,21 +131,51 @@ extension ComposeManager {
     }
 
     private func giveUpDiscards(of session: ComposeSession) {
-        if let pending = pendingDiscards.removeValue(forKey: session.id) { releaseDraft(pending.hold) }
+        if let pending = pendingDiscards.removeValue(forKey: session.id) {
+            releaseDraft(pending.hold)
+            // Why: its "Discarded draft" and Undo would be wrong; the message is going out
+            if let entry = pending.undoEntry { environment.undo?.discard(entry) }
+            environment.notices.post(Self.tooLateToDiscardText, style: .info)
+        }
         for (id, pending) in pendingThreadDiscards where pending.sessions.contains(where: { $0 === session }) {
             pendingThreadDiscards[id]?.sessions.removeAll { $0 === session }
         }
     }
 
+    static let tooLateToDiscardText = String(localized: "Too late to discard: the message is already on its way.")
+
     // Why: a due scheduled draft waits while its composer is open, which a person away from that window can't see. The
-    // notice says so and offers both ways out; it goes when the composer no longer has the draft
-    func scheduledSendHeldOpen(_ key: DraftKey) {
+    // notice says so and offers both ways out; it goes when the composer no longer has the draft. The scheduler reports
+    // the hold on every pass, so a notice dismissed or not yet shown (a composer reopened by Undo) comes back
+    func scheduledSendHeldOpen(_ key: DraftKey, dueAt: Date? = nil) {
         guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
         if let shown = heldOpenNotices[key], environment.notices.toasts.contains(where: { $0.id == shown }) { return }
         let who = Self.recipientSummary(session.allRecipients)
+        let text: String
+        if let dueAt {
+            let when = formatSendAt(dueAt)
+            text = String(localized: "Scheduled message to \(who) was due \(when). It's waiting because its draft is open.")
+        } else {
+            text = String(localized: "Scheduled message to \(who) is due. It's waiting because its draft is open.")
+        }
+        postHeldOpenNotice(text, for: key, style: .info)
+    }
+
+    // Why: the scheduler gave up on a send held open too long; the waiting notice would now promise a send that won't
+    // happen. Returns false when no composer has the draft, so the caller tells the person another way
+    @discardableResult
+    func scheduledSendHeldOpenExpired(_ key: DraftKey) -> Bool {
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return false }
+        if let shown = heldOpenNotices.removeValue(forKey: key) { environment.notices.dismiss(shown) }
+        let who = Self.recipientSummary(session.allRecipients)
+        let text = String(localized: "Scheduled message to \(who) wasn't sent: its time passed while the draft was open.")
+        postHeldOpenNotice(text, for: key, style: .error)
+        return true
+    }
+
+    private func postHeldOpenNotice(_ text: String, for key: DraftKey, style: Toast.Style) {
         heldOpenNotices[key] = environment.notices.post(
-            String(localized: "Scheduled message to \(who) is due. It's waiting because its draft is open."),
-            style: .info, actionTitle: String(localized: "Send now"), duration: nil,
+            text, style: style, actionTitle: String(localized: "Send now"), duration: nil, pinned: true,
             secondary: NoticeCenter.Choice(String(localized: "Show draft")) { [weak self] in self?.showHeldOpenDraft(key) },
             action: { [weak self] in self?.sendHeldOpenDraft(key) })
     }
@@ -704,8 +734,9 @@ extension ComposeManager {
         if wasPendingReview, let key = session.draftKey, let commands = environment.commands, session.canPersist {
             track(Task { try? await commands.setReviewState(key, .rejected) })
         }
-        push("Discarded draft", .discard(session: session.id),
-             expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)))
+        let entry = push("Discarded draft", .discard(session: session.id),
+                         expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)))
+        pendingDiscards[session.id]?.undoEntry = entry
         let timing = self.timing
         let id = session.id
         track(Task { [weak self] in

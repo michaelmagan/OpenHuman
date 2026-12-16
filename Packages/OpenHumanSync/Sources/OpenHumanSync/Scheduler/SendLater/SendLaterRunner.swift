@@ -43,12 +43,13 @@ struct SendLaterRunner: ScheduleRunner {
         let due = try store.dueItems(account: account, now: cutoff).scheduledSendsDue
         holds.keep(only: Set(due.map(\.id)))
         for draft in due {
-            if let reason = Self.localVerdict(draft, now: now) ?? heldOpenVerdict(draft, now: now) {
+            let local = Self.localVerdict(draft, now: now)
+            if let reason = local ?? heldOpenVerdict(draft, now: now) {
                 holds.release(draft.id)
                 holds.forget(draft.id)
                 try store.markScheduledSendNeedsAttention(draft.id, reason: reason)
                 log.notice("account \(account.rawValue): scheduled send \(draft.id.rawValue) needs attention (\(reason))")
-                context.emit(.scheduledSendNeedsConfirmation(draft.id))
+                context.emit(local == nil ? .scheduledSendHeldOpenExpired(draft.id) : .scheduledSendNeedsConfirmation(draft.id))
             } else if heldForEditing(draft, now: now) {
                 continue
             } else {
@@ -120,17 +121,27 @@ struct SendLaterRunner: ScheduleRunner {
     }
 
     // Sending while a composer has the draft open would send the last uploaded copy of a half-edited message, or one
-    // the person opened to change or cancel. Wait until the composer closes; the first hold of a due draft is announced
-    // so the person can send it or go to it, and `heldOpenVerdict` flags one held past `heldOpenLimit`
+    // the person opened to change or cancel. Wait until the composer closes. Every held pass reports the hold, so the
+    // app can show its notice again after something removed it; `first` marks the pass that started it.
+    // `heldOpenVerdict` flags one held past `heldOpenLimit`
     private func heldForEditing(_ draft: DraftListItem, now: Date) -> Bool {
         guard isDraftBeingEdited(draft.id) else {
             holds.release(draft.id)
+            // Why: a hold that ended within its limit is over. A send that then fails for another reason, such as
+            // being offline, must not be flagged later as held open
+            if let sendAt = draft.sendAt, let heldAt = holds.announced(draft.id, sendAt: sendAt),
+               now.timeIntervalSince(heldAt) < Self.heldOpenLimit.timeInterval {
+                holds.forget(draft.id)
+            }
             return false
         }
         _ = holds.note(draft.id, version: draft.localVersion, now: now)
-        if let sendAt = draft.sendAt, holds.announce(draft.id, sendAt: sendAt, now: now) {
-            log.info("account \(context.account.rawValue): scheduled send \(draft.id.rawValue) held while open in a composer")
-            context.emit(.scheduledSendHeldOpen(draft.id))
+        if let sendAt = draft.sendAt {
+            let first = holds.announce(draft.id, sendAt: sendAt, now: now)
+            if first {
+                log.info("account \(context.account.rawValue): scheduled send \(draft.id.rawValue) held while open in a composer")
+            }
+            context.emit(.scheduledSendHeldOpen(draft.id, dueAt: sendAt, first: first))
         }
         return true
     }
@@ -154,7 +165,8 @@ struct SendLaterRunner: ScheduleRunner {
 
 // Per draft: the stored version seen while it was open in a composer, and since when that version has been unchanged.
 // Separately, the send time whose hold was announced: kept after the composer closes, so a draft held past its limit is
-// still known as held open when it next comes up, and announced only once per send time
+// still known as held open when it next comes up, and announced as new only once per send time. Forgotten when the
+// hold ends within its limit
 final class EditingHolds: Sendable {
     private let entries = Mutex<[DraftID: (version: Int, since: Date)]>([:])
     private let announcements = Mutex<[DraftID: (sendAt: Date, at: Date)]>([:])

@@ -256,6 +256,113 @@ import Testing
         #expect(!f.recorder.calls.contains("send"))
     }
 
+    private static let waiting = "It's waiting because its draft is open."
+
+    private func heldOpenNotices(_ f: ComposeFixture) -> [Toast] {
+        f.env.notices.toasts.filter { $0.message.hasPrefix("Scheduled message to ") }
+    }
+
+    @Test func theHeldOpenNoticeStaysThroughOtherToastsAndComesBackOnTheNextPassOnceDismissed() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        _ = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) }
+
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        let notice = try #require(heldOpenNotices(f).first)
+        #expect(notice.message.hasSuffix(Self.waiting) && notice.pinned)
+        #expect(notice.message.contains("was due today "), "it says when the message was due")
+        for _ in 0..<3 { f.env.notices.post("Archived", style: .undo, holdsWindow: true) }
+        #expect(heldOpenNotices(f).map(\.id) == [notice.id], "undo toasts never push it out")
+
+        f.env.notices.dismiss(notice.id)
+        #expect(heldOpenNotices(f).isEmpty)
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        #expect(heldOpenNotices(f).count == 1, "the next held pass shows it again, once")
+        #expect(!f.recorder.calls.contains("send"))
+    }
+
+    @Test func undoingTheDiscardOfAHeldDraftShowsTheHeldOpenNotice() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) }
+
+        #expect(await f.run(.discardDraft, in: session))
+        await f.toast("Discarded draft")
+        // A held pass inside the discard window has no composer to show it in
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        #expect(heldOpenNotices(f).isEmpty)
+
+        #expect(await f.run(.undo))
+        await soon { f.compose.windowSession === session }
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        #expect(heldOpenNotices(f).count == 1 && heldOpenNotices(f).first?.message.hasSuffix(Self.waiting) == true)
+        #expect(!f.recorder.calls.contains("send"))
+    }
+
+    @Test func afterTheSchedulerGivesUpTheNoticeSaysTheMessageWasNotSent() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) }
+
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        #expect(f.compose.scheduledSendHeldOpenExpired(draft.id))
+        let notice = try #require(heldOpenNotices(f).first)
+        #expect(heldOpenNotices(f).count == 1, "the waiting notice is replaced, not joined")
+        #expect(notice.message.hasSuffix("wasn't sent: its time passed while the draft was open."))
+        #expect(notice.actionTitle == "Send now" && notice.secondaryActionTitle == "Show draft")
+        #expect(notice.expiresAt == nil && notice.pinned)
+
+        // A held pass already under way doesn't bring the waiting text back
+        f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
+        #expect(heldOpenNotices(f).map(\.id) == [notice.id])
+
+        f.compose.close(session)
+        #expect(heldOpenNotices(f).isEmpty)
+        #expect(!f.compose.scheduledSendHeldOpenExpired(draft.id), "with no composer the app tells it another way")
+        #expect(!f.recorder.calls.contains("send"))
+    }
+
+    @Test func withNoUndoWindowADiscardTooLateToStopTheSendSaysSo() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        try await f.store.set(AppSettings.undoSendSeconds, 0)
+        #expect(await f.run(.reply))
+        let session = try #require(f.compose.windowSession)
+        await session.settle()
+        session.updateBody(doc("Already going"))
+        let checkpoint = Checkpoint()
+        f.recorder.holdSends(at: checkpoint)
+        let store = f.store
+        // The drainer takes the send before the discard's cancel reaches the store
+        f.recorder.beforeCancellingSends { token in _ = try? await store.sendNow(token) }
+
+        guard case .started(let sending) = f.compose.send(session) else {
+            Issue.record("expected the send to start")
+            return
+        }
+        await checkpoint.arrived()
+        #expect(await f.run(.discardDraft, in: session))
+        await f.toast("Discarded draft")
+        checkpoint.release()
+        await sending.value
+        #expect(f.recorder.calls.contains("cancelSend"))
+        #expect(!f.toasts.contains("Discarded draft"), "no Discarded draft for a message that went out")
+        #expect(f.postedToasts.contains(ComposeManager.tooLateToDiscardText))
+
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(!f.recorder.calls.contains("discardDraft"))
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Couldn't discard") })
+        #expect(f.store.sentMessages.count == 1)
+    }
+
     @Test func cancellingASendLaterTheSchedulerJustTookSaysItIsTooLate() async throws {
         let (f, _) = fixture()
         await f.loaded()

@@ -245,10 +245,15 @@ public final class NotificationService {
         case .scheduledSendCancelledByReply:
             await alert(id: "sendcancelledreply", title: Self.cancelledByReplyTitle, body: Self.cancelledByReplyBody,
                         toast: Self.cancelledByReplyToast, style: .info, persistent: false)
-        case .scheduledSendHeldOpen:
-            // The in-app notice, with Send now and Show draft, comes from the composer; this reaches a person away
-            guard !isAppActive(), await ensureAuthorized() else { return }
+        case .scheduledSendHeldOpen(_, _, let first):
+            // The in-app notice, with Send now and Show draft, comes from the composer; this reaches a person away,
+            // once per hold rather than on every pass
+            guard first, !isAppActive(), await ensureAuthorized() else { return }
             await post(SystemNotification(identifier: "sendheldopen", title: Self.heldOpenTitle, body: Self.heldOpenBody))
+        case .scheduledSendHeldOpenExpired:
+            guard !isAppActive(), await ensureAuthorized() else { return }
+            await post(SystemNotification(identifier: "sendheldopen", title: Self.heldOpenExpiredTitle,
+                                          body: Self.heldOpenExpiredBody))
         case .schedulerDegraded(let kind):
             notices.post(Self.schedulerStoppedText(kind), style: .error, duration: notices.timing.error)
         case .accountNeedsReauth(let account):
@@ -373,6 +378,8 @@ public final class NotificationService {
     static let cancelledByReplyToast = "Someone replied first, so a scheduled send was cancelled. It's in Drafts."
     static let heldOpenTitle = "A scheduled message is due"
     static let heldOpenBody = "It's waiting because its draft is open."
+    static let heldOpenExpiredTitle = "A scheduled message wasn't sent"
+    static let heldOpenExpiredBody = "Its time passed while its draft was open."
 
     func respond(to response: NotificationResponse) {
         let thread = NotificationRouting.thread(from: response.userInfo)

@@ -178,9 +178,10 @@ import Testing
     }
 
     private func runner(_ h: EngineHarness, _ syncer: AccountSyncer, editing: EditingFlag,
-                        events: EventLog = EventLog()) -> SendLaterRunner {
+                        events: EventLog = EventLog(), reachable: EditingFlag? = nil) -> SendLaterRunner {
         let context = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
-                                    jitter: .zero, emit: { events.append($0) }, pokeDrainer: {}, isReachable: { true },
+                                    jitter: .zero, emit: { events.append($0) }, pokeDrainer: {},
+                                    isReachable: { reachable?.isOn ?? true },
                                     labelsFreshness: LabelsFreshness())
         return SendLaterRunner(context, isDraftBeingEdited: { _ in editing.isOn })
     }
@@ -233,8 +234,20 @@ import Testing
         await engine.stop()
     }
 
+    // The passes that started a hold
     private func heldOpen(_ events: EventLog) -> [DraftID] {
-        events.all.compactMap { if case let .scheduledSendHeldOpen(id) = $0 { return id } else { return nil } }
+        events.all.compactMap { if case .scheduledSendHeldOpen(let id, _, true) = $0 { return id } else { return nil } }
+    }
+
+    // Every held pass, with the send time it reported
+    private func heldPasses(_ events: EventLog) -> [(DraftID, Date)] {
+        events.all.compactMap {
+            if case let .scheduledSendHeldOpen(id, dueAt, _) = $0 { return (id, dueAt) } else { return nil }
+        }
+    }
+
+    private func heldOpenExpired(_ events: EventLog) -> [DraftID] {
+        events.all.compactMap { if case let .scheduledSendHeldOpenExpired(id) = $0 { return id } else { return nil } }
     }
 
     private func needsConfirmation(_ events: EventLog) -> [DraftID] {
@@ -253,8 +266,11 @@ import Testing
         for seconds in [1.0, 61, 121, 15 * 60, limit - 1] {
             try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(seconds))
         }
-        #expect(heldOpen(events) == [id], "the hold is announced once, when it starts")
-        #expect(needsConfirmation(events).isEmpty)
+        #expect(heldOpen(events) == [id], "the hold is announced as new once, when it starts")
+        let passes = heldPasses(events)
+        #expect(passes.count == 5 && passes.allSatisfy { $0.0 == id && $0.1 == sendAt },
+                "every held pass reports it, so the app can show the notice again")
+        #expect(needsConfirmation(events).isEmpty && heldOpenExpired(events).isEmpty)
         #expect(try sendOps(h, id).isEmpty, "no idle limit sends a draft whose composer is open")
         #expect(try h.store.draft(id)?.state == .scheduled)
 
@@ -280,7 +296,8 @@ import Testing
         try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1 + limit))
         let row = try #require(try h.store.draft(id))
         #expect(row.state == .failed && row.lastError == SendLaterRunner.heldOpenReason)
-        #expect(needsConfirmation(events) == [id])
+        #expect(heldOpenExpired(events) == [id], "named, so the app can replace the waiting notice")
+        #expect(needsConfirmation(events).isEmpty)
 
         editing.set(false)
         for hours in [1.0, 6] {
@@ -289,6 +306,32 @@ import Testing
         #expect(try sendOps(h, id).isEmpty, "closing the composer never sends it this late with no warning or undo")
         #expect(await h.gmail.callCount(.sendDraft) == 0)
         #expect(heldOpen(events) == [id])
+    }
+
+    @Test func aHoldThatEndedWithinTheLimitIsNotBlamedForALaterMissedSend() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        let reachable = EditingFlag()
+        let events = EventLog()
+        let runner = runner(h, syncer, editing: editing, events: events, reachable: reachable)
+        let limit = SendLaterRunner.heldOpenLimit.timeInterval
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(heldOpen(events) == [id])
+
+        // The composer closes within the limit, but the Mac is offline, so this pass sends nothing
+        editing.set(false)
+        reachable.set(false)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(300))
+        #expect(try sendOps(h, id).isEmpty)
+
+        reachable.set(true)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(limit + 600))
+        #expect(try sendOps(h, id).count == 1, "sent once back online, as before the hold existed")
+        #expect(heldOpenExpired(events).isEmpty && needsConfirmation(events).isEmpty)
+        #expect(try h.store.draft(id)?.lastError != SendLaterRunner.heldOpenReason)
     }
 
     @Test func aDraftRescheduledWhileTheRunnerChecksGmailIsNotSentOnItsOldTime() async throws {

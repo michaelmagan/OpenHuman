@@ -517,4 +517,6 @@ struct PendingDiscard {
     let wasPendingReview: Bool
     // The draft kept claimed from the scheduler until the discard is stored or undone
     var hold: DraftKey?
+    // Its "Discarded draft" undo entry, withdrawn if the discard gives way to a send already going out
+    var undoEntry: UndoCoordinator.Entry.ID?
 }

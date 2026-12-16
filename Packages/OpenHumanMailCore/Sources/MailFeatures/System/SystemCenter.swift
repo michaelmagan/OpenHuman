@@ -289,9 +289,18 @@ public final class SystemCenter {
     }
 
     public func handle(_ notice: AppEngineNotice) async {
-        if case .scheduledSendHeldOpen(let draft) = notice {
+        var notice = notice
+        switch notice {
+        case .scheduledSendHeldOpen(let draft, let dueAt, _):
             // Only the composer that holds the draft can offer Send now and Show draft
-            environment.composeIfStarted?.scheduledSendHeldOpen(draft)
+            environment.composeIfStarted?.scheduledSendHeldOpen(draft, dueAt: dueAt)
+        case .scheduledSendHeldOpenExpired(let draft):
+            // With no composer left to show it, it is told like any other scheduled send that needs review
+            if environment.composeIfStarted?.scheduledSendHeldOpenExpired(draft) != true {
+                notice = .scheduledSendNeedsConfirmation
+            }
+        default:
+            break
         }
         if let notifications {
             await notifications.handle(notice)

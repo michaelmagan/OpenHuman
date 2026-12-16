@@ -18,8 +18,10 @@ enum EngineNotices {
             return .scheduledSendNeedsConfirmation
         case .scheduledSendCancelledByReply:
             return .scheduledSendCancelledByReply
-        case .scheduledSendHeldOpen(let draft):
-            return .scheduledSendHeldOpen(draft)
+        case .scheduledSendHeldOpen(let draft, let dueAt, let first):
+            return .scheduledSendHeldOpen(draft, dueAt: dueAt, first: first)
+        case .scheduledSendHeldOpenExpired(let draft):
+            return .scheduledSendHeldOpenExpired(draft)
         case .snoozeWoke(let ref, let overdue):
             return .snoozeWoke(key(ref), overdue: seconds(overdue))
         case .reminderFired(let ref, let overdue):
