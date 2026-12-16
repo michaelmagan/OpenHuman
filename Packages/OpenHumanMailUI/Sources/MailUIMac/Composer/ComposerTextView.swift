@@ -1161,9 +1161,17 @@ public final class ComposerTextView: NSTextView {
         return true
     }
 
+    // The marks are the typing ones, so a mark turned on at the caret applies. The quote and list come from the text at
+    // the caret, since AppKit does not always refresh the typing attributes when code moves the selection.
     var plainPasteAttributes: [NSAttributedString.Key: Any] {
+        let range = selectedRange()
+        let ns = (textStorage?.string ?? "") as NSString
+        let acrossLines = range.length > 0 && NSMaxRange(range) <= ns.length
+            && ns.rangeOfCharacter(from: AttributedBridge.paragraphSeparators, options: .literal,
+                                   range: range).location != NSNotFound
+        let paragraph = acrossLines ? typingAttributes : insertionAttributes(replacing: range)
         var attrs = bridge.attributes(AttributedBridge.marks(typingAttributes), link: nil)
-        attrs.merge(Self.paragraphKeys(of: typingAttributes)) { $1 }
+        attrs.merge(Self.paragraphKeys(of: paragraph)) { $1 }
         return attrs
     }
 

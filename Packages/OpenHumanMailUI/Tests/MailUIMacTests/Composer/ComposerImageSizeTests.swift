@@ -182,7 +182,9 @@ import Testing
         defer { board.releaseGlobally() }
         text.pasteboard = { board }
         text.setSelectedRange(NSRange(location: index, length: 1))
-        #expect(text.writeSelection(to: board, types: [.rtfd]), "a copy")
+        // The types Copy and Cut write; some hosts name RTFD by its legacy pasteboard type, so `[.rtfd]` is not asked for
+        #expect(text.writeSelection(to: board, types: text.writablePasteboardTypes), "a copy")
+        #expect(board.data(forType: .rtfd) != nil, "the copy is RTFD")
         text.setSelectedRange(NSRange(location: 0, length: 0))
         await event { text.paste(nil) }
         #expect(images(text) == [small, small], "the copy is the size and has the alt text of the picture it copied")
@@ -190,7 +192,8 @@ import Testing
         let cut = try #require(imageAt(text))
         text.setSelectedRange(NSRange(location: cut, length: 1))
         board.clearContents()
-        #expect(text.writeSelection(to: board, types: [.rtfd]), "a cut")
+        #expect(text.writeSelection(to: board, types: text.writablePasteboardTypes), "a cut")
+        #expect(board.data(forType: .rtfd) != nil, "the cut is RTFD")
         await event { text.delete(nil) }
         #expect(images(text) == [small], "the cut picture left the draft")
         text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
