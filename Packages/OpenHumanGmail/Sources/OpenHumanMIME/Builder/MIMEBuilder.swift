@@ -163,7 +163,8 @@ public enum MIMEBuilder {
         }
     }
 
-    static func build(_ m: OutgoingMessage, bcc: BccHandling, boundary makeBoundary: () -> String) throws -> Data {
+    static func build(_ message: OutgoingMessage, bcc: BccHandling, boundary makeBoundary: () -> String) throws -> Data {
+        let m = cleaningHeaderText(message)
         try validate(m)
         guard m.htmlBody != nil || m.textBody != nil else { throw MIMEError.missingBody }
         var estimate = (m.htmlBody?.utf8.count ?? 0) + (m.textBody?.utf8.count ?? 0)
@@ -253,10 +254,10 @@ public enum MIMEBuilder {
         if !m.cc.isEmpty { try add("Cc", list(m.cc)) }
         if bcc == .includeForGmailSubmission, !m.bcc.isEmpty { try add("Bcc", list(m.bcc)) }
         if !m.replyTo.isEmpty { try add("Reply-To", list(m.replyTo)) }
-        try add("Subject", HeaderEncoding.unstructured(m.subject))
+        try add("Subject", HeaderEncoding.unstructured(m.subject, field: "Subject"))
         if let r = m.inReplyTo, !r.isEmpty { try add("In-Reply-To", bracketed(r)) }
         if !m.references.isEmpty { try add("References", m.references.map(bracketed).joined(separator: " ")) }
-        for h in m.extraHeaders { try add(h.name, HeaderEncoding.unstructured(h.value)) }
+        for h in m.extraHeaders { try add(h.name, HeaderEncoding.unstructured(h.value, field: h.name)) }
         lines += rendered.headers
 
         var headerBytes = 4 // "\r\n\r\n"
@@ -286,9 +287,6 @@ public enum MIMEBuilder {
         guard pieces.count == 2, !pieces[0].isEmpty, !pieces[1].isEmpty,
               pieces.allSatisfy({ $0.unicodeScalars.allSatisfy(mimeTokenChars.contains) }) else {
             throw MIMEError.invalidHeader("attachment mime type")
-        }
-        guard !HeaderEncoding.hasLineBreakOrControl(a.filename), !a.filename.contains("\t") else {
-            throw MIMEError.invalidHeader("attachment filename")
         }
         var typeParams = ""
         var dispParams = ""
@@ -324,13 +322,46 @@ public enum MIMEBuilder {
         return .leaf(headers: headers, body: body, isBase64Body: true)
     }
 
+    // Why: names, the subject and filenames are often copied from parsed mail, where a broken encoded word can decode
+    // to a control character; a space keeps the text readable and cannot start a header line, so the message still
+    // sends. Addresses, IDs and extra headers are still validated
+    public static func cleaningHeaderText(_ message: OutgoingMessage) -> OutgoingMessage {
+        var m = message
+        m.from = cleaned(m.from)
+        m.to = m.to.map(cleaned)
+        m.cc = m.cc.map(cleaned)
+        m.bcc = m.bcc.map(cleaned)
+        m.replyTo = m.replyTo.map(cleaned)
+        // Why: a trailing space (as in "Re: " for an empty original subject) would force an encoded word
+        var subject = HeaderEncoding.replacingControls(m.subject)
+        while subject.last == " " { subject.removeLast() }
+        m.subject = subject
+        if m.attachments.contains(where: { HeaderEncoding.containsControl($0.filename) }) {
+            m.attachments = m.attachments.map { a in
+                var a = a
+                a.filename = HeaderEncoding.replacingControls(a.filename).trimmingCharacters(in: .whitespaces)
+                return a
+            }
+        }
+        return m
+    }
+
+    private static func cleaned(_ a: EmailAddress) -> EmailAddress {
+        guard let name = a.name, HeaderEncoding.containsControl(name) else { return a }
+        let clean = HeaderEncoding.replacingControls(name).trimmingCharacters(in: .whitespaces)
+        return EmailAddress(name: clean.isEmpty ? nil : clean, email: a.email)
+    }
+
+    public static func isValidAddress(_ email: String) -> Bool {
+        !email.isEmpty && email.contains("@") && email.unicodeScalars.allSatisfy { !forbiddenAddressChars.contains($0) }
+    }
+
     private static func validate(_ m: OutgoingMessage) throws {
-        try validate(address: m.from)
-        for a in m.to { try validate(address: a) }
-        for a in m.cc { try validate(address: a) }
-        for a in m.bcc { try validate(address: a) }
-        for a in m.replyTo { try validate(address: a) }
-        guard !HeaderEncoding.hasLineBreakOrControl(m.subject) else { throw MIMEError.invalidHeader("Subject") }
+        try validate(address: m.from, in: "From")
+        for a in m.to { try validate(address: a, in: "To") }
+        for a in m.cc { try validate(address: a, in: "Cc") }
+        for a in m.bcc { try validate(address: a, in: "Bcc") }
+        for a in m.replyTo { try validate(address: a, in: "Reply-To") }
         func checkID(_ id: String) throws {
             let bad = id.isEmpty || id.unicodeScalars.contains { $0.value <= 0x20 || $0.value >= 0x7F }
             if bad { throw MIMEError.invalidHeader("message id") }
@@ -351,12 +382,10 @@ public enum MIMEBuilder {
         }
     }
 
-    private static func validate(address a: EmailAddress) throws {
-        guard !a.email.isEmpty, a.email.contains("@"),
-              a.email.unicodeScalars.allSatisfy({ !forbiddenAddressChars.contains($0) }) else {
-            throw MIMEError.invalidHeader("address")
+    private static func validate(address a: EmailAddress, in field: String) throws {
+        guard isValidAddress(a.email) else {
+            throw MIMEError.invalidHeader("\(field) address \"\(HeaderEncoding.replacingControls(a.email))\"")
         }
-        if let name = a.name, HeaderEncoding.hasLineBreakOrControl(name) { throw MIMEError.invalidHeader("display name") }
     }
 
     private static func format(_ a: EmailAddress) -> String {

@@ -130,10 +130,7 @@ private func counter() -> () -> String {
         func fails(_ tweak: (inout OutgoingMessage) -> Void) {
             #expect(throws: MIMEError.self) { try MIMEBuilder.build(message(tweak), bcc: .strip) }
         }
-        fails { $0.subject = "hi\r\nBcc: evil@example.net" }
-        fails { $0.subject = "hi\nX: y" }
         fails { $0.to = [EmailAddress(email: "a@example.org\r\nBcc: e@x")] }
-        fails { $0.to = [EmailAddress(name: "n\r\nBcc: e@x", email: "a@example.org")] }
         fails { $0.to = [EmailAddress(email: "a@example.org>, <evil@x")] }
         fails { $0.from = EmailAddress(email: "no-at-sign") }
         fails { $0.extraHeaders = [MIMEHeaderField(name: "X-A", value: "v\r\nBcc: e@x")] }
@@ -141,9 +138,78 @@ private func counter() -> () -> String {
         fails { $0.extraHeaders = [MIMEHeaderField(name: "X-A:", value: "v")] }
         fails { $0.messageID = "<a b>" }
         fails { $0.inReplyTo = "<a>\r\nBcc: e@x" }
-        fails { $0.attachments = [OutgoingAttachment(filename: "a\r\nb", mimeType: "text/plain", data: Data(), isInline: false)] }
         fails { $0.attachments = [OutgoingAttachment(filename: "a", mimeType: "text/plain\r\nX: y", data: Data(), isInline: false)] }
         fails { $0.attachments = [OutgoingAttachment(filename: "a", mimeType: "text/plain", data: Data(), contentID: "x>\r\nX: y", isInline: true)] }
+    }
+
+    @Test func lineBreaksInFreeTextBecomeSpacesAndCannotAddHeaders() throws {
+        let m = message {
+            $0.subject = "hi\nBcc: evil@example.net"
+            $0.to = [EmailAddress(name: "n\rBcc: e@x", email: "a@example.org")]
+            $0.attachments = [OutgoingAttachment(filename: "a\nBcc: e@x", mimeType: "text/plain", data: Data(), isInline: false)]
+        }
+        let data = try MIMEBuilder.build(m, bcc: .strip)
+        #expect(!lines(data).contains { $0.lowercased().hasPrefix("bcc:") })
+        let parsed = try MIMEParser.parse(rfc822: data)
+        #expect(parsed.subject == "hi Bcc: evil@example.net")
+        #expect(parsed.to == [EmailAddress(name: "n Bcc: e@x", email: "a@example.org")])
+        #expect(parsed.attachments.map(\.filename) == ["a Bcc: e@x"])
+        #expect(parsed.bcc.isEmpty)
+    }
+
+    @Test func controlCharactersFromParsedMailAreReplacedNotRejected() throws {
+        let m = message {
+            $0.subject = "Fwd: tab\there\u{7F}"
+            $0.from = EmailAddress(name: "\u{01}", email: "alice@example.com")
+            $0.cc = [EmailAddress(name: "A\u{0B}B", email: "ab@example.org")]
+            $0.replyTo = [EmailAddress(name: "Re\rply", email: "r@example.org")]
+            $0.attachments = [OutgoingAttachment(filename: "a\tb.pdf", mimeType: "application/pdf", data: Data("%PDF".utf8),
+                                                 isInline: false),
+                              OutgoingAttachment(filename: "r\u{00}é.pdf\n", mimeType: "application/pdf", data: Data("%PDF".utf8),
+                                                 isInline: false)]
+        }
+        let data = try MIMEBuilder.build(m, bcc: .strip)
+        let parsed = try MIMEParser.parse(rfc822: data)
+        #expect(parsed.subject == "Fwd: tab here")
+        #expect(parsed.from == EmailAddress(name: nil, email: "alice@example.com"))
+        #expect(parsed.cc == [EmailAddress(name: "A B", email: "ab@example.org")])
+        #expect(parsed.replyTo == [EmailAddress(name: "Re ply", email: "r@example.org")])
+        #expect(parsed.attachments.map(\.filename) == ["a b.pdf", "r é.pdf"])
+        #expect(parsed.warnings.isEmpty)
+        #expect(MIMEBuilder.cleaningHeaderText(m) == MIMEBuilder.cleaningHeaderText(MIMEBuilder.cleaningHeaderText(m)))
+    }
+
+    @Test func anInvalidAddressNamesItsField() {
+        #expect(throws: MIMEError.invalidHeader("Cc address \"x y@example.org\"")) {
+            try MIMEBuilder.build(message { $0.cc = [EmailAddress(email: "x\ny@example.org")] }, bcc: .strip)
+        }
+        #expect(throws: MIMEError.invalidHeader("From address \"no-at-sign\"")) {
+            try MIMEBuilder.build(message { $0.from = EmailAddress(email: "no-at-sign") }, bcc: .strip)
+        }
+    }
+
+    @Test func aSubjectsTrailingSpaceIsDroppedSoItStaysPlain() throws {
+        let data = try MIMEBuilder.build(message { $0.subject = "Re: " }, bcc: .strip)
+        #expect(lines(data).contains("Subject: Re:"))
+        #expect(try MIMEParser.parse(rfc822: data).subject == "Re:")
+        #expect(lines(try MIMEBuilder.build(message { $0.subject = "  Re: hi  " }, bcc: .strip))
+            .contains { $0.hasPrefix("Subject: =?UTF-8?B?") }, "a leading space still needs an encoded word")
+    }
+
+    @Test func aNonASCIISubjectStartsOnTheSubjectLine() throws {
+        for subject in ["Überraschung", String(repeating: "Überraschung für die Familie ", count: 6), "日本語のメール" + String(repeating: "あ", count: 40)] {
+            let data = try MIMEBuilder.build(message { $0.subject = subject }, bcc: .strip)
+            let all = lines(data)
+            let start = try #require(all.firstIndex { $0.hasPrefix("Subject:") })
+            #expect(all[start].hasPrefix("Subject: =?UTF-8?B?"), "\(all[start])")
+            #expect(all[start].utf8.count <= 76)
+            var next = start + 1
+            while next < all.count, all[next].hasPrefix(" ") { #expect(all[next].utf8.count <= 76); next += 1 }
+            #expect(try MIMEParser.parse(rfc822: data).subject == subject)
+        }
+        let longName = "X-" + String(repeating: "Long", count: 20)
+        let data = try MIMEBuilder.build(message { $0.extraHeaders = [MIMEHeaderField(name: longName, value: "héllo")] }, bcc: .strip)
+        #expect(try MIMEParser.parse(rfc822: data).headers[longName] == "héllo", "a long field name still folds")
     }
 
     @Test func missingBodyAndSizeLimit() {
