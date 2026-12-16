@@ -43,6 +43,13 @@ public final class ThreadListModel {
     public private(set) var groups = ThreadListGroups.none
     @ObservationIgnored public var groupFormatting = ThreadRowFormatting()
     @ObservationIgnored public private(set) var lastKeyAt: Date?
+    // Why: a key already on its way when another device removed the cursor row was meant for that row, not the next one
+    @ObservationIgnored public internal(set) var cursorDisplacedAt: Date?
+    @ObservationIgnored public internal(set) var displacementGrace = ThreadListModel.cursorDisplacementGrace
+    public nonisolated static let cursorDisplacementGrace: TimeInterval = 1
+    // Rows the user acted on here leave the list as a result of that action, so their removal displaces nothing
+    @ObservationIgnored private var actedOn: [ThreadKey: Date] = [:]
+    nonisolated static let actedOnMemory: TimeInterval = 30
     public private(set) var searchStatus: SearchWindowStatus?
 
     public var displayCount: Int { rows.count + placeholderCount + groups.count }
@@ -202,7 +209,13 @@ public final class ThreadListModel {
     public func attach(selection: SelectionModel) {
         guard selection !== self.selection else { return }
         self.selection = selection
-        pruneSelection()
+        pruneSelection(local: true)
+    }
+
+    /// True for a short while after a background change removed the cursor's row and the cursor moved on by itself.
+    public var cursorRecentlyDisplaced: Bool {
+        guard let cursorDisplacedAt else { return false }
+        return now().timeIntervalSince(cursorDisplacedAt) < displacementGrace
     }
 
     private func install(_ build: ThreadListBuild) {
@@ -229,7 +242,7 @@ public final class ThreadListModel {
         } else if build.basedOn != displayedToken {
             change = Self.localChange(from: snapshot, to: next)
         }
-        show(next, change: change)
+        show(next, change: change, local: false)
         displayedToken = token
         if state != .loaded { state = .loaded }
         scheduleExpiry()
@@ -240,7 +253,7 @@ public final class ThreadListModel {
         return ThreadListEdit.between(old, new)
     }
 
-    private func show(_ next: ThreadListSnapshot, change: ThreadListChange) {
+    private func show(_ next: ThreadListSnapshot, change: ThreadListChange, local: Bool) {
         let previous = snapshot
         let previousCursor = cursor
         let previousGroups = groups
@@ -256,8 +269,11 @@ public final class ThreadListModel {
         if placeholderCount != next.placeholderCount { placeholderCount = next.placeholderCount }
         if groups != nextGroups { groups = nextGroups }
         let nextCursor = Self.continuedCursor(previousCursor, old: previous, new: next)
+        if let previousCursor, nextCursor != previousCursor, !local, !userRemoved([previousCursor]) {
+            cursorDisplacedAt = now()
+        }
         if cursor != nextCursor { cursor = nextCursor }
-        pruneSelection()
+        pruneSelection(local: local)
         let shown = ThreadListGroups.translate(change, from: previousGroups, to: nextGroups)
         if lastChange != shown { lastChange = shown }
         revision += 1
@@ -283,13 +299,15 @@ public final class ThreadListModel {
         return new.rows[min(oldIndex, new.rows.count - 1)].id
     }
 
-    private func pruneSelection() {
+    private func pruneSelection(local: Bool) {
         guard !selection.checked.isEmpty || selection.anchor != nil else { return }
         let present = selection.checked.filter { snapshot.index(of: $0) != nil }
         var keep = Set(present)
         if let anchor = selection.anchor, snapshot.index(of: anchor) != nil { keep.insert(anchor) }
         if present.count != selection.checked.count || (selection.anchor.map { snapshot.index(of: $0) == nil } ?? false) {
-            selection.prune(keeping: keep)
+            // Why: checks the user's own action hid are consumed by it; checks a background change removed are not
+            let vanished = !local && present.isEmpty && !selection.checked.isEmpty && !userRemoved(selection.checked)
+            selection.prune(keeping: keep, vanished: vanished)
         }
     }
 
@@ -297,6 +315,8 @@ public final class ThreadListModel {
     public func moveCursor(by delta: Int) -> Bool {
         guard !rows.isEmpty else { return false }
         lastKeyAt = now()
+        cursorDisplacedAt = nil
+        selection.acknowledgeVanishedChecks()
         let current = cursorIndex ?? 0
         let next = min(max(current + delta, 0), rows.count - 1)
         visibleRowsDidChange(lastVisibleIndex: next)
@@ -306,7 +326,10 @@ public final class ThreadListModel {
     }
 
     public func setCursor(_ key: ThreadKey) {
-        guard snapshot.index(of: key) != nil, key != cursor else { return }
+        guard snapshot.index(of: key) != nil else { return }
+        cursorDisplacedAt = nil
+        selection.acknowledgeVanishedChecks()
+        guard key != cursor else { return }
         setCursorUnchecked(key)
     }
 
@@ -349,21 +372,38 @@ public final class ThreadListModel {
         Task { await pipeline.retry() }
     }
 
+    private func noteActedOn(_ keys: some Sequence<ThreadKey>) {
+        let at = now()
+        actedOn = actedOn.filter { at.timeIntervalSince($0.value) < Self.actedOnMemory }
+        for key in keys { actedOn[key] = at }
+    }
+
+    private func userRemoved(_ keys: Set<ThreadKey>) -> Bool {
+        let at = now()
+        let hidden = overlay.hiddenKeys
+        return keys.allSatisfy { key in
+            hidden.contains(key) || actedOn[key].map { at.timeIntervalSince($0) < Self.actedOnMemory } == true
+        }
+    }
+
     @discardableResult
     public func applyOptimistic(_ command: MailCommand) -> OptimisticTicket? {
-        applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
+        noteActedOn(command.threads)
+        return applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
     }
 
     @discardableResult
     public func applyOptimisticImportance(_ key: ThreadKey, toImportant: Bool, changesGmail: Bool) -> OptimisticTicket? {
-        applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
-                                                    in: location, impliesImportance: impliesImportance))
+        noteActedOn([key])
+        return applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
+                                                           in: location, impliesImportance: impliesImportance))
     }
 
     @discardableResult
     public func applyOptimisticLabel(named name: String, to keys: [ThreadKey]) -> OptimisticTicket? {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !keys.isEmpty else { return nil }
+        noteActedOn(keys)
         let effect = { (id: Int64) in
             OptimisticEffect(patches: Dictionary(keys.map { ($0, RowPatch(addUserLabels: [id])) },
                                                  uniquingKeysWith: { $1 }))
@@ -458,7 +498,7 @@ public final class ThreadListModel {
     }
 
     private func localEdit(_ next: ThreadListSnapshot, change: ThreadListChange, changedKeys: Set<ThreadKey>) {
-        show(next, change: change)
+        show(next, change: change, local: true)
         let token = nextLocalToken
         nextLocalToken -= 1
         displayedToken = token
