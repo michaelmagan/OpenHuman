@@ -62,7 +62,6 @@ public enum URLPolicy {
     // Why: only a dialable number is kept, and the system asks before calling, so the link opens nothing by itself
     static func telephone(_ rest: Substring) -> String? {
         let bytes = Array(rest.utf8)
-        func isHex(_ b: UInt8) -> Bool { (b >= 48 && b <= 57) || (b >= 65 && b <= 70) || (b >= 97 && b <= 102) }
         var out = ""
         var digits = 0
         var i = 0
@@ -72,13 +71,15 @@ public enum URLPolicy {
             case 48...57:
                 digits += 1
                 out.unicodeScalars.append(Unicode.Scalar(b))
-            case 65...90, 97...122, 40, 41, 42, 43, 44, 45, 46, 59, 61:
+            case 65...90, 97...122, 40, 41, 43, 44, 45, 46, 59, 61:
                 out.unicodeScalars.append(Unicode.Scalar(b))
             case 32:
                 out += "%20"
             case 37:
-                guard i + 2 < bytes.count, isHex(bytes[i + 1]), isHex(bytes[i + 2]) else { return nil }
-                out += String(decoding: bytes[i...(i + 2)], as: UTF8.self)
+                // Why: an escaped "#", "*" or control byte could turn the number into a carrier code or hide text
+                guard i + 2 < bytes.count, bytes[i + 1] == 50, bytes[i + 2] == 48 || bytes[i + 2] | 0x20 == 98
+                else { return nil }
+                out += bytes[i + 2] == 48 ? "%20" : "%2B"
                 i += 2
             default:
                 return nil

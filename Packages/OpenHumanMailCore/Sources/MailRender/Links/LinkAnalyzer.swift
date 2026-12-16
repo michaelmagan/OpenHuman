@@ -7,6 +7,7 @@ public struct SuspiciousLink: Sendable, Hashable {
         case credentialsInURL
         case ipAddressHost
         case punycodeHost
+        case phoneMismatch
     }
 
     public let href: String
@@ -24,7 +25,7 @@ public struct SuspiciousLink: Sendable, Hashable {
 public enum LinkAnalyzer {
     public static func check(href: String, displayText rawText: String) -> SuspiciousLink? {
         let couldNameTarget = rawText.utf8.contains { $0 == 46 || $0 == 64 } || rawText.utf8.contains { $0 >= 0xE2 }
-        let text = couldNameTarget ? cleanedDisplayText(rawText) : ""
+        var text = couldNameTarget ? cleanedDisplayText(rawText) : ""
         var reasons: [SuspiciousLink.Reason] = []
         var displayed: String?
         let actual: String
@@ -43,8 +44,15 @@ public enum LinkAnalyzer {
             case nil:
                 break
             }
+        } else if let first = href.utf8.first, first | 0x20 == 116, href.prefix(4).lowercased() == "tel:" {
+            let number = telephoneNumber(href)
+            text = cleanedDisplayText(rawText)
+            let shown = phoneNumbers(in: text)
+            guard !shown.isEmpty, !shown.contains(where: { samePhoneNumber($0.digits, number.digits) }) else { return nil }
+            reasons.append(.phoneMismatch)
+            displayed = shown[0].text
+            actual = number.text
         } else {
-            // Why: only web links name a host; for tel: the system shows the number before it calls
             guard let first = href.utf8.first, first | 0x20 == 104 else { return nil }
             guard let parts = URLPolicy.httpParts(href) else { return nil }
             let host = parts.host
@@ -127,6 +135,47 @@ public enum LinkAnalyzer {
         "ics", "eml", "vcf", "tif", "tiff", "bmp", "svg", "psd", "ai", "eps", "gz", "tar", "rar", "dmg", "pkg", "exe",
         "msg", "odt", "ods", "odp", "epub", "aac", "m4a", "avi", "mkv", "py", "rb", "java", "cpp", "yaml", "yml",
     ]
+
+    static func telephoneNumber(_ href: String) -> (text: String, digits: String) {
+        let number = href.dropFirst(4).prefix { $0 != ";" }
+        let text = number.replacingOccurrences(of: "%20", with: " ").replacingOccurrences(of: "%2B", with: "+")
+            .replacingOccurrences(of: "%2b", with: "+")
+        return (text, String(text.filter { $0.isASCII && $0.isNumber }))
+    }
+
+    // Why: a run of 7 or more digits joined by the usual separators reads as a phone number to a person
+    static func phoneNumbers(in text: String) -> [(text: String, digits: String)] {
+        let joiners: Set<Character> = [" ", "-", ".", "(", ")", "/", "+", "\u{00A0}", "\u{2010}", "\u{2011}", "\u{2012}",
+                                       "\u{2013}", "\u{2212}"]
+        var found: [(text: String, digits: String)] = []
+        var run = "", digits = ""
+        func finish() {
+            while let last = run.last, last.wholeNumberValue == nil, last != ")" || !run.contains("(") { run.removeLast() }
+            if digits.count >= 7 { found.append((run, digits)) }
+            run = ""
+            digits = ""
+        }
+        for c in text {
+            if c.unicodeScalars.count == 1, c.unicodeScalars.first!.properties.numericType == .decimal,
+               let value = c.wholeNumberValue {
+                run.append(c)
+                digits += String(value)
+            } else if joiners.contains(c), !(c == "+" && !digits.isEmpty) {
+                if !run.isEmpty || c == "+" || c == "(" { run.append(c) }
+            } else {
+                finish()
+            }
+        }
+        finish()
+        return found
+    }
+
+    // Why: a shown number may leave out the country code or the trunk zero the link includes
+    static func samePhoneNumber(_ a: String, _ b: String) -> Bool {
+        let x = a.drop { $0 == "0" }, y = b.drop { $0 == "0" }
+        guard min(x.count, y.count) >= 7 else { return x == y }
+        return x.hasSuffix(y) || y.hasSuffix(x)
+    }
 
     static func cleanedDisplayText(_ text: String) -> String {
         let removed: Set<UInt32> = [0x00AD, 0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C, 0x202D,

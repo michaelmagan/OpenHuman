@@ -122,13 +122,30 @@ private func check(_ href: String, _ text: String) -> SuspiciousLink? { LinkAnal
     #expect(URLPolicy.classify("tel:+1-555-0100", context: .link) == .allow("tel:+1-555-0100"))
     #expect(URLPolicy.classify("TEL:+1 (555) 0100;ext=12", context: .link) == .allow("tel:+1%20(555)%200100;ext=12"))
     #expect(URLPolicy.classify("tel:+1%20555", context: .link) == .allow("tel:+1%20555"))
-    for raw in ["tel:", "tel:call-me", "tel:+1555/../x", "tel:+1555?x=1", "tel:+1555#x", "tel:+1%2", "tel:<1555>"] {
+    #expect(URLPolicy.classify("tel:%2b1%20555", context: .link) == .allow("tel:%2B1%20555"))
+    for raw in ["tel:", "tel:call-me", "tel:+1555/../x", "tel:+1555?x=1", "tel:+1555#x", "tel:+1%2", "tel:<1555>",
+                "tel:*%2306%23", "tel:+1555%0A", "tel:*123", "tel:+1555%23", "tel:+1555%2A"] {
         #expect(URLPolicy.classify(raw, context: .link) == .reject, "\(raw)")
     }
     #expect(URLPolicy.classify("tel:+15550100", context: .image) == .reject)
     let s = HTMLSanitizer.sanitize("<a href=\"tel:+1-555-0100\">Call 555.0100</a>")
     #expect(s.bodyHTML.contains("<a href=\"tel:+1-555-0100\" rel=\"noopener noreferrer\">"))
     #expect(check("tel:+1-555-0100", "Call 555.0100") == nil, "a number is not a domain")
+}
+
+@Test func telLinkShowingAnotherNumberIsFlagged() {
+    let link = check("tel:+1-900-555-0199", "Call PayPal: +1 888 221 1161")
+    #expect(link?.reasons == [.phoneMismatch])
+    #expect(link?.displayedDestination == "+1 888 221 1161")
+    #expect(link?.actualDestination == "+1-900-555-0199")
+    let s = HTMLSanitizer.sanitize("<a href=\"tel:+1%20900%205550199\">(888) 221-1161</a>")
+    #expect(s.suspiciousLinks.first?.reasons == [.phoneMismatch])
+    #expect(s.suspiciousLinks.first?.displayedDestination == "(888) 221-1161")
+    #expect(check("tel:+44 20 7946 0958", "020 7946 0958") == nil, "a trunk zero and country code are the same number")
+    #expect(check("tel:+1-555-0100;ext=12", "+1 (555) 0100 ext. 12") == nil)
+    #expect(check("tel:+1-555-0100", "Call us") == nil)
+    #expect(check("tel:911", "Call 555 0100")?.reasons == [.phoneMismatch])
+    #expect(check("tel:+1-555-0100", "555 0199 or 555 0100") == nil, "any shown number may match")
 }
 
 @Test func fragmentAndScriptHrefsStayDropped() {
