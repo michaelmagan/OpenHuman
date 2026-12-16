@@ -30,11 +30,13 @@ public struct BodyFetcher: Sendable {
             let messages = (full.messages ?? []).filter { wanted.contains($0.id) }
             let results = try await BodyPartFetcher.fill(
                 messages.map { BatchItemResult(id: $0.id, result: Result<GmailMessage, GmailError>.success($0)) },
-                api: api, log: log, account: account)
+                api: api, priority: priority, log: log, account: account)
             let stored = try Self.store(results, account: account, store: store, log: log)
             let returned = Set(messages.map(\.id))
             let gone = wanted.subtracting(returned).map { GmailMessageID($0) }
             if !gone.isEmpty { try markGone(gone) }
+            // Why: a message whose body part may still download keeps no body, and the caller sees why
+            for item in results { if case .failure(let error) = item.result { throw error } }
             return stored
         } catch GmailError.notFound {
             try markGone(Array(wanted).map { GmailMessageID($0) })
@@ -46,7 +48,8 @@ public struct BodyFetcher: Sendable {
     public func ensureBody(_ id: GmailMessageID, priority: RequestPriority = .interactive) async throws -> Bool {
         do {
             let fetched = try await api.getMessage(id: id.rawValue, format: .full, metadataHeaders: [], priority: priority)
-            let message = try await BodyPartFetcher.fill(fetched, api: api, log: log, account: account)
+            let message = try await BodyPartFetcher.fill(fetched, api: api, priority: priority, log: log,
+                                                         account: account)
             return try Self.store([BatchItemResult(id: id.rawValue, result: .success(message))], account: account,
                                   store: store, log: log) == 1
         } catch GmailError.notFound {

@@ -380,6 +380,19 @@ import Testing
         #expect(!complete.warnings.contains("body part stored as an attachment"))
     }
 
+    @Test func anInvitePartGmailSentAsAnAttachmentIsNotWarnedAsAMissingBody() throws {
+        let calendarType = MIMEHeaderField(name: "Content-Type", value: "text/calendar; method=REQUEST")
+        let invite = GmailPayloadPart(partID: "1", mimeType: "text/calendar", headers: [calendarType],
+                                      attachmentID: "ATT-CAL", size: 2_000, parts: [])
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/mixed", headers: top,
+                                    parts: [leaf("0", "text/plain", "Join us"), invite])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.textBody == "Join us")
+        #expect(parsed.pendingBodyParts.isEmpty)
+        #expect(!parsed.warnings.contains("body part stored as an attachment"))
+        #expect(parsed.warnings.contains("other text part sent by attachment ID"))
+    }
+
     @Test func relatedWithoutStartFallsBackToTheFirstPartWithABody() throws {
         let image = GmailPayloadPart(partID: "0", mimeType: "image/png", filename: "logo.png",
                                      headers: [MIMEHeaderField(name: "Content-ID", value: "<logo@x>")],

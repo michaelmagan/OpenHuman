@@ -77,13 +77,15 @@ enum AttachmentBodyFixture {
         #expect(try h.message(id)?.attachments.isEmpty == true)
     }
 
-    @Test func aBodyPartThatFailsToDownloadIsListedAsAFile() async throws {
-        let h = try SyncHarness(settings: SyncSettings(prefetchFullBodies: 0), onDisk: true)
+    @Test func aBodyPartGmailWillNotServeIsListedAsAFile() async throws {
+        // Why: no invite check or repair in the same run, which would download the message again before the checks
+        let quiet = SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 0, bodyRepairsPerRun: 0)
+        let h = try SyncHarness(settings: quiet, onDisk: true)
         let directory = try #require(h.location?.directory)
         defer { try? FileManager.default.removeItem(at: directory) }
         try await h.syncer.sync(reason: "launch")
         let (id, _) = await h.gmail.deliver(payload: AttachmentBodyFixture.htmlOnly(), attachments: AttachmentBodyFixture.served)
-        await h.gmail.failNext(.getAttachment, with: .server(status: 503, message: nil))
+        await h.gmail.failNext(.getAttachment, with: .notFound("attachment"))
         try await h.syncer.sync(reason: "poll")
 
         let message = try #require(try h.message(id))
@@ -98,6 +100,47 @@ enum AttachmentBodyFixture {
         let fetcher = AttachmentFetcher(account: h.account, store: h.store, api: h.gmail, storeDirectory: directory)
         let url = try await fetcher.attachmentFile(message: GmailMessageID(id), attachment: file.id)
         #expect(try Data(contentsOf: url) == Data(AttachmentBodyFixture.html.utf8), "the file opens to the body")
+    }
+
+    @Test func aBodyPartThatMayDownloadLaterLeavesTheMessageToBeFetchedAgain() async throws {
+        let quiet = SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 0, bodyRepairsPerRun: 0)
+        let h = try SyncHarness(settings: quiet, recording: true)
+        let recorder = try #require(h.recorder)
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        let (id, _) = await h.gmail.deliver(payload: AttachmentBodyFixture.htmlOnly(), attachments: AttachmentBodyFixture.served)
+        recorder.reset()
+        await h.gmail.failNext(.getAttachment, with: .transport(.timedOut))
+        try await h.syncer.sync(reason: "poll")
+
+        let deferred = try #require(try h.message(id))
+        #expect(deferred.bodyState != .stored, "no body is stored in place of the part")
+        #expect(deferred.attachments.isEmpty)
+        #expect(recorder.calls(.getAttachment).map(\.priority) == [.sync])
+
+        await h.gmail.failNext(.getAttachment, with: .rateLimited(retryAfter: nil))
+        let fetcher = BodyFetcher(account: h.account, store: h.store, api: h.gmail)
+        await #expect(throws: GmailError.rateLimited(retryAfter: nil)) {
+            _ = try await fetcher.ensureBody(GmailMessageID(id))
+        }
+        #expect(try h.message(id)?.bodyState != .stored, "opening it shows the failure, not a file")
+
+        recorder.reset()
+        #expect(await h.syncer.runBackfill() == .complete)
+        let stored = try #require(try body(h, id))
+        #expect(stored.html == AttachmentBodyFixture.html)
+        #expect(!stored.decodeWarnings.contains("body part stored as an attachment"))
+        let message = try #require(try h.message(id))
+        #expect(message.bodyState == .stored && message.attachments.isEmpty)
+        #expect(recorder.calls(.getAttachment).map(\.priority) == [.backfill])
+    }
+
+    @Test func aDraftDoesNotSendABodyPartGmailSentAsAnAttachment() throws {
+        let draft = GmailDraft(id: "d1", message: GmailMessage(id: "dm1", threadId: "t1",
+                                                               payload: AttachmentBodyFixture.alternative()))
+        let upsert = try GmailMapper.remoteDraft(draft)
+        #expect(upsert.content.attachments.isEmpty, "the HTML version is never sent as a body.html file")
+        #expect(upsert.content.bodyText == AttachmentBodyFixture.text)
     }
 
     @Test func theRepairCompletesAStoredBodyThatLeftOutAPart() async throws {

@@ -106,15 +106,26 @@ extension AccountSyncer {
                   (message.internalDateValue ?? .distantPast) >= horizon else { return nil }
             return message.id
         })
-        let results = try await BodyPartFetcher.fill(response, api: api, log: log, account: account, only: withBodies)
+        let filled = try await BodyPartFetcher.fill(response, api: api, priority: .sync, log: log, account: account,
+                                                    only: withBodies)
         var upserts: [MessageUpsert] = []
         var stored: [GmailMessage] = []
         var gone: [GmailMessageID] = []
         var local = ItemOutcomes()
-        for item in results {
-            switch item.result {
+        var withoutBody = Set<String>()
+        for (sent, item) in zip(response, filled) {
+            var result = item.result
+            // Why: a body part that may download later must not be stored as a file in place of the body. The message
+            // is stored without a body, so the body pass or opening it downloads the whole body again.
+            if case .success(let message) = sent.result, case .failure(let error) = item.result {
+                log.notice("account \(account.rawValue): body of \(message.id) deferred (\(Self.code(error)))")
+                withoutBody.insert(message.id)
+                result = .success(message)
+            }
+            switch result {
             case .success(let message):
                 let inHorizon = (message.internalDateValue ?? .distantPast) >= horizon
+                    && !withoutBody.contains(message.id)
                 let fallback = GmailMapper.MessageFallback(threadID: hints.threadIDs[message.id],
                                                            historyID: hints.historyIDs[message.id] ?? tombstone)
                 do {
@@ -151,6 +162,8 @@ extension AccountSyncer {
         if !gone.isEmpty {
             counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
         }
+        // Why: a finished backfill does not run again by itself, and its body pass is what fetches deferred bodies
+        if !withoutBody.isEmpty { backfillFinished = false }
         if let error = local.firstAccountError { throw error }
         outcomes.formUnion(local)
         return counts

@@ -169,8 +169,9 @@ final class RecordingGmail: GmailAPI {
         await record(.getMessage, priority, items: ids.count)
         return try await inner.getMessages(ids: ids, format: format, metadataHeaders: metadataHeaders, priority: priority)
     }
-    func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
-        await record(.getAttachment, nil); return try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID)
+    func getAttachment(messageID: String, attachmentID: String, priority: RequestPriority) async throws -> Data {
+        await record(.getAttachment, priority)
+        return try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID, priority: priority)
     }
     func batchModifyMessages(ids: [String], add: [String], remove: [String]) async throws {
         await record(.batchModify, nil); try await inner.batchModifyMessages(ids: ids, add: add, remove: remove)

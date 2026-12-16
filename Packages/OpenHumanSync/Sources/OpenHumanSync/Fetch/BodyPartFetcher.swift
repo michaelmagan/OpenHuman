@@ -5,7 +5,7 @@ import OpenHumanMIME
 
 // Gmail may leave a text or HTML body part out of a full message and give only an attachment ID for it, as it does
 // for large parts. The parser names such parts and lists each as a file; this reads their bytes with attachments.get
-// and puts them back into the message, so the next parse shows them as the body. A part that cannot be read stays a
+// and puts them back into the message, so the next parse shows them as the body. A part Gmail will not serve stays a
 // file the reader can open.
 enum BodyPartFetcher {
     // A body part larger than this stays a file
@@ -29,50 +29,70 @@ enum BodyPartFetcher {
         return (part.parts ?? []).contains(where: mayHavePending)
     }
 
+    // The pending parts `fill` would download for this message
+    static func requestable(_ message: GmailMessage) -> [PendingBodyPart] {
+        pending(message).filter { ($0.size ?? 0) <= maxPartBytes }
+    }
+
     // How many attachments.get requests `fill` may send for these results
     static func requestCount(_ results: [BatchItemResult<GmailMessage>]) -> Int {
         results.reduce(0) { total, item in
             guard case .success(let message) = item.result else { return total }
-            return total + pending(message).filter { ($0.size ?? 0) <= maxPartBytes }.count
+            return total + requestable(message).count
         }
     }
 
-    // Fills in the pending body parts of each message, or of those in `only`. A part that fails to download is left
-    // out, and the parse lists it as a file. Only cancellation is thrown.
-    static func fill(_ results: [BatchItemResult<GmailMessage>], api: any GmailAPI, log: Log, account: AccountID,
-                     only: Set<String>? = nil) async throws -> [BatchItemResult<GmailMessage>] {
+    // Fills in the pending body parts of each message, or of those in `only`. A part Gmail will not serve (gone,
+    // refused, unreadable or too large) is left out, and the parse lists it as a file. A failure that may pass (rate
+    // limit, server error, a dropped connection) turns that message into a failed item, so the caller's retry path
+    // downloads it again rather than storing a body without the part; after a failure other than a server error, the
+    // remaining messages that need a part fail the same way without a request. Failures that stop every request
+    // (offline, signed out, daily limit, cancelled) are thrown.
+    static func fill(_ results: [BatchItemResult<GmailMessage>], api: any GmailAPI, priority: RequestPriority, log: Log,
+                     account: AccountID, only: Set<String>? = nil) async throws -> [BatchItemResult<GmailMessage>] {
         var out = results
+        var held: GmailError?
         for (index, item) in results.enumerated() {
             guard case .success(let message) = item.result, only?.contains(message.id) ?? true else { continue }
-            if let filled = try await filledCopy(message, api: api, log: log, account: account) {
-                out[index] = BatchItemResult(id: item.id, result: .success(filled))
+            if let held {
+                if !requestable(message).isEmpty { out[index] = BatchItemResult(id: item.id, result: .failure(held)) }
+                continue
+            }
+            do {
+                let filled = try await filledCopy(message, api: api, priority: priority, log: log, account: account)
+                if let filled { out[index] = BatchItemResult(id: item.id, result: .success(filled)) }
+            } catch let error as GmailError where !error.abortsFanOut {
+                out[index] = BatchItemResult(id: item.id, result: .failure(error))
+                if case .server = error {} else { held = error }
             }
         }
         return out
     }
 
-    static func fill(_ message: GmailMessage, api: any GmailAPI, log: Log, account: AccountID) async throws -> GmailMessage {
-        try await filledCopy(message, api: api, log: log, account: account) ?? message
+    // The message with its pending parts filled in. Throws what `fill` turns into a failed item, and what it throws.
+    static func fill(_ message: GmailMessage, api: any GmailAPI, priority: RequestPriority, log: Log,
+                     account: AccountID) async throws -> GmailMessage {
+        try await filledCopy(message, api: api, priority: priority, log: log, account: account) ?? message
     }
 
     // The message with its pending parts filled in, or nil when none was downloaded
-    private static func filledCopy(_ message: GmailMessage, api: any GmailAPI, log: Log,
+    private static func filledCopy(_ message: GmailMessage, api: any GmailAPI, priority: RequestPriority, log: Log,
                                    account: AccountID) async throws -> GmailMessage? {
-        let parts = pending(message)
+        let parts = requestable(message)
         guard !parts.isEmpty, let payload = message.payload else { return nil }
         var data: [String: String] = [:]
         for part in parts {
-            if let size = part.size, size > maxPartBytes { continue }
             do {
-                let bytes = try await api.getAttachment(messageID: message.id, attachmentID: part.attachmentID)
+                let bytes = try await api.getAttachment(messageID: message.id, attachmentID: part.attachmentID,
+                                                        priority: priority)
                 guard bytes.count <= maxPartBytes else { continue }
                 data[part.partID] = Base64URL.encode(bytes)
-            } catch GmailError.cancelled {
-                throw GmailError.cancelled
+            } catch let error as GmailError where error.abortsFanOut || AccountSyncer.retriesLater(error) {
+                throw error
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                log.notice("account \(account.rawValue): body part of \(message.id) not downloaded, listed as a file")
+                log.notice("account \(account.rawValue): body part of \(message.id) not served, listed as a file")
             }
         }
         guard !data.isEmpty else { return nil }

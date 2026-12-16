@@ -8,12 +8,13 @@ import OpenHumanCore
 // `applyBodyRepair` writes only what differs. Version 2 covers text read in the wrong charset (including the invisible
 // C1 controls an iso-8859-1 read of cp1252 punctuation left) and bodies built from the wrong MIME parts. Version 3
 // adds bodies that left out a part Gmail sent by attachment ID alone. A higher version starts a new pass for every
-// account; an account that finished version 2 looks only for what version 3 added.
+// account over every rule: version 2's rules were widened after it shipped, so its finished passes do not show which
+// of them ran.
 extension MailStore {
     static let bodyRepairVersion = 3
 
-    static func bodyRepairTask(_ account: AccountID, version: Int = bodyRepairVersion) -> String {
-        "repair.body.v\(version).account.\(account.rawValue)"
+    static func bodyRepairTask(_ account: AccountID) -> String {
+        "repair.body.v\(bodyRepairVersion).account.\(account.rawValue)"
     }
 
     // cp1252's characters for the bytes 0x80 to 0x9F
@@ -140,10 +141,6 @@ extension MailStore {
             if let resumed, !resumed.retry.isEmpty {
                 return try Self.bodyRepairRetry(resumed, account: account, in: db)
             }
-            // Why: what version 2 named is repaired already, and naming it again would download it again
-            let previous = try String.fetchOne(db, sql: "SELECT state FROM maintenance_tasks WHERE task = ?",
-                                               arguments: [Self.bodyRepairTask(account, version: Self.bodyRepairVersion - 1)])
-            let onlyNewShapes = previous == "done"
             var position: BodyRepairCursor
             if let resumed {
                 position = resumed
@@ -160,33 +157,25 @@ extension MailStore {
                 """, arguments: [account.rawValue, position.ceiling, position.date, position.mid, scan])
             // Why: separate queries, so the patterns only read the bodies of this window, never a whole account's
             let window = "[" + rows.map { String($0["mid"] as Int64) }.joined(separator: ",") + "]"
-            var suspects: Set<Int64>
-            if onlyNewShapes {
-                suspects = Set(try Int64.fetchAll(db, sql: """
-                    SELECT m.mid FROM messages m JOIN message_bodies b ON b.mid = m.mid
-                    WHERE m.mid IN (SELECT value FROM json_each(?)) AND m.body_state = 2 AND \(Self.attachmentBackedSQL)
-                    """, arguments: [window]))
-            } else {
-                var arguments: [String: (any DatabaseValueConvertible)?] = [
-                    "window": window, "lead": Self.mojibakeLeadGlob,
-                    "alternatives": "[" + Self.unshownAlternativeTypes.map { "\"\($0)\"" }.joined(separator: ",") + "]",
-                ]
-                for (index, glob) in Self.mojibakeGlobs.enumerated() { arguments["g\(index)"] = glob }
-                let textColumns = ["m.subject", "COALESCE(m.from_name, '')", "COALESCE(b.text, '')", "COALESCE(b.html, '')"]
-                suspects = Set(try Int64.fetchAll(db, sql: """
-                    SELECT m.mid FROM messages m LEFT JOIN message_bodies b ON b.mid = m.mid
-                    WHERE m.mid IN (SELECT value FROM json_each(:window))
-                      AND (\(textColumns.map(Self.mojibakeSQL).joined(separator: " OR ")) OR \(Self.bodyChoiceSQL))
-                    """, arguments: StatementArguments(arguments)))
-                // An HTML alternative with nothing to show used to hide a plain-text one; only short HTML is read here
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT b.mid, b.html FROM message_bodies b JOIN messages m ON m.mid = b.mid
-                    WHERE b.mid IN (SELECT value FROM json_each(?)) AND m.body_state = 2 AND b.html IS NOT NULL
-                      AND b.html_byte_count <= ? AND trim(COALESCE(b.text, ''), ' \t\r\n') <> ''
-                    """, arguments: [window, Self.blankHTMLCheckBytes]) {
-                    let mid: Int64 = row["mid"]
-                    if !suspects.contains(mid), Self.htmlShowsNothing(row["html"]) { suspects.insert(mid) }
-                }
+            var arguments: [String: (any DatabaseValueConvertible)?] = [
+                "window": window, "lead": Self.mojibakeLeadGlob,
+                "alternatives": "[" + Self.unshownAlternativeTypes.map { "\"\($0)\"" }.joined(separator: ",") + "]",
+            ]
+            for (index, glob) in Self.mojibakeGlobs.enumerated() { arguments["g\(index)"] = glob }
+            let textColumns = ["m.subject", "COALESCE(m.from_name, '')", "COALESCE(b.text, '')", "COALESCE(b.html, '')"]
+            var suspects = Set(try Int64.fetchAll(db, sql: """
+                SELECT m.mid FROM messages m LEFT JOIN message_bodies b ON b.mid = m.mid
+                WHERE m.mid IN (SELECT value FROM json_each(:window))
+                  AND (\(textColumns.map(Self.mojibakeSQL).joined(separator: " OR ")) OR \(Self.bodyChoiceSQL))
+                """, arguments: StatementArguments(arguments)))
+            // An HTML alternative with nothing to show used to hide a plain-text one; only short HTML is read here
+            for row in try Row.fetchAll(db, sql: """
+                SELECT b.mid, b.html FROM message_bodies b JOIN messages m ON m.mid = b.mid
+                WHERE b.mid IN (SELECT value FROM json_each(?)) AND m.body_state = 2 AND b.html IS NOT NULL
+                  AND b.html_byte_count <= ? AND trim(COALESCE(b.text, ''), ' \t\r\n') <> ''
+                """, arguments: [window, Self.blankHTMLCheckBytes]) {
+                let mid: Int64 = row["mid"]
+                if !suspects.contains(mid), Self.htmlShowsNothing(row["html"]) { suspects.insert(mid) }
             }
             var batch = BodyRepairBatch(cursor: position.encoded, reachedEnd: rows.count < scan)
             for (index, row) in rows.enumerated() {

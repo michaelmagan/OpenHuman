@@ -73,7 +73,14 @@ extension AccountSyncer {
                 SyncSignposts.end(signpost)
                 let parts = BodyPartFetcher.requestCount(response)
                 if parts > 0 { try await pace(BackfillPacer.cost(.getAttachment, count: parts), calls: parts) }
-                let results = try await BodyPartFetcher.fill(response, api: api, log: log, account: account)
+                let results = try await BodyPartFetcher.fill(response, api: api, priority: .backfill, log: log,
+                                                             account: account)
+                // Why: a body part that failed to download leaves its message for a later pass; one Gmail keeps
+                // failing must not stop every pass at the same message
+                let partFailed = Set(zip(response, results).compactMap { sent, filled -> String? in
+                    guard case .success = sent.result, case .failure = filled.result else { return nil }
+                    return filled.id
+                })
                 let saved = try BodyFetcher.store(results, account: account, store: store, log: log)
                 fetched += saved
                 stored += saved
@@ -86,7 +93,7 @@ extension AccountSyncer {
                         gone.append(GmailMessageID(item.id))
                     } else if rateLimitPause(error) != nil {
                         pauseError = pauseError ?? error
-                    } else if Self.retriesLater(error) {
+                    } else if Self.retriesLater(error), !partFailed.contains(item.id) {
                         abortError = abortError ?? error
                     } else {
                         stuck.insert(GmailMessageID(item.id))

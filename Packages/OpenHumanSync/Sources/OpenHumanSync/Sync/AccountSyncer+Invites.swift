@@ -11,8 +11,10 @@ extension AccountSyncer {
         do {
             let wanted = try store.messagesNeedingInviteCheck(account: account, limit: cap)
             guard !wanted.isEmpty else { return 0 }
-            let results = try await api.getMessages(ids: wanted.map(\.rawValue), format: .full, metadataHeaders: [],
-                                                    priority: .sync)
+            let response = try await api.getMessages(ids: wanted.map(\.rawValue), format: .full, metadataHeaders: [],
+                                                     priority: .sync)
+            let results = try await BodyPartFetcher.fill(response, api: api, priority: .sync, log: log,
+                                                         account: account)
             let stored = try BodyFetcher.store(results, account: account, store: store, log: log)
             var gone: [GmailMessageID] = []
             for item in results {

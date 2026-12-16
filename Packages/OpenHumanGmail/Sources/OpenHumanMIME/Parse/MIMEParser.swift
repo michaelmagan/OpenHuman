@@ -211,7 +211,7 @@ struct BodyCollector {
         }
         if isTextBody {
             let ct = resolvedContentType()
-            guard let decoded = decodeText(part, contentType: ct, isHTML: type == "text/html") else {
+            guard let decoded = decodeText(part, contentType: ct, isHTML: type == "text/html", bodyText: true) else {
                 if namedBody {
                     addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
                                   dispositionLower: dispositionLower, contentType: resolvedContentType)
@@ -519,11 +519,16 @@ struct BodyCollector {
     private mutating func decodeText<Node: PayloadPartNode>(
         _ part: Node,
         contentType ct: (type: String, params: [String: String])?,
-        isHTML: Bool = false
+        isHTML: Bool = false,
+        bodyText: Bool = false
     ) -> String? {
         let payload = part.decodeBodyData()
         guard payload.present else {
-            if part.attachmentIDValue != nil { addWarning("body part stored as an attachment") }
+            // Why: the store's body repair names bodies with the first warning and downloads them again; only a plain
+            // or HTML part is then read, so an invite or enriched part gets a warning the repair does not match
+            if part.attachmentIDValue != nil {
+                addWarning(bodyText ? "body part stored as an attachment" : "other text part sent by attachment ID")
+            }
             return part.declaredSize == 0 ? "" : nil
         }
         guard let bytes = payload.data else {
