@@ -165,7 +165,7 @@ private func document(_ text: String) -> RichTextDocument {
     defer { Task { await f.stop() } }
     let drafts = try #require(f.environment.draftsDirectory)
     #expect(drafts == f.store.location.draftsDirectory, "the composer's folder is the Store's Drafts")
-    #expect(f.compose.recovery is FileDraftRecovery)
+    let fileRecovery = try #require(f.compose.recovery as? FileDraftRecovery)
 
     let session = try #require(f.compose.openNew(placement: .modal))
     session.to.text = "Dana Ruiz <dana@example.org>,"
@@ -177,6 +177,7 @@ private func document(_ text: String) -> RichTextDocument {
     #expect(row.origin == .user && row.content.subject == "Synthetic plan")
     #expect(row.content.to.map(\.email) == ["dana@example.org"])
     #expect(row.content.from?.email.lowercased() == f.corpus.account.email.lowercased())
+    fileRecovery.waitForPendingWrites()
     let recovery = drafts.appendingPathComponent(key.rawValue).appendingPathComponent("draft.json")
     #expect(FileManager.default.fileExists(atPath: recovery.path))
     #expect(try FileManager.default.attributesOfItem(atPath: recovery.path)[.posixPermissions] as? Int == 0o600)

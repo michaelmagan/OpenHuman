@@ -73,6 +73,9 @@ public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Senda
 
 public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
     public let directory: URL
+    // Why: a save runs after every autosave; encoding and writing the file there would hold up typing. One queue for
+    // every instance keeps the order, so a load after a save, from any instance, sees that save
+    private static let queue = DispatchQueue(label: "openhuman.draft-recovery", qos: .utility)
 
     public init(directory: URL) {
         self.directory = directory
@@ -83,8 +86,44 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
         return directory.appendingPathComponent(draftID, isDirectory: true).appendingPathComponent("draft.json")
     }
 
+    /// Returns at once; the file is written in the background.
     public func save(_ record: DraftRecoveryRecord) {
-        guard let url = url(record.draftID), let data = try? JSONEncoder().encode(record) else { return }
+        guard let url = url(record.draftID) else { return }
+        Self.queue.async { Self.write(record, to: url) }
+    }
+
+    /// Waits for saves and removals already started.
+    public func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord? {
+        guard let url = url(draft.rawValue) else { return nil }
+        return Self.queue.sync {
+            guard let data = try? Data(contentsOf: url),
+                  let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data) else { return nil }
+            guard record.version == version, record.draftID == draft.rawValue else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            return record
+        }
+    }
+
+    /// Also removes the draft's folder when nothing else is in it.
+    public func remove(_ draft: DraftKey) {
+        guard let url = url(draft.rawValue) else { return }
+        Self.queue.async {
+            try? FileManager.default.removeItem(at: url)
+            // Why: the Store deletes the folder on its own thread when a draft is sent or discarded, and a save still
+            // on this queue then creates it again. rmdir only removes an empty folder, so staged attachments stay
+            _ = rmdir(url.deletingLastPathComponent().path)
+        }
+    }
+
+    /// Returns once every save and removal started before the call is on disk.
+    public func waitForPendingWrites() {
+        Self.queue.sync {}
+    }
+
+    private static func write(_ record: DraftRecoveryRecord, to url: URL) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -96,21 +135,6 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
         } catch {
             Log(.app).error("draft.json could not be written (\(String(describing: type(of: error))))")
         }
-    }
-
-    public func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord? {
-        guard let url = url(draft.rawValue), let data = try? Data(contentsOf: url),
-              let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data) else { return nil }
-        guard record.version == version, record.draftID == draft.rawValue else {
-            remove(draft)
-            return nil
-        }
-        return record
-    }
-
-    public func remove(_ draft: DraftKey) {
-        guard let url = url(draft.rawValue) else { return }
-        try? FileManager.default.removeItem(at: url)
     }
 }
 
