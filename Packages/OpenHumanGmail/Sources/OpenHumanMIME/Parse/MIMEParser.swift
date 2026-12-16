@@ -302,7 +302,7 @@ struct BodyCollector {
             if c == "<", chars.first == "<" {
                 chars = chars.dropFirst()
                 if param == 0 { out.append("<") }
-            } else if c == "<", let end = chars.firstIndex(of: ">") {
+            } else if c == "<", let end = Self.enrichedCommandEnd(chars) {
                 switch String(chars[..<end]).lowercased() {
                 case "param": param += 1
                 case "/param": param = max(0, param - 1)
@@ -317,6 +317,21 @@ struct BodyCollector {
         }
         if nofill > 0 || newlines > 1 { flushNewlines() }
         return out
+    }
+
+    // The `>` closing a formatting command, or nil when `<` starts no command and stays as text. RFC 1896 commands
+    // are at most 60 letters, digits or hyphens after an optional `/`. Why: looking only that far keeps the
+    // conversion linear when a message holds many `<` with no `>`.
+    private static func enrichedCommandEnd(_ chars: ArraySlice<Character>) -> Int? {
+        var index = chars.startIndex
+        if index < chars.endIndex, chars[index] == "/" { index += 1 }
+        let nameStart = index
+        while index < chars.endIndex, index - nameStart < 60, chars[index].isASCII,
+              chars[index].isLetter || chars[index].isNumber || chars[index] == "-" {
+            index += 1
+        }
+        guard index > nameStart, index < chars.endIndex, chars[index] == ">" else { return nil }
+        return index
     }
 
     // Versions of the body for other readers (AMP, Apple Watch, enriched text) that a choice of HTML or plain text replaces
@@ -438,7 +453,18 @@ struct BodyCollector {
         let shared = min(64, a.count, b.count)
         guard shared >= 12 || a == b, a[..<shared] == b[..<shared] else { return false }
         // The HTML is the part shown, so the text must not hold much that the HTML lacks
-        return a.count <= b.count * 5 / 4 + 32
+        guard a.count <= b.count * 5 / 4 + 32 else { return false }
+        // Why: parts can open alike and then diverge; the text's ending must be in the HTML too
+        return contains(b, a.suffix(64))
+    }
+
+    private static func contains(_ haystack: [Unicode.Scalar], _ needle: ArraySlice<Unicode.Scalar>) -> Bool {
+        guard let first = needle.first else { return true }
+        guard haystack.count >= needle.count else { return false }
+        for start in 0...(haystack.count - needle.count) where haystack[start] == first {
+            if haystack[start..<(start + needle.count)].elementsEqual(needle) { return true }
+        }
+        return false
     }
 
     // Lowercased letters and digits only, so line breaks, markup spacing and punctuation do not matter

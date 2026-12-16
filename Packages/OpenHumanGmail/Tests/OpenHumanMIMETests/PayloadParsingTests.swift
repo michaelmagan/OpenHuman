@@ -89,6 +89,14 @@ import Testing
         #expect(!HTMLText.hasVisibleText("<head><title>Only a title</title><link rel=x>"))
     }
 
+    @Test func markupInsideAHeadStyleOrScriptDoesNotEndTheHead() {
+        #expect(HTMLText.extract("<head><style>/* <p> */ .x{color:red}</style></head><body><p>Real</p>") == "Real")
+        let jsonLD = "<script type=\"application/ld+json\">{\"name\":\"<b>Order 42</b> shipped\"}</script>"
+        #expect(HTMLText.extract("<head>" + jsonLD + "</head><body><p>Thanks</p>") == "Thanks")
+        #expect(HTMLText.extract("<head>" + jsonLD + "<body><p>Thanks</p>") == "Thanks")
+        #expect(!HTMLText.hasVisibleText("<head><style>/* <p> */</style></head><body></body>"))
+    }
+
     @Test func visibleTextAndContent() {
         #expect(!HTMLText.hasVisibleText("<html><head><title>T</title><style>p{}</style></head><body></body></html>"))
         #expect(!HTMLText.hasVisibleText("<div dir=\"ltr\"><br></div>\r\n&nbsp; &nbsp;"))
@@ -256,6 +264,19 @@ import Testing
         let parsed = try MIMEParser.parse(gmailPayload: root)
         #expect(parsed.htmlBody == "<div style=\"white-space:pre-wrap\">List header: weekly digest</div><hr>"
             + "<p>This week in the project</p>")
+        #expect(parsed.textBody == nil)
+    }
+
+    @Test func textAndHTMLThatOpenAlikeButDivergeAreBothShown() throws {
+        let opening = "Weekly status for the Henderson account, prepared by the ops team on Monday morning."
+        let text = opening + " Risks: vendor delay on part 7, budget overrun of 4 percent. "
+            + "Action: Sam calls the vendor today."
+        let html = "<p>" + opening + "</p><p>Highlights: launch went well, churn is down, NPS rose to 61, "
+            + "and we signed two new logos.</p>"
+        let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", text), leaf("1", "text/html", html)]))
+        #expect(parsed.htmlBody == BodyCollector.htmlBlock(text) + "<hr>" + html)
         #expect(parsed.textBody == nil)
     }
 
@@ -444,6 +465,18 @@ import Testing
             parts: [leaf("0", "text/x-amp-html", "<html amp4email><body>Order</body></html>")]))
         #expect(amp.htmlBody == nil && amp.textBody == nil)
         #expect(amp.attachments.map(\.mimeType) == ["text/x-amp-html"])
+    }
+
+    @Test func enrichedTextKeepsALoneAngleBracketAsText() throws {
+        #expect(BodyCollector.enrichedText("a < b and c > d <bold>x</bold>") == "a < b and c > d x")
+        #expect(BodyCollector.enrichedText("<x-color><param>red</param>Hi</x-color>") == "Hi")
+        // Many `<` with no `>`: each is text, and the conversion stays linear
+        let malformed = String(repeating: "<a", count: 300_000)
+        let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/alternative", headers: top,
+            parts: [leaf("0", "text/enriched", malformed)]))
+        #expect(parsed.textBody == malformed)
+        #expect(parsed.attachments.isEmpty)
     }
 
     @Test func separateHTMLPartsKeepTheRule() throws {

@@ -6,6 +6,8 @@ public enum HTMLText {
         "table", "ul", "ol", "hr", "section", "article", "header", "footer",
     ]
     private static let skipped: Set<String> = ["script", "style", "head", "title"]
+    // Elements whose content a head holds as text: markup inside them must not end the head
+    private static let headRawText: Set<String> = ["script", "style", "title", "noscript", "template"]
     private static let headEnders: Set<String> = [
         "body", "div", "p", "table", "tr", "td", "span", "a", "img", "br", "center", "font", "b", "i", "u", "strong",
         "em", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "section", "article",
@@ -43,6 +45,7 @@ public enum HTMLText {
             out.reserveCapacity(min(count, reserve))
             var i = 0
             var skipUntil: String?
+            var resumeHead = false
             var hidden = HiddenRegion()
             var runStart = 0
             var found = false
@@ -116,7 +119,16 @@ public enum HTMLText {
                     }
 
                     if let waiting = skipUntil {
-                        if closing && name == waiting { skipUntil = nil }
+                        if closing && name == waiting {
+                            skipUntil = resumeHead ? "head" : nil
+                            resumeHead = false
+                            continue
+                        }
+                        if waiting == "head", !closing, !selfClosing, headRawText.contains(name) {
+                            skipUntil = name
+                            resumeHead = true
+                            continue
+                        }
                         // `</head>` is optional: the body, or a tag only a body holds, ends the head
                         guard waiting == "head", !closing, headEnders.contains(name) else { continue }
                         skipUntil = nil
