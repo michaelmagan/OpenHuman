@@ -36,10 +36,12 @@ extension MailStore: SchedulingStoring {
                   AND gmail_draft_id IS NOT NULL
                 ORDER BY send_at, draft_uuid
                 """, arguments: [a, t]).filter { !sending.contains($0["draft_uuid"]) }.map(ScheduleRows.draftListItem)
+            // Only sends whose undo window was still open when Mail stopped. Send Now, the quit flush and a zero
+            // window all leave updated_at at or after not_before: the user let those go, so they stay queued
             let undoSends = try Row.fetchAll(db, sql: """
                 SELECT * FROM pending_operations
                 WHERE account_id = ? AND kind = 'send_draft' AND status = 'pending' AND attempts = 0
-                  AND claimed_at IS NULL AND not_before < ? AND origin <> 'scheduler'
+                  AND claimed_at IS NULL AND not_before < ? AND origin <> 'scheduler' AND updated_at < not_before
                 ORDER BY op_id
                 """, arguments: [a, t - 3_600_000]).map(Self.operationItem)
             return DueItems(snoozesToWake: wake, snoozesWokenByMail: byMail, snoozesToNormalize: normalize,
@@ -89,21 +91,62 @@ extension MailStore: SchedulingStoring {
         }
     }
 
+    public static let scheduledUploadFailedReason = "upload failed"
+
     public func markScheduledSendNeedsAttention(_ id: DraftID, reason: String) throws {
         try write { db in
+            guard let row = try Row.fetchOne(db, sql: "SELECT state, tid, last_error FROM drafts WHERE draft_uuid = ?",
+                                             arguments: [id.rawValue]) else { throw StoreError.notFound("draft \(id.rawValue)") }
+            guard ["scheduled", "failed"].contains(row["state"] as String) else { return }
             let text: String
             switch reason {
             case "missed": text = "scheduled time passed while Mail was closed"
             case ScheduleDerivation.unreadableScheduleError: text = "scheduled time unreadable (needs attention)"
+            case Self.scheduledUploadFailedReason:
+                let detail = (row["last_error"] as String?).map { ": \($0)" } ?? ""
+                text = "scheduled send couldn't be saved to Gmail" + detail
             default: text = reason
             }
-            guard let row = try Row.fetchOne(db, sql: "SELECT state, tid FROM drafts WHERE draft_uuid = ?",
-                                             arguments: [id.rawValue]) else { throw StoreError.notFound("draft \(id.rawValue)") }
-            guard ["scheduled", "failed"].contains(row["state"] as String) else { return }
             try db.execute(sql: "UPDATE drafts SET state = 'failed', last_error = ?, updated_at = ? WHERE draft_uuid = ?",
                            arguments: [text, nowMillis(), id.rawValue])
             if let tid: Int64 = row["tid"] { try ThreadAggregator.refresh(tids: [tid], in: db) }
         }
+    }
+
+    // Past-due scheduled drafts the due query never sees: their changes have not reached Gmail and no upload is
+    // still running. A failed upload counts at once; a missing one only after the grace, so a debounced save can land
+    public func scheduledSendsStuckUploading(account: AccountID, now: Date, unqueuedAfter: Duration) throws -> [DraftListItem] {
+        try read { db in
+            let t = Self.storeMillis(now)
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT * FROM drafts
+                WHERE account_id = ? AND state = 'scheduled' AND send_at <= ?
+                  AND (local_version > synced_version OR gmail_draft_id IS NULL)
+                ORDER BY send_at, draft_uuid
+                """, arguments: [account.rawValue, t])
+            guard !rows.isEmpty else { return [] }
+            let uploads = try Self.latestUploadStatus(account: account.rawValue, in: db)
+            let unqueuedCutoff = t - Self.windowMillis(unqueuedAfter)
+            return rows.filter { r in
+                switch uploads[r["draft_uuid"] as String] {
+                case "pending"?, "in_flight"?: return false
+                case "failed"?: return true
+                default: return (r["send_at"] as Int64) <= unqueuedCutoff
+                }
+            }.map(ScheduleRows.draftListItem)
+        }
+    }
+
+    static func latestUploadStatus(account: Int64, in db: Database) throws -> [String: String] {
+        var out: [String: String] = [:]
+        for r in try Row.fetchAll(db, sql: """
+            SELECT payload_json, status FROM pending_operations WHERE account_id = ? AND kind = 'upsert_draft' ORDER BY op_id
+            """, arguments: [account]) {
+            if case let .upsertDraft(draft, _) = try OperationPayloadCodec.decode(kind: .upsertDraft, json: r["payload_json"]) {
+                out[draft.rawValue] = r["status"]
+            }
+        }
+        return out
     }
 
     static func schedulerLabels(_ thread: ThreadRef, removeNames: [String], add: [String], messageIDs: [GmailMessageID],
