@@ -30,8 +30,14 @@ public struct SyncSettings: Sendable {
     public var bodyRepairInterval: Duration = .seconds(60)
     // A message or thread Gmail fails on this many runs in a row is skipped and retried later
     public var failedItemAttempts: Int = 3
-    // More skipped items than this looks like an outage: sync waits instead of skipping more
-    public var failedItemCap: Int = 200
+    // More items than this skipped within `failedItemBurstWindow` looks like an outage, not a few bad items: sync
+    // waits (history is held) instead of skipping more. Older skips leave the window, so they never stall sync
+    public var failedItemBurstLimit: Int = 200
+    public var failedItemBurstWindow: Duration = .seconds(86_400)
+    // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped
+    public var failedItemCap: Int = 1_000
+    // A skipped item still failing this long after its first failure is no longer retried; the sync log records it
+    public var failedItemRetireAfter: Duration = .seconds(30 * 86_400)
     public var failedItemRetriesPerRun: Int = 20
     // First retry delay after a skip; doubles per failed retry up to 128 times this
     public var failedItemRetryDelay: Duration = .seconds(300)
@@ -644,12 +650,6 @@ public actor AccountSyncer {
 
     func knownLabelKeys() throws -> Set<String> {
         Set(try store.labels(account: account).map(\.key))
-    }
-
-    func localMessageIDs(thread id: String) throws -> [String] {
-        guard let ref = try store.thread(account: account, gmailThreadID: GmailThreadID(id)),
-              let detail = try store.threadDetail(ref.rowID) else { return [] }
-        return detail.messages.map(\.gmailMessageID.rawValue)
     }
 
     func refreshInboxProgress() {

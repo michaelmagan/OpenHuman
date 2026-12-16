@@ -83,6 +83,7 @@ final class RecordingGmail: GmailAPI {
     private let log = Mutex<[Call]>([])
     private let hookBox = Mutex<SendableBox<Hook>?>(nil)
     private let afterBox = Mutex<SendableBox<Hook>?>(nil)
+    private let beforeBox = Mutex<SendableBox<Hook>?>(nil)
 
     init(_ inner: FakeGmail) { self.inner = inner }
 
@@ -96,6 +97,11 @@ final class RecordingGmail: GmailAPI {
     func setAfterThreadsHook(_ hook: Hook?) {
         let box = hook.map { SendableBox($0) }
         afterBox.withLock { $0 = box }
+    }
+    // Runs once a threads batch is sent and before Gmail answers it; the call's query lists the thread ids
+    func setBeforeThreadsHook(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        beforeBox.withLock { $0 = box }
     }
     func reset() { log.withLock { $0 = [] } }
 
@@ -131,6 +137,11 @@ final class RecordingGmail: GmailAPI {
     func getThreads(ids: [String], format: MessageFormat, metadataHeaders: [String],
                     priority: RequestPriority) async throws -> [BatchItemResult<GmailThread>] {
         await record(.getThread, priority, items: ids.count)
+        if let before = beforeBox.withLock({ $0 }) {
+            let n = calls(.getThread).count
+            await before.value(Call(method: .getThread, priority: priority, items: ids.count,
+                                    query: ids.joined(separator: ",")), n)
+        }
         let answer = try await inner.getThreads(ids: ids, format: format, metadataHeaders: metadataHeaders,
                                                 priority: priority)
         if let after = afterBox.withLock({ $0 }) {

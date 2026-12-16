@@ -28,6 +28,10 @@ extension AccountSyncer {
                           tombstone: HistoryID) async throws -> ThreadFetch {
         var out = ThreadFetch()
         guard !ids.isEmpty else { return out }
+        let deletes = sweep || priority != .interactive
+        // Why: a run that stores a reply while this request waits must not see it deleted by this older answer
+        let before = try deletes ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
+                                 : [:]
         let results = try await api.getThreads(ids: ids, format: .metadata, metadataHeaders: standardMetadataHeaders,
                                                priority: priority)
         var upserts: [MessageUpsert] = []
@@ -36,16 +40,17 @@ extension AccountSyncer {
             case .success(let thread):
                 out.threads[item.id] = thread
                 out.outcomes.succeed(.thread, item.id)
-                let fallback = GmailMapper.MessageFallback(threadID: thread.id,
-                                                           historyID: thread.historyId.flatMap { UInt64($0) }
-                                                               .map { HistoryID($0) } ?? tombstone)
+                let threadHistory = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
+                let fallback = GmailMapper.MessageFallback(threadID: thread.id, historyID: threadHistory ?? tombstone)
                 for message in thread.messages ?? [] {
                     do {
                         upserts.append(try GmailMapper.messageUpsert(message, includeBody: false, fallback: fallback))
                         out.outcomes.succeed(.message, message.id)
                     } catch {
                         log.notice("account \(account.rawValue): message \(message.id) not stored (\(Self.code(error)))")
-                        out.outcomes.fail(.message, message.id, error)
+                        out.outcomes.fail(.message, message.id, error, threadID: thread.id,
+                                          historyID: message.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
+                                              ?? threadHistory)
                     }
                 }
             case .failure(.notFound):
@@ -64,23 +69,27 @@ extension AccountSyncer {
         if sweep {
             for (id, thread) in out.threads {
                 let present = Set((thread.messages ?? []).map(\.id))
-                let stale = try localMessageIDs(thread: id).filter { !present.contains($0) }
+                let threadHistory = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
+                // Why: a row stored in this generation with history newer than the answer was written after Gmail
+                // built it (or by a replica the answer lags behind); its deletion, if real, arrives through history.
+                // A row from before the resync is held to the answer: its deletion may lie in the expired history.
+                // History id 0 means unknown (a sent copy stored from the send response alone), so it is not older
+                let stale = (before[GmailThreadID(id)] ?? []).filter { row in
+                    !present.contains(row.gmailMessageID.rawValue)
+                        && (row.generation < generation
+                            || threadHistory.map { row.historyID.rawValue != 0 && row.historyID <= $0 } == true)
+                }
                 if !stale.isEmpty {
-                    let h = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) } ?? tombstone
-                    out.counts.deleted += try store.deleteMessages(stale.map { GmailMessageID($0) }, account: account,
-                                                                   historyID: h).updated
+                    out.counts.deleted += try store.deleteMessagesIfUnchanged(stale, account: account,
+                                                                              historyID: threadHistory ?? tombstone).updated
                 }
             }
         }
-        if (sweep || priority != .interactive), !out.gone.isEmpty {
-            var goneMessages: [GmailMessageID] = []
-            for id in out.gone {
-                for messageID in try localMessageIDs(thread: id) {
-                    goneMessages.append(GmailMessageID(messageID))
-                }
-            }
+        if deletes, !out.gone.isEmpty {
+            let goneMessages = out.gone.flatMap { before[GmailThreadID($0)] ?? [] }
             if !goneMessages.isEmpty {
-                out.counts.deleted += try store.deleteMessages(goneMessages, account: account, historyID: tombstone).updated
+                out.counts.deleted += try store.deleteMessagesIfUnchanged(goneMessages, account: account,
+                                                                          historyID: tombstone).updated
             }
         }
         return out
@@ -111,13 +120,16 @@ extension AccountSyncer {
                     local.succeed(.message, message.id)
                 } catch {
                     log.notice("account \(account.rawValue): message \(message.id) not stored (\(Self.code(error)))")
-                    local.fail(.message, message.id, error)
+                    local.fail(.message, message.id, error, threadID: message.threadId ?? hints.threadIDs[message.id],
+                               historyID: hints.historyIDs[message.id]
+                                   ?? message.historyId.flatMap { UInt64($0) }.map { HistoryID($0) })
                 }
             case .failure(.notFound):
                 gone.append(GmailMessageID(item.id))
                 local.succeed(.message, item.id)
             case .failure(let error):
-                local.fail(.message, item.id, error)
+                local.fail(.message, item.id, error, threadID: hints.threadIDs[item.id],
+                           historyID: hints.historyIDs[item.id])
             }
         }
         let firstSeen = try await fetchThreadsFirstSeen(upserts, generation: generation, tombstone: tombstone)

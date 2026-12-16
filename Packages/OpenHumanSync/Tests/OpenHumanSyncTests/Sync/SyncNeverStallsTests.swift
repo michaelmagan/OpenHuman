@@ -68,7 +68,7 @@ import Testing
         #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
     }
 
-    @Test func accountErrorsAndTooManyFailingItemsStillHoldHistory() async throws {
+    @Test func accountErrorsAndAFullFailedListStillHoldHistory() async throws {
         var settings = SyncSettings()
         settings.failedItemCap = 1
         let h = try SyncHarness(settings: settings)
@@ -91,9 +91,121 @@ import Testing
         for _ in 0..<4 {
             await #expect(throws: GmailError.server(status: 500, message: nil)) { try await h.syncer.sync(reason: "poll") }
         }
-        let failed = try h.store.syncFailedItems(account: h.account)
-        #expect(failed.count == 2 && failed.filter(\.skipped).count == 1)
+        // A full list holds history instead of dropping an item to make room
+        var failed = try h.store.syncFailedItems(account: h.account)
+        #expect(Set(failed.map(\.gmailID)) == [bad1, bad2] && failed.filter(\.skipped).count == 1)
         #expect(try h.status().historyID == start && h.message(limited) != nil)
+
+        await h.gmail.failMessage(bad1, with: nil)
+        await h.gmail.failMessage(bad2, with: nil)
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(bad1) != nil && h.message(bad2) != nil)
+        failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.isEmpty)
+        let newest = await h.gmail.currentHistoryID
+        #expect(try h.status().historyID == newest)
+    }
+
+    @Test func anOutageLargerThanTheBrakeHoldsHistoryAndLosesNothing() async throws {
+        let clock = InstantClock(now: testNow)
+        var settings = SyncSettings()
+        settings.failedItemBurstLimit = 3
+        let h = try SyncHarness(settings: settings, clock: clock)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        let start = try h.status().historyID
+        let outage = GmailError.server(status: 503, message: "backendError")
+        var failing: [String] = []
+        for n in 0..<12 {
+            let (id, _) = await h.gmail.deliver(subject: "During the incident \(n)")
+            await h.gmail.failMessage(id, with: outage)
+            failing.append(id)
+        }
+
+        for _ in 0..<4 {
+            await #expect(throws: outage) { try await h.syncer.sync(reason: "poll") }
+            #expect(try h.status().historyID == start)
+        }
+        var failed = try h.store.syncFailedItems(account: h.account)
+        #expect(Set(failed.map(\.gmailID)) == Set(failing) && failed.filter(\.skipped).count == 3)
+
+        // A day later the window has room again, but the incident is still larger than the brake
+        clock.advance(by: .seconds(86_401))
+        await #expect(throws: outage) { try await h.syncer.sync(reason: "poll") }
+        failed = try h.store.syncFailedItems(account: h.account)
+        #expect(Set(failed.map(\.gmailID)) == Set(failing) && failed.filter(\.skipped).count == 6)
+        #expect(try h.status().historyID == start)
+
+        // Gmail recovers: the held history brings every message, none was dropped
+        for id in failing { await h.gmail.failMessage(id, with: nil) }
+        try await h.syncer.sync(reason: "poll")
+        for id in failing { #expect(try h.message(id) != nil) }
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+        #expect(try h.status().historyID == (await h.gmail.currentHistoryID))
+    }
+
+    @Test func aSkippedMessageIsRetriedWithTheThreadItsHistoryNamed() async throws {
+        let clock = InstantClock(now: testNow)
+        let h = try SyncHarness(clock: clock)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        let (bare, thread) = await h.gmail.deliver(subject: "Answered without its thread")
+        await h.gmail.omitFields([.threadId], ofMessage: bare)
+        await h.gmail.failMessage(bare, with: .server(status: 500, message: nil))
+        for _ in 0..<2 { await #expect(throws: GmailError.self) { try await h.syncer.sync(reason: "poll") } }
+        try await h.syncer.sync(reason: "poll")
+        let item = try #require(try h.store.syncFailedItems(account: h.account).first)
+        #expect(item.skipped && item.threadID == thread && item.historyID != nil)
+
+        await h.gmail.failMessage(bare, with: nil)
+        clock.advance(by: .seconds(301))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.thread(thread)?.messages.map(\.gmailMessageID.rawValue) == [bare])
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+    }
+
+    @Test func twoHundredPermanentFailuresDoNotStallTheNextNewMessage() async throws {
+        let clock = InstantClock(now: testNow)
+        let h = try SyncHarness(clock: clock)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        var poisoned: Set<String> = []
+        for n in 0..<200 {
+            let (id, _) = await h.gmail.deliver(subject: "Never maps \(n)", labels: ["CATEGORY_UPDATES"])
+            await h.gmail.failMessage(id, with: .badRequest(reason: "invalidArgument", message: "permanent"))
+            poisoned.insert(id)
+        }
+        for _ in 0..<2 { await #expect(throws: GmailError.self) { try await h.syncer.sync(reason: "poll") } }
+        try await h.syncer.sync(reason: "poll")
+        var failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.count == 200 && failed.allSatisfy(\.skipped) && Set(failed.map(\.gmailID)) == poisoned)
+
+        // Months later the same 200 still fail; a new failing message and a good one arrive
+        clock.advance(by: .seconds(20 * 86_400))
+        let (fresh, _) = await h.gmail.deliver(subject: "Also never maps")
+        let (good, _) = await h.gmail.deliver(subject: "Fine")
+        await h.gmail.failMessage(fresh, with: .badRequest(reason: "invalidArgument", message: "permanent"))
+        for _ in 0..<2 { await #expect(throws: GmailError.self) { try await h.syncer.sync(reason: "poll") } }
+        try await h.syncer.sync(reason: "poll")
+
+        let status = try h.status()
+        #expect(status.historyID == (await h.gmail.currentHistoryID) && status.consecutiveFailures == 0)
+        #expect(try h.message(good) != nil && h.message(fresh) == nil)
+        failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.count == 201 && failed.first { $0.gmailID == fresh }?.skipped == true)
+
+        // Items that keep failing are retired instead of being kept and retried for ever
+        clock.advance(by: .seconds(11 * 86_400))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.store.syncFailedItems(account: h.account).map(\.gmailID) == [fresh])
+        let retired = try h.store.syncLog(account: h.account, limit: 20).filter { $0.kind == "failed_items" }
+        #expect(retired.count == 1 && retired.first?.errorCode == "failed_items_retired")
+        #expect(retired.first?.detail?.hasPrefix("200 item(s) still failing after 30 days") == true)
+        let (later, _) = await h.gmail.deliver(subject: "After the retirement")
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(later) != nil)
+        let newest = await h.gmail.currentHistoryID
+        #expect(try h.status().historyID == newest)
     }
 
     @Test func aMessageWithoutThreadHistoryOrDateIsStoredFromItsContext() async throws {
@@ -159,6 +271,83 @@ import Testing
 
         #expect(try h.localMessages(among: poisonMessages) == poisonMessages)
         #expect(try h.store.syncFailedItems(account: h.account).first?.skipped == true)
+    }
+
+    @Test func anItemRetiredDuringAResyncWalkKeepsItsMessages() async throws {
+        let clock = InstantClock(now: testNow)
+        var settings = backfillSettings(pageSize: 100)
+        settings.failedItemAttempts = 1
+        settings.fetchChunk = 5
+        let h = try SyncHarness(settings: settings, clock: clock, recording: true)
+        let recorder = try #require(h.recorder)
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        // Why: archived threads are fetched only by the walk, so only the walk records them
+        let poisoned = [seeded.threads[25], seeded.threads[20]]
+        #expect(poisoned.allSatisfy { seeded.archived.contains($0) && !seeded.starred.contains($0) })
+        var poisonMessages = Set<String>()
+        for thread in poisoned {
+            poisonMessages.formUnion(await h.gmail.messageIDs(inThread: thread))
+            await h.gmail.failThread(thread, with: .server(status: 500, message: nil))
+        }
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+
+        let syncer = h.syncer, store = h.store, account = h.account
+        let retiredMidWalk = Box<Bool>()
+        recorder.setHook { call, _ in
+            guard call.method == .getThread, call.priority == .backfill, retiredMidWalk.value == nil,
+                  let recorded = try? store.syncFailedItems(account: account),
+                  Set(recorded.map(\.gmailID)).isSuperset(of: poisoned) else { return }
+            retiredMidWalk.value = false
+            // The walk has recorded both threads; they age out while it is still running
+            clock.advance(by: .seconds(31 * 86_400))
+            _ = try? await syncer.sync(reason: "poll")
+            retiredMidWalk.value = (try? store.syncFailedItems(account: account))?.isEmpty == true
+        }
+        #expect(await h.syncer.runBackfill() == .complete)
+        recorder.setHook(nil)
+
+        #expect(retiredMidWalk.value == true)
+        #expect(try h.status().generation == 2 && h.status().backfillComplete)
+        #expect(try h.localMessages(among: poisonMessages) == poisonMessages)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        let log = try h.store.syncLog(account: h.account, limit: 50).filter { $0.kind == "failed_items" }
+        #expect(log.count == 1 && poisoned.allSatisfy { log.first?.detail?.contains("thread:\($0)") == true })
+    }
+
+    @Test func aFullFailedListHoldsTheResyncWalkInsteadOfDroppingAThread() async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.failedItemAttempts = 1
+        settings.failedItemCap = 1
+        let h = try SyncHarness(settings: settings)
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        let poisoned = [seeded.threads[25], seeded.threads[20]]
+        #expect(poisoned.allSatisfy { seeded.archived.contains($0) && !seeded.starred.contains($0) })
+        var poisonMessages = Set<String>()
+        for thread in poisoned {
+            poisonMessages.formUnion(await h.gmail.messageIDs(inThread: thread))
+            await h.gmail.failThread(thread, with: .server(status: 500, message: nil))
+        }
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+
+        #expect(await h.syncer.runBackfill() == .stopped("server_500"))
+        #expect(await h.syncer.runBackfill() == .stopped("server_500"))
+        let failed = try h.store.syncFailedItems(account: h.account)
+        #expect(Set(failed.map(\.gmailID)) == Set(poisoned) && failed.filter(\.skipped).count == 1)
+        #expect(try !h.status().backfillComplete)
+        #expect(try h.localMessages(among: poisonMessages) == poisonMessages)
+
+        for thread in poisoned { await h.gmail.failThread(thread, with: nil) }
+        #expect(await h.syncer.runBackfill() == .complete)
+        #expect(try h.localMessages(among: poisonMessages) == poisonMessages)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
     }
 
     @Test func aResyncKeepsTrashAndSpamThreadsAndTheirPendingOps() async throws {
