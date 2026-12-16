@@ -33,6 +33,21 @@ private func message(_ id: Int64, from: String, to: [String], cc: [String] = [],
         #expect(FromResolver.identities(of: bare).map(\.email) == ["me@home.example"])
     }
 
+    @Test func anIdentityWithAnEmptyNameShowsTheAccountName() {
+        let account = Account(
+            id: AccountID(3), email: "ann@example.com", displayName: "Ann", alias: nil, health: .active,
+            sendAs: [SenderIdentity(email: "ann@example.com", name: "", isDefault: true, isPrimary: true),
+                     SenderIdentity(email: "alias@example.net", name: "", isDefault: false, isPrimary: false),
+                     SenderIdentity(email: "named@example.net", name: "Named", isDefault: false, isPrimary: false)])
+        let ids = FromResolver.identities(of: account)
+        #expect(ids.map(\.display) == ["Ann <ann@example.com>", "Ann <alias@example.net>", "Named <named@example.net>"])
+        let primaryNamed = Account(
+            id: AccountID(4), email: "ann@example.com", displayName: "Ann", alias: nil, health: .active,
+            sendAs: [SenderIdentity(email: "ann@example.com", name: "Ann Example", isDefault: true, isPrimary: true),
+                     SenderIdentity(email: "alias@example.net", isDefault: false, isPrimary: false)])
+        #expect(FromResolver.identities(of: primaryNamed).map(\.name) == ["Ann Example", "Ann Example"])
+    }
+
     @Test func newMailUsesTheDefaultSettingElseGmailsDefault() {
         #expect(FromResolver.forNew(account: work, defaultSetting: nil).0.email == "robin@team.example")
         #expect(FromResolver.forNew(account: work, defaultSetting: "Robin@Example.com").0.email == "robin@example.com")
