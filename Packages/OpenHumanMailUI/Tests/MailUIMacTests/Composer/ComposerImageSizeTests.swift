@@ -153,6 +153,77 @@ import Testing
         #expect(text.imageOverlay.isHidden, "gone once the picture is not selected")
     }
 
+    func images(_ text: ComposerTextView) -> [InlineImageRef] {
+        text.document.blocks.compactMap { if case .image(let ref) = $0 { ref } else { nil } }
+    }
+
+    @Test func aCopiedOrCutPictureComesBackAtItsSizeWithItsAltText() async throws {
+        let data = Self.screenshot()
+        let text = editor(width: 700)
+        text.inlineImageProvider = { _ in Self.content(data) }
+        text.inlineImageKnown = { $0 == "shot@openhuman" }
+        var added = 0
+        text.onInlineImageData = { _, _ in
+            added += 1
+            return InlineImageRef(contentID: "other@openhuman")
+        }
+        text.pastedImageSize = .large
+        text.load(RichTextDocument(blocks: [.paragraph([.text("Before", [])]),
+                                            .image(InlineImageRef(contentID: "shot@openhuman", width: 480, height: 261,
+                                                                  alt: "Quarterly chart"))]))
+        let index = try #require(imageAt(text))
+        text.setSelectedRange(NSRange(location: index, length: 1))
+        await event { text.applyImageSize(.small) }
+        let small = try #require(image(text))
+        #expect(small.width == 210 && small.alt == "Quarterly chart")
+
+        let board = NSPasteboard.withUniqueName()
+        board.clearContents()
+        defer { board.releaseGlobally() }
+        text.pasteboard = { board }
+        text.setSelectedRange(NSRange(location: index, length: 1))
+        // The types Copy and Cut write; some hosts name RTFD by its legacy pasteboard type, so `[.rtfd]` is not asked for
+        #expect(text.writeSelection(to: board, types: text.writablePasteboardTypes), "a copy")
+        #expect(board.data(forType: .rtfd) != nil, "the copy is RTFD")
+        text.setSelectedRange(NSRange(location: 0, length: 0))
+        await event { text.paste(nil) }
+        #expect(images(text) == [small, small], "the copy is the size and has the alt text of the picture it copied")
+
+        let cut = try #require(imageAt(text))
+        text.setSelectedRange(NSRange(location: cut, length: 1))
+        board.clearContents()
+        #expect(text.writeSelection(to: board, types: text.writablePasteboardTypes), "a cut")
+        #expect(board.data(forType: .rtfd) != nil, "the cut is RTFD")
+        await event { text.delete(nil) }
+        #expect(images(text) == [small], "the cut picture left the draft")
+        text.setSelectedRange(NSRange(location: (text.string as NSString).length, length: 0))
+        await event { text.paste(nil) }
+        #expect(images(text) == [small, small], "pasted back as it was, not at the paste default")
+        #expect(added == 0, "a picture of this draft is never added again")
+    }
+
+    @Test func aSnippetPictureInsertedMidLineGetsItsOwnUncappedLine() throws {
+        let data = Self.screenshot()
+        let text = editor(width: 700)
+        text.bridge = AttributedBridge(font: .systemFont(ofSize: 14), lineHeight: 18)
+        text.inlineImageProvider = { _ in Self.content(data) }
+        text.load(RichTextDocument(blocks: [.paragraph([.text("ab", [])])]))
+        let ref = InlineImageRef(contentID: "shot@openhuman", width: 240, height: 130)
+        let snippet = SnippetInfo(id: "s1", name: "Chart", bodyHTML: "")
+        let insertion = ComposeSession.SnippetInsertion(snippet: snippet, document: RichTextDocument(blocks: [.image(ref)]),
+                                                        range: 1..<1, context: SnippetContext())
+        #expect(text.insert(insertion).isEmpty)
+        #expect(text.document == RichTextDocument(blocks: [.paragraph([.text("a", [])]), .image(ref),
+                                                           .paragraph([.text("b", [])])]))
+        let index = try #require(imageAt(text))
+        let style = try #require(text.textStorage?.attribute(.paragraphStyle, at: index, effectiveRange: nil)
+            as? NSParagraphStyle)
+        #expect(style.maximumLineHeight == 0, "the picture's line is as tall as the picture")
+        #expect(text.imageFrame(at: index)?.size == CGSize(width: 240, height: 130))
+        let words = try #require(text.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+        #expect(words.maximumLineHeight == 18, "the text around it keeps the theme's line height")
+    }
+
     @Test func dragHandlesKeepTheAspectRatioAndTabReachesTheSizes() throws {
         let data = Self.screenshot()
         let text = editor(width: 700)

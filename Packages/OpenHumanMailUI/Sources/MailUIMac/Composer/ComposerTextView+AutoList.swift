@@ -6,27 +6,95 @@ extension ComposerTextView {
     struct ListLine {
         let paragraph: NSRange
         let line: NSRange
+        // Where the text starts, after every marker
         let content: Int
         let lists: [NSTextList]
-        let quoted: Bool
+        // For each quote around the line, outermost first, how many of its lists enclose that quote
+        let quotes: [Int]
+        // How many of its innermost lists start an item on this line; a later paragraph of an item has none
+        let markers: Int
+        // The marker of its innermost list, or an empty range at the text when it has none
+        let innermostMarker: NSRange
 
-        var hasMarker: Bool { content > line.location }
+        var quoted: Bool { !quotes.isEmpty }
+        var hasMarker: Bool { markers > 0 }
     }
 
     var autoListsOn: Bool { textFlags?.autoLists ?? true }
 
-    func listLine(at location: Int) -> ListLine? {
+    // `atEnd` stands in for the attributes of an empty last line, which has no character to carry them
+    func listLine(at location: Int, atEnd: [NSAttributedString.Key: Any]? = nil) -> ListLine? {
         guard let storage = textStorage else { return nil }
         let ns = storage.string as NSString
         let paragraph = ns.paragraphRange(for: NSRange(location: min(max(location, 0), ns.length), length: 0))
         var line = paragraph
         while line.length > 0, Self.isParagraphBreak(ns.character(at: NSMaxRange(line) - 1)) { line.length -= 1 }
-        let inside = line.location < storage.length
-        let style = inside ? storage.attribute(.paragraphStyle, at: line.location, effectiveRange: nil) as? NSParagraphStyle : nil
+        let attrs = line.location < storage.length
+            ? storage.attributes(at: line.location, effectiveRange: nil) : atEnd ?? [:]
+        let style = attrs[.paragraphStyle] as? NSParagraphStyle
         let lists = style?.textLists ?? []
-        let quoted = inside && storage.attribute(AttributedBridge.quoteKey, at: line.location, effectiveRange: nil) != nil
-        let content = lists.isEmpty ? line.location : AttributedBridge.droppingMarker(line, in: ns).location
-        return ListLine(paragraph: paragraph, line: line, content: content, lists: lists, quoted: quoted)
+        let quotes = Self.quotes(in: attrs, lists: lists.count)
+        guard !lists.isEmpty else {
+            return ListLine(paragraph: paragraph, line: line, content: line.location, lists: [], quotes: quotes, markers: 0,
+                            innermostMarker: NSRange(location: line.location, length: 0))
+        }
+        let hangs = style.map { $0.firstLineHeadIndent < $0.headIndent } ?? false
+        let found = AttributedBridge.markers(line, in: ns, lists: lists, hangs: hangs)
+        var innermost = NSRange(location: found.content.location, length: 0)
+        if found.count > 0 {
+            var rest = line
+            for _ in 1..<found.count { rest = AttributedBridge.droppingMarker(rest, in: ns) }
+            innermost = NSRange(location: rest.location, length: found.content.location - rest.location)
+        }
+        return ListLine(paragraph: paragraph, line: line, content: found.content.location, lists: lists, quotes: quotes,
+                        markers: found.count, innermostMarker: innermost)
+    }
+
+    // The quotes the bridge reads from these attributes, each with the number of lists that enclose it
+    static func quotes(in attrs: [NSAttributedString.Key: Any], lists: Int) -> [Int] {
+        let depth = AttributedBridge.quoteDepth(attrs[AttributedBridge.quoteKey])
+        return AttributedBridge.quoteListDepths(attrs[AttributedBridge.quoteListDepthsKey], depth: depth, lists: lists)
+    }
+
+    static let paragraphKeyNames: [NSAttributedString.Key] = [.paragraphStyle, AttributedBridge.quoteKey,
+                                                              AttributedBridge.quoteListDepthsKey]
+
+    // A paragraph's style and quote marker for these lists and quotes. A quote that sat inside a list that is gone now
+    // sits inside the ones left.
+    func paragraphKeys(lists: [NSTextList], quotes: [Int], continuation: Bool = false) -> [NSAttributedString.Key: Any] {
+        let nesting = AttributedBridge.Nesting(lists: lists, quotes: quotes.map { min(max($0, 0), lists.count) })
+        var keys = bridge.paragraphAttributes(nesting, continuation: continuation)
+        if keys[.paragraphStyle] == nil {
+            keys[.paragraphStyle] = bridge.paragraphStyle(quoteDepth: 0) ?? NSMutableParagraphStyle()
+        }
+        return keys
+    }
+
+    // The paragraph keys as they are on the character at `location`
+    static func paragraphKeys(of attrs: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
+        var keys: [NSAttributedString.Key: Any] = [:]
+        for key in paragraphKeyNames { if let value = attrs[key] { keys[key] = value } }
+        return keys
+    }
+
+    // Gives `range` exactly these paragraph keys: a quote key they leave out is taken away
+    static func setParagraph(_ keys: [NSAttributedString.Key: Any], in text: NSMutableAttributedString, range: NSRange) {
+        guard range.length > 0, NSMaxRange(range) <= text.length else { return }
+        for key in paragraphKeyNames {
+            if let value = keys[key] {
+                text.addAttribute(key, value: value, range: range)
+            } else {
+                text.removeAttribute(key, range: range)
+            }
+        }
+    }
+
+    // Plain typing attributes, or those of `source` without its link, in a paragraph with these keys
+    func typing(_ keys: [NSAttributedString.Key: Any],
+                marks source: [NSAttributedString.Key: Any]? = nil) -> [NSAttributedString.Key: Any] {
+        var attrs = source.map { bridge.attributes(AttributedBridge.marks($0), link: nil) } ?? bridge.typingAttributes
+        attrs.merge(keys) { $1 }
+        return attrs
     }
 
     static func isParagraphBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2029 }
@@ -51,7 +119,7 @@ extension ComposerTextView {
         replacement.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: replacement.length))
         startUndoStep()
         guard applyListEdit(info.paragraph, replacement, caret: info.line.location + (marker as NSString).length) else { return }
-        typingAttributes = listTypingAttributes(style, quoted: false)
+        typingAttributes = typing([.paragraphStyle: style])
     }
 
     // Ends the open undo group and opens the next for its owner to close, so the conversion is its own Undo step
@@ -84,16 +152,23 @@ extension ComposerTextView {
             return removeListMarker(info)
         }
         let number = itemNumber(info)
-        let style = storage.attribute(.paragraphStyle, at: info.line.location, effectiveRange: nil) as? NSParagraphStyle
-        let insertion = NSAttributedString(string: "\n" + AttributedBridge.marker(level, number: number + 1),
-                                           attributes: listTypingAttributes(style, quoted: info.quoted))
+        // The new item hangs its marker even when the line it splits is a later paragraph of an item, which does not
+        let current = Self.paragraphKeys(of: storage.attributes(at: info.line.location, effectiveRange: nil))
+        let keys = info.hasMarker ? current : paragraphKeys(lists: info.lists, quotes: info.quotes)
+        // The line break still ends the line it splits, so it keeps that line's paragraph
+        let insertion = NSMutableAttributedString(string: "\n", attributes: typing(current))
+        insertion.append(NSAttributedString(string: AttributedBridge.marker(level, number: number + 1),
+                                            attributes: typing(keys)))
         let followers = AttributedBridge.isOrdered(level) ? siblings(after: info) : []
-        let end = followers.last.map { NSMaxRange($0.paragraph) } ?? selection.location
+        let end = max(followers.last.map { NSMaxRange($0.paragraph) } ?? 0, NSMaxRange(info.paragraph))
         let affected = NSRange(location: selection.location, length: end - selection.location)
         let replacement = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: affected))
         for (offset, follower) in followers.enumerated().reversed() {
             renumber(follower, list: level, number: number + 2 + offset, in: replacement, base: affected.location)
         }
+        // The rest of the line moves into the new item and takes its paragraph
+        Self.setParagraph(keys, in: replacement,
+                          range: NSRange(location: 0, length: NSMaxRange(info.paragraph) - affected.location))
         replacement.insert(insertion, at: 0)
         return applyListEdit(affected, replacement, caret: selection.location + insertion.length)
     }
@@ -146,9 +221,8 @@ extension ComposerTextView {
               // Runs on every caret move: `mutableString` reads one character without copying the whole text
               Self.isParagraphBreak(storage.mutableString.character(at: storage.length - 1)),
               let style = typingAttributes[.paragraphStyle] as? NSParagraphStyle, !style.textLists.isEmpty else { return }
-        let quoted = typingAttributes[AttributedBridge.quoteKey] != nil
-        typingAttributes = listTypingAttributes(bridge.paragraphStyle(quoted: quoted) ?? NSMutableParagraphStyle(),
-                                                quoted: quoted)
+        typingAttributes = typing(paragraphKeys(lists: [], quotes: Self.quotes(in: typingAttributes,
+                                                                                lists: style.textLists.count)))
     }
 
     func removeListMarker(_ info: ListLine) -> Bool {
@@ -161,11 +235,11 @@ extension ComposerTextView {
             renumber(follower, list: level, number: level.startingItemNumber + offset, in: replacement,
                      base: affected.location)
         }
-        let style = bridge.paragraphStyle(quoted: info.quoted) ?? NSMutableParagraphStyle()
-        replacement.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: info.paragraph.length))
+        let keys = paragraphKeys(lists: [], quotes: info.quotes)
+        Self.setParagraph(keys, in: replacement, range: NSRange(location: 0, length: info.paragraph.length))
         replacement.deleteCharacters(in: NSRange(location: 0, length: info.content - info.line.location))
         guard applyListEdit(affected, replacement, caret: info.line.location) else { return false }
-        typingAttributes = listTypingAttributes(style, quoted: info.quoted)
+        typingAttributes = typing(keys)
         return true
     }
 
@@ -177,10 +251,11 @@ extension ComposerTextView {
         while location > 0 {
             let previous = ns.paragraphRange(for: NSRange(location: location - 1, length: 0))
             guard let line = listLine(at: previous.location), sharesLevels(line, with: info) else { break }
-            if line.lists.count == info.lists.count { count += 1 }
+            if line.lists.count == info.lists.count, line.hasMarker { count += 1 }
             location = previous.location
         }
-        return level.startingItemNumber + count
+        // A later paragraph of an item belongs to the item whose marker came before it
+        return level.startingItemNumber + count - (info.hasMarker ? 0 : 1)
     }
 
     func siblings(after info: ListLine) -> [ListLine] {
@@ -189,7 +264,7 @@ extension ComposerTextView {
         var location = NSMaxRange(info.paragraph)
         while location < storage.length, let next = listLine(at: location), NSMaxRange(next.paragraph) > location,
               sharesLevels(next, with: info) {
-            if next.lists.count == info.lists.count { found.append(next) }
+            if next.lists.count == info.lists.count, next.hasMarker { found.append(next) }
             location = NSMaxRange(next.paragraph)
         }
         return found
@@ -201,18 +276,11 @@ extension ComposerTextView {
 
     func renumber(_ line: ListLine, list: NSTextList, number: Int, in text: NSMutableAttributedString, base: Int) {
         guard line.hasMarker else { return }
-        let range = NSRange(location: line.line.location - base, length: line.content - line.line.location)
+        let range = NSRange(location: line.innermostMarker.location - base, length: line.innermostMarker.length)
         guard range.location >= 0, NSMaxRange(range) <= text.length else { return }
         let attrs = text.attributes(at: range.location, effectiveRange: nil)
         text.replaceCharacters(in: range, with: NSAttributedString(string: AttributedBridge.marker(list, number: number),
                                                                     attributes: attrs))
-    }
-
-    func listTypingAttributes(_ style: NSParagraphStyle?, quoted: Bool) -> [NSAttributedString.Key: Any] {
-        var attrs = bridge.typingAttributes
-        if let style { attrs[.paragraphStyle] = style }
-        if quoted { attrs[AttributedBridge.quoteKey] = true }
-        return attrs
     }
 
     func applyPlainListEdit(_ edit: AutoList.PlainEdit, info: ListLine) -> Bool {
@@ -243,6 +311,12 @@ extension ComposerTextView {
 
     @discardableResult
     func applyListEdit(_ range: NSRange, _ replacement: NSAttributedString, caret: Int) -> Bool {
+        applyListEdit(range, replacement, selection: NSRange(location: caret, length: 0))
+    }
+
+    // One undoable replacement with the real text, so Undo restores exactly what was there
+    @discardableResult
+    func applyListEdit(_ range: NSRange, _ replacement: NSAttributedString, selection: NSRange) -> Bool {
         guard let storage = textStorage, range.location >= 0, NSMaxRange(range) <= storage.length else { return false }
         breakUndoCoalescing()
         undoManager?.beginUndoGrouping()
@@ -255,7 +329,8 @@ extension ComposerTextView {
         storage.replaceCharacters(in: range, with: replacement)
         AttributedBridge.uncapLineHeights(in: storage, range: NSRange(location: range.location, length: replacement.length))
         storage.endEditing()
-        setSelectedRange(NSRange(location: min(max(caret, 0), storage.length), length: 0))
+        let start = min(max(selection.location, 0), storage.length)
+        setSelectedRange(NSRange(location: start, length: min(max(selection.length, 0), storage.length - start)))
         didChangeText()
         return true
     }

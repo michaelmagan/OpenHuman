@@ -52,6 +52,39 @@ private final class SendableCenter: @unchecked Sendable {
         for character in typed { text.insertText(String(character), replacementRange: text.selectedRange()) }
     }
 
+    @Test func aTypingPauseReadsDatesOnlyInTheEditedParagraph() async throws {
+        let text = ComposerTextView.make()
+        text.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        window.contentView?.addSubview(text)
+        defer { text.removeFromSuperview() }
+        let filler = String(repeating: "Status line with nothing in it to put on a calendar, only words.\n", count: 1_000)
+        text.insertText(filler + "Can we talk Tuesday at 3pm about it?\nThanks",
+                        replacementRange: NSRange(location: 0, length: 0))
+        text.dateTimeZone = TimeZone(identifier: "America/New_York")
+        await text.dateScanSettled()
+        #expect(text.dateScans == 1)
+        #expect(text.dateSpans.count == 1 && text.dateSpans.first?.words.contains("Tuesday") == true)
+        #expect(text.lastDateScanLength == text.string.utf16.count, "the first scan reads the whole draft")
+        let marks = text.dateMarkApplications
+
+        text.setSelectedRange(NSRange(location: text.string.utf16.count, length: 0))
+        text.insertText("!", replacementRange: text.selectedRange())
+        text.scheduleDateScan(after: .zero)
+        await text.dateScanSettled()
+        #expect(text.dateScans == 2)
+        #expect(text.lastDateScanLength == "Thanks!".utf16.count, "a pause reads only the paragraph typed in")
+        #expect(text.dateMarkApplications == marks, "no date changed, so the underlines are left as they are")
+
+        text.insertText("Hi,\n", replacementRange: NSRange(location: 0, length: 0))
+        text.scheduleDateScan(after: .zero)
+        await text.dateScanSettled()
+        #expect(text.dateScans == 3)
+        #expect(text.lastDateScanLength == "Hi,\n".utf16.count)
+        let span = try #require(text.dateSpans.first)
+        #expect((text.string as NSString).substring(with: span.range) == span.words, "the date moved with its text")
+        #expect(text.dateMarkApplications == marks + 1, "and its underline was laid again")
+    }
+
     @Test func typingInALongDraftConvertsTheBodyOnlyWhenItIsRead() async throws {
         let (session, text, host) = try await composer()
         defer { host.removeFromSuperview() }
