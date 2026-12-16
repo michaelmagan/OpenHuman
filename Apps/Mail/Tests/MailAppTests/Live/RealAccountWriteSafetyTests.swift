@@ -28,7 +28,7 @@ private final class RecordingEngine: MailEngineWriting {
         record("createLabel"); return Self.receipt
     }
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
-                  initial: DraftContent?) async throws -> NewDraft {
+                  initial: DraftContent?, carriesQuote: Bool) async throws -> NewDraft {
         record("newDraft"); return NewDraft(id: DraftID("d1"), version: 1)
     }
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int { record("saveDraft"); return 2 }
@@ -48,6 +48,7 @@ private final class RecordingEngine: MailEngineWriting {
     func fetchThread(account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadRef? {
         record("fetchThread"); return nil
     }
+    func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart] { record("draftRemoteAttachments"); return [] }
     func upsertSnippet(_ snippet: SnippetItem) async throws -> SnippetItem { record("upsertSnippet"); return snippet }
     func deleteSnippet(id: String) async throws { record("deleteSnippet") }
     func recordSnippetUse(id: String) async throws { record("recordSnippetUse") }
@@ -92,6 +93,7 @@ private let portCalls: [(name: String, call: @Sendable (any MailCommanding) asyn
     ("scheduleSend", { try await $0.scheduleSend(draft, at: Date().addingTimeInterval(3_600)) }),
     ("cancelScheduledSend", { try await $0.cancelScheduledSend(draft) }),
     ("fetchDraftNow", { _ = try await $0.fetchDraftNow(account, gmailDraftID: GmailDraftID("r1")) }),
+    ("draftRemoteAttachments", { _ = try await $0.draftRemoteAttachments(draft) }),
     ("fetchThreadNow", { _ = try await $0.fetchThreadNow(account, gmailThreadID: GmailThreadID("t1")) }),
     ("createLabel", { _ = try await $0.createLabel(account, name: "Synthetic", applyTo: [thread]) }),
     ("upsertSnippet", { _ = try await $0.upsertSnippet(SnippetInfo(name: "x", bodyHTML: "<p>x</p>")) }),

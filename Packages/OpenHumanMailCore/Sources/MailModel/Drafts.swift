@@ -67,14 +67,34 @@ public struct DraftInput: Sendable, Hashable {
     public var replyTo: MessageKey?
     public var content: DraftFields?
     public var extraHeaders: [String: String]
+    /// The content is a whole message that already holds its quote and forwarded files, so nothing from the original
+    /// is added to it; only the threading headers come from the message replied to.
+    public var carriesQuote: Bool
+    /// The Gmail message replied to or forwarded when `replyTo` is not known, as for a draft reopened from the list:
+    /// a copy kept from it still threads and still finds the forwarded files.
+    public var replyToGmailMessageID: GmailMessageID?
 
     public init(account: AccountID, mode: DraftMode, replyTo: MessageKey? = nil, content: DraftFields? = nil,
-                extraHeaders: [String: String] = [:]) {
+                extraHeaders: [String: String] = [:], carriesQuote: Bool = false,
+                replyToGmailMessageID: GmailMessageID? = nil) {
         self.account = account
         self.mode = mode
         self.replyTo = replyTo
         self.content = content
         self.extraHeaders = extraHeaders
+        self.carriesQuote = carriesQuote
+        self.replyToGmailMessageID = replyToGmailMessageID
+    }
+}
+
+/// An attachment whose bytes exist only in a draft's Gmail copy. `data` is nil when they could not be fetched.
+public struct RemoteDraftAttachment: Sendable, Hashable {
+    public var attachment: DraftAttachmentInfo
+    public var data: Data?
+
+    public init(attachment: DraftAttachmentInfo, data: Data?) {
+        self.attachment = attachment
+        self.data = data
     }
 }
 

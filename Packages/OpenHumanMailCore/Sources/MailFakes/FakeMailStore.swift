@@ -335,6 +335,7 @@ struct State: Sendable {
     var failNextRemote: [String] = []
     var failNextCommand: MailPortError?
     var failingDeliveries: [DraftKey: String] = [:]
+    var remoteDraftAttachments: [DraftKey: [RemoteDraftAttachment]] = [:]
     var signInOutcomes: [FakeSignInOutcome] = []
     var unsubscribeRequests: [MessageKey] = []
     var searchIncomplete: [AccountID: [SearchIncompleteness]] = [:]

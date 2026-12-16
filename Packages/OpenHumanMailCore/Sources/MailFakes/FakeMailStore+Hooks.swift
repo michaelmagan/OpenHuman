@@ -176,6 +176,11 @@ extension FakeMailStore {
         }
     }
 
+    /// What `draftRemoteAttachments` returns for the draft, as if its Gmail copy held these parts.
+    public func setRemoteDraftAttachments(_ draft: DraftKey, _ parts: [RemoteDraftAttachment]) {
+        state.withLock { $0.remoteDraftAttachments[draft] = parts }
+    }
+
     public func setDraftSendStamp(_ draft: DraftKey, stamp: String?) {
         mutate { s in
             s.drafts[draft]?.sendStamp = stamp

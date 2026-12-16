@@ -32,13 +32,26 @@ extension ComposeManager {
             return .done
         }
         guard sendsStarting.insert(session.id).inserted else { return .done }
+        let keepsAtPress = session.keepCount
         return .started(Task {
-            await self.performSend(session)
+            await self.performSend(session, keepsAtPress: keepsAtPress)
             self.sendsStarting.remove(session.id)
         })
     }
 
-    private func performSend(_ session: ComposeSession) async {
+    /// True when the send must stop because this window kept its text as a new draft after Send was pressed, or a
+    /// kept draft lost attachments no send has stopped for yet. Either way the notice says why, and the composer stays
+    /// open so the user sees what would go out.
+    func stopsForKeptDraft(_ session: ComposeSession, keepsAtPress: Int, key: DraftKey, scheduling: Bool) -> Bool {
+        if let dropped = session.takeDroppedAttachmentsNotice(scheduling: scheduling) {
+            session.notice = dropped
+            return true
+        }
+        // The keep's own notice is already showing
+        return session.keepCount != keepsAtPress || session.draftKey != key
+    }
+
+    private func performSend(_ session: ComposeSession, keepsAtPress: Int) async {
         await session.preparation?.value
         await session.fromResolution?.value
         guard session.isOpen, held[session.id] == nil, canSend, let commands = environment.commands else { return }
@@ -71,6 +84,9 @@ extension ComposeManager {
         let marksDone = await marksDoneWhenSent(session)
         // Why: Discard or Delete pressed while the save or these reads ran wins; it owns the draft from here
         guard stillSending(session) else { return }
+        // Why: the stored draft may have been sent or deleted elsewhere during this save; what the save kept as a new
+        // draft can lack attachments, and sending it would also send a second copy of a message that went out
+        if stopsForKeptDraft(session, keepsAtPress: keepsAtPress, key: key, scheduling: false) { return }
         session.expectsDraftGone = true
         let token: SendToken
         let intentWrite: Task<Void, Never>?
@@ -471,6 +487,7 @@ extension ComposeManager {
     }
 
     func schedule(_ session: ComposeSession, at date: Date, condition: SendLaterCondition? = nil) async {
+        let keepsAtPress = session.keepCount
         let condition = condition ?? pendingSendConditions.removeValue(forKey: session.id) ?? .always
         await session.preparation?.value
         await session.fromResolution?.value
@@ -507,6 +524,13 @@ extension ComposeManager {
         returnToList(after: session)
         guard await session.save(force: true), let key = session.draftKey else {
             bringBack(session, String(localized: "Couldn't save the draft, so it wasn't scheduled."))
+            return
+        }
+        if stopsForKeptDraft(session, keepsAtPress: keepsAtPress, key: key, scheduling: true) {
+            let notice = session.notice
+            showPlace(of: session)
+            reopen(session)
+            session.notice = notice
             return
         }
         let previous = session.sendAt

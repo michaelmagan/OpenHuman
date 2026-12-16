@@ -351,7 +351,7 @@ enum TrickyPipeline {
                            filename: part.filename, mimeType: part.mimeType, size: part.size, contentID: part.contentID,
                            isInline: part.isInline)
         }
-        let forwarded = mode == .forward ? DraftSkeleton.forwardedAttachments(items, html: parsed.htmlBody) : []
+        let forwarded = mode == .forward ? DraftSkeleton.forwardedAttachments(items, html: skeleton.quotedHTML) : []
         var draftContent = ComposeSupport.merge(nil, skeleton, forwarded: forwarded)
         draftContent.from = me
         let draft = DraftListItem(id: DraftID("tricky-mail-\(mode.rawValue)"), accountID: AccountID(1), composeMode: mode,

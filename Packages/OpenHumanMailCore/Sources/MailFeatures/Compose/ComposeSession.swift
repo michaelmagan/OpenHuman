@@ -144,7 +144,9 @@ public final class ComposeSession: Identifiable {
     public private(set) var quotedHTML = ""
     public private(set) var quotedText = ""
     public var isQuoteExpanded = false
-    public internal(set) var attachments: [DraftAttachmentInfo] = []
+    public internal(set) var attachments: [DraftAttachmentInfo] = [] {
+        didSet { if attachments != oldValue { protectAttachments() } }
+    }
     public private(set) var isPlainText = false
 
     public private(set) var saveState: SaveState = .idle
@@ -236,6 +238,31 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored var draftThread: ThreadKey?
     @ObservationIgnored var onDraftGone: (@MainActor (ComposeSession, DraftStatus) -> Void)?
     @ObservationIgnored var quickQuote: String?
+    // Why: the store deletes a draft's folder as soon as that draft is sent or discarded, often before this window
+    // hears of it, and a Gmail-only part can only be read while the old draft's Gmail copy exists. While this window
+    // holds edits, its files and Gmail-only parts are copied into its own folder, so text kept as a new draft keeps
+    // every attachment. Copies not taken over by a kept draft are removed when the window goes away
+    @ObservationIgnored private var fileCopies: [String: String] = [:]
+    @ObservationIgnored private var remoteCopies: [DraftAttachmentInfo: [Int: String]] = [:]
+    @ObservationIgnored private var remoteRequested: Set<DraftAttachmentInfo> = []
+    @ObservationIgnored private var remoteFetch: Task<Void, Never>?
+    @ObservationIgnored private var adoptedCopies: Set<String> = []
+    // The draft whose Gmail-only parts the kept new draft still needs; read before its first save
+    @ObservationIgnored private var keptFrom: DraftKey?
+    // Files the kept draft lost, named in its notice
+    @ObservationIgnored private var keptMissing: [String] = []
+    // The body already holds the quote and forwarded files, so creating the draft must not add them again
+    @ObservationIgnored private var keptAsNewDraft = false
+    // How many times this window kept its text as a new draft; a send that sees it change stops, because the message
+    // on screen is no longer the one the user pressed Send on
+    @ObservationIgnored private(set) var keepCount = 0
+    // Files a kept draft lost that no send has stopped for yet, in order, and how many files of each name the draft
+    // still had right after the drop; a file of that name attached since counts as attached again
+    @ObservationIgnored private var unacknowledgedDrops: [String] = []
+    @ObservationIgnored private var dropBaseline: [String: Int] = [:]
+    // Why: the gone draft's recovery record holds this window's text until the kept draft is first stored; a kept draft
+    // that can't be created would otherwise leave the text nowhere but on screen
+    @ObservationIgnored private var keptRecovery: (key: DraftKey, version: Int)?
 
     init(account: Account, mode: DraftMode, thread: ThreadKey?, placement: Placement, from: (FromIdentity, FromReason),
          services: ComposeServices) {
@@ -265,6 +292,9 @@ public final class ComposeSession: Identifiable {
 
     isolated deinit {
         if let claimedDraft { services.openDrafts.closed(claimedDraft) }
+        remoteFetch?.cancel()
+        let unused = Set(fileCopies.values).union(remoteCopies.values.flatMap(\.values)).subtracting(adoptedCopies)
+        Self.removeCopies(unused, staging: services.staging)
         bodySyncTask?.cancel()
         saveTask?.cancel()
         observeTask?.cancel()
@@ -410,6 +440,7 @@ public final class ComposeSession: Identifiable {
         pendingBodyEditor = editor
         refreshBodyEmptiness(from: editor)
         instantReply?.bodyDidChange()
+        protectAttachments()
         scheduleBodySync()
     }
 
@@ -689,6 +720,7 @@ public final class ComposeSession: Identifiable {
         userEdited = true
         dirty = true
         if notice?.kind == .warning { notice = nil }
+        protectAttachments()
         scheduleSave()
     }
 
@@ -724,6 +756,7 @@ public final class ComposeSession: Identifiable {
         await fromResolution?.value
         if let saveTask { await saveTask.value }
         _ = await saveChain?.value
+        await remoteFetch?.value
     }
 
     // How many times a save that met a newer stored version is tried again before it waits for the next change
@@ -732,6 +765,10 @@ public final class ComposeSession: Identifiable {
     private func performSave(force: Bool, conflictRetry: Int = 0) async -> Bool {
         guard canPersist, let commands = services.commands else { return false }
         await preparation?.value
+        if let gone = keptFrom {
+            keptFrom = nil
+            await takeOverGmailParts(from: gone)
+        }
         syncBody()
         if draftKey != nil, !dirty { return true }
         if draftKey == nil, !userEdited, mode == .new, !force { return true }
@@ -749,10 +786,16 @@ public final class ComposeSession: Identifiable {
                 savedFields = fields
             } else {
                 let created = try await commands.createDraft(DraftInput(account: account.id, mode: mode, replyTo: replyTo,
-                                                                         content: fields))
+                                                                         content: fields,
+                                                                         carriesQuote: keptAsNewDraft,
+                                                                         replyToGmailMessageID: replyToGmailMessageID))
                 draftKey = created.key
                 version = created.version
                 savedFields = fields
+                if let kept = keptRecovery {
+                    keptRecovery = nil
+                    services.recovery.remove(kept.key)
+                }
                 services.draftOpened(created.key)
                 startObserving(created.key)
             }
@@ -783,9 +826,18 @@ public final class ComposeSession: Identifiable {
             return await saveAfterConflict(force: force, retry: conflictRetry)
         } catch {
             dirty = true
+            keepKeptTextRecoverable()
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
+    }
+
+    /// A kept draft that could not be stored yet: its text goes into the gone draft's recovery record, so closing the
+    /// window or quitting never loses it.
+    private func keepKeptTextRecoverable() {
+        guard draftKey == nil, let kept = keptRecovery else { return }
+        writeRecovery(DraftRecoveryRecord(draftID: kept.key.rawValue, version: kept.version, document: document,
+                                          quotedText: quotedText, includeSignature: includesSignature))
     }
 
     // Why: the stored draft moved on while this window had unsaved changes. What is typed here is never replaced by the
@@ -793,6 +845,7 @@ public final class ComposeSession: Identifiable {
     private func saveAfterConflict(force: Bool, retry: Int) async -> Bool {
         dirty = true
         guard let key = draftKey else {
+            keepKeptTextRecoverable()
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
@@ -836,7 +889,9 @@ public final class ComposeSession: Identifiable {
         goneDuringSave = false
         observeTask?.cancel()
         observeTask = nil
-        services.recovery.remove(gone)
+        // The gone draft's record is removed once the kept draft is stored, not before
+        if let previous = keptRecovery, previous.key != gone { services.recovery.remove(previous.key) }
+        keptRecovery = (gone, version ?? 0)
         lastRecoveryRecord = nil
         draftKey = nil
         version = nil
@@ -852,9 +907,181 @@ public final class ComposeSession: Identifiable {
         review = .none
         userEdited = true
         dirty = true
+        keptAsNewDraft = true
+        keepCount += 1
+        keptMissing = takeOverFiles()
+        noteDrops(keptMissing)
+        keptFrom = attachments.contains(where: Self.isGmailOnly) ? gone : nil
         notice = Notice(.info, sent
             ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
             : String(localized: "This draft was sent or deleted somewhere else. Your changes are kept here as a new draft."))
+        if !keptMissing.isEmpty { notice = Self.missingFilesNotice(keptMissing) }
+    }
+
+    /// Names the attachments a kept draft lost that no send has stopped for yet, once: the send that gets this notice
+    /// stops, and the next one goes ahead without them. Files attached again since are left out.
+    func takeDroppedAttachmentsNotice(scheduling: Bool) -> Notice? {
+        var names: [String] = []
+        var seen = Set<String>()
+        for name in unacknowledgedDrops where seen.insert(name).inserted {
+            let dropped = unacknowledgedDrops.filter { $0 == name }.count
+            let attachedAgain = max(0, attachments.filter { $0.filename == name }.count - (dropBaseline[name] ?? 0))
+            names += Array(repeating: name, count: max(0, dropped - attachedAgain))
+        }
+        unacknowledgedDrops = []
+        dropBaseline = [:]
+        guard !names.isEmpty else { return nil }
+        let list = names.joined(separator: ", ")
+        return Notice(.error, scheduling
+            ? String(localized: "Not scheduled. These attachments couldn't be kept: \(list). Attach them again, or schedule again to send without them.")
+            : String(localized: "Not sent. These attachments couldn't be kept: \(list). Attach them again, or press ⌘↵ again to send without them."))
+    }
+
+    private func noteDrops(_ names: [String]) {
+        unacknowledgedDrops += names
+        for name in Set(names) { dropBaseline[name] = attachments.filter { $0.filename == name }.count }
+    }
+
+    static func missingFilesNotice(_ names: [String]) -> Notice {
+        let list = names.joined(separator: ", ")
+        return Notice(.error, String(localized: "Your changes are kept here as a new draft, but these attachments couldn't be kept: \(list). Attach them again before sending."))
+    }
+
+    static func isGmailOnly(_ attachment: DraftAttachmentInfo) -> Bool {
+        attachment.localPath == nil && attachment.sourceAttachmentID == nil
+    }
+
+    private func isInOwnFolder(_ file: URL) -> Bool {
+        file.deletingLastPathComponent().lastPathComponent == id.uuidString
+    }
+
+    /// Copies the stored draft's files and Gmail-only parts into this window's folder while it holds edits.
+    private func protectAttachments() {
+        guard canPersist, draftKey != nil, userEdited || dirty || pendingBodyEditor != nil else { return }
+        for attachment in attachments {
+            guard let path = attachment.localPath, fileCopies[path] == nil,
+                  let file = services.staging.fileURL(forLocalPath: path), !isInOwnFolder(file),
+                  let copy = try? services.staging.stage(file, draft: id.uuidString).localPath else { continue }
+            fileCopies[path] = copy
+        }
+        let wanted = attachments.filter { Self.isGmailOnly($0) && !remoteRequested.contains($0) }
+        guard !wanted.isEmpty, remoteFetch == nil, let key = draftKey, let commands = services.commands else { return }
+        remoteRequested.formUnion(wanted)
+        remoteFetch = Task { [weak self] in
+            let parts = (try? await commands.draftRemoteAttachments(key)) ?? []
+            guard let self else { return }
+            self.remoteFetch = nil
+            self.storeRemoteCopies(parts)
+        }
+    }
+
+    private func storeRemoteCopies(_ parts: [RemoteDraftAttachment]) {
+        var ordinals: [DraftAttachmentInfo: Int] = [:]
+        for part in parts {
+            let ordinal = ordinals[part.attachment, default: 0]
+            ordinals[part.attachment] = ordinal + 1
+            guard remoteCopies[part.attachment]?[ordinal] == nil, let data = part.data,
+                  let copy = stageBytes(data, filename: part.attachment.filename) else { continue }
+            remoteCopies[part.attachment, default: [:]][ordinal] = copy
+        }
+    }
+
+    private func stageBytes(_ data: Data, filename: String) -> String? {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        let name = DirectoryAttachmentStaging.safeName(filename)
+        do {
+            try fm.createDirectory(at: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let file = temp.appendingPathComponent(name)
+            try data.write(to: file)
+            return try services.staging.stage(file, draft: id.uuidString).localPath
+        } catch {
+            return nil
+        }
+    }
+
+    // The first copy of this Gmail-only part that no kept draft has taken yet
+    private func takeRemoteCopy(_ attachment: DraftAttachmentInfo) -> String? {
+        guard let copies = remoteCopies[attachment] else { return nil }
+        let copy = copies.sorted { $0.key < $1.key }.map(\.value).first { !adoptedCopies.contains($0) }
+        if let copy { adoptedCopies.insert(copy) }
+        return copy
+    }
+
+    /// Points every file at a copy in this window's folder, which the old draft's send or discard does not delete.
+    /// Returns the names of files that are gone with no copy; they are dropped rather than kept as chips that can't be
+    /// sent.
+    private func takeOverFiles() -> [String] {
+        var missing: [String] = []
+        var kept: [DraftAttachmentInfo] = []
+        for attachment in attachments {
+            var moved = attachment
+            if let path = attachment.localPath {
+                guard let file = services.staging.fileURL(forLocalPath: path), !isInOwnFolder(file) else {
+                    kept.append(attachment)
+                    continue
+                }
+                let copy = fileCopies[path] ?? (try? services.staging.stage(file, draft: id.uuidString).localPath)
+                guard let copy else {
+                    // Why: kept while the window closes, nobody would see the notice; the stale reference makes any
+                    // later send of the kept draft fail and name the file instead of going out without it
+                    if savingOnClose {
+                        kept.append(attachment)
+                    } else {
+                        missing.append(attachment.filename)
+                    }
+                    continue
+                }
+                adoptedCopies.insert(copy)
+                moved.localPath = copy
+            } else if Self.isGmailOnly(attachment), let copy = takeRemoteCopy(attachment) {
+                moved.localPath = copy
+            }
+            kept.append(moved)
+        }
+        attachments = kept
+        return missing
+    }
+
+    /// Gives the kept draft the Gmail-only parts it has no copy of yet, read from the old draft while Gmail may still
+    /// hold them. A part that can't be read is dropped and named, so nothing is sent silently without it.
+    private func takeOverGmailParts(from gone: DraftKey) async {
+        await remoteFetch?.value
+        if attachments.contains(where: Self.isGmailOnly), let commands = services.commands,
+           let parts = try? await commands.draftRemoteAttachments(gone) {
+            storeRemoteCopies(parts)
+        }
+        var missing = keptMissing
+        let kept = attachments.compactMap { attachment -> DraftAttachmentInfo? in
+            guard Self.isGmailOnly(attachment) else { return attachment }
+            guard let copy = takeRemoteCopy(attachment) else {
+                // As in `takeOverFiles`: closing, the part stays and a later send fails naming it
+                if savingOnClose { return attachment }
+                missing.append(attachment.filename)
+                return nil
+            }
+            var moved = attachment
+            moved.localPath = copy
+            return moved
+        }
+        if kept != attachments { attachments = kept }
+        if missing.count > keptMissing.count {
+            noteDrops(Array(missing.dropFirst(keptMissing.count)))
+            notice = Self.missingFilesNotice(missing)
+        }
+        keptMissing = []
+    }
+
+    private static func removeCopies(_ paths: Set<String>, staging: any AttachmentStaging) {
+        var folders = Set<URL>()
+        for path in paths {
+            guard let file = staging.fileURL(forLocalPath: path) else { continue }
+            try? FileManager.default.removeItem(at: file)
+            folders.insert(file.deletingLastPathComponent())
+        }
+        // rmdir only removes an empty folder, so files staged for a new message stay
+        for folder in folders { _ = rmdir(folder.path) }
     }
 
     private func writeRecovery(_ record: DraftRecoveryRecord) {
@@ -906,6 +1133,7 @@ public final class ComposeSession: Identifiable {
             documentRevision += 1
             apply(row: row)
             dirty = recovered != nil && recoveredTextDiffers(from: row)
+            protectAttachments()
             saveState = canPersist ? .saved : saveState
             return
         }
@@ -928,6 +1156,7 @@ public final class ComposeSession: Identifiable {
         documentRevision += 1
         apply(row: row)
         dirty = recovered != nil && recoveredTextDiffers(from: row)
+        protectAttachments()
         saveState = canPersist ? .saved : saveState
     }
 

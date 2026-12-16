@@ -7,12 +7,15 @@ public struct FakeGmailAttachment: Sendable, Hashable {
     public var mimeType: String
     public var data: Data
     public var contentID: String?
+    // A part with a Content-ID that is still sent as `Content-Disposition: attachment`, outside multipart/related
+    public var isAttachment: Bool
 
-    public init(filename: String, mimeType: String, data: Data, contentID: String? = nil) {
+    public init(filename: String, mimeType: String, data: Data, contentID: String? = nil, isAttachment: Bool = false) {
         self.filename = filename
         self.mimeType = mimeType
         self.data = data
         self.contentID = contentID
+        self.isAttachment = isAttachment
     }
 
     public static let tinyPNG = Data(base64Encoded:
@@ -43,7 +46,9 @@ extension FakeGmail {
                 GmailHeader(name: "Content-Transfer-Encoding", value: "base64"),
             ]
             if let cid = attachment.contentID {
-                partHeaders.append(GmailHeader(name: "Content-Disposition", value: "inline; filename=\"\(attachment.filename)\""))
+                let disposition = attachment.isAttachment ? "attachment" : "inline"
+                partHeaders.append(GmailHeader(name: "Content-Disposition",
+                                               value: "\(disposition); filename=\"\(attachment.filename)\""))
                 partHeaders.append(GmailHeader(name: "Content-ID", value: "<\(cid)>"))
             } else {
                 partHeaders.append(GmailHeader(name: "Content-Disposition", value: "attachment; filename=\"\(attachment.filename)\""))
@@ -52,8 +57,8 @@ extension FakeGmail {
                                     headers: partHeaders,
                                     body: GmailMessagePartBody(attachmentId: attachmentID, size: attachment.data.count))
         }
-        let inline = attachments.filter { $0.contentID != nil }
-        let files = attachments.filter { $0.contentID == nil }
+        let inline = attachments.filter { $0.contentID != nil && !$0.isAttachment }
+        let files = attachments.filter { $0.contentID == nil || $0.isAttachment }
         var index = 0
         let first: GmailMessagePart
         if inline.isEmpty {

@@ -5,16 +5,27 @@ import OpenHumanMIME
 import OpenHumanStore
 
 extension MailEngine {
+    // `carriesQuote`: `initial` is a whole message that already holds its quote and forwarded files (a composer that
+    // keeps its text as a new draft); only the threading headers come from the original
     public func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?,
-                         origin: DraftOrigin, initial: DraftContent? = nil) async throws -> NewDraft {
+                         origin: DraftOrigin, initial: DraftContent? = nil,
+                         carriesQuote: Bool = false) async throws -> NewDraft {
         try checkMailWrite([account], what: "newDraft")
+        var replyTo = replyTo
+        // Why: a kept draft usually exists because its conversation was deleted forever elsewhere, which removes the
+        // original too. The kept text is saved without threading rather than not at all
+        if carriesQuote, let original = replyTo, try store.message(account: account, gmailMessageID: original) == nil {
+            replyTo = nil
+        }
         let skeleton = try await replySkeleton(account: account, mode: mode, replyTo: replyTo)
-        let forwarded = try forwardedAttachments(account: account, mode: mode, replyTo: replyTo)
+        let forwarded = carriesQuote ? [] : try forwardedAttachments(account: account, mode: mode, replyTo: replyTo,
+                                                                     quotedHTML: skeleton?.quotedHTML)
         let byAgent = origin != .user
         var headers = ComposeSupport.threadingHeaders(skeleton)
         if byAgent { headers[ComposeSupport.originHeader] = origin.rawValue }
-        let id = try store.createDraft(account: account, mode: mode, replyTo: replyTo,
-                                       content: ComposeSupport.merge(initial, skeleton, forwarded: forwarded),
+        let content = carriesQuote ? ComposeSupport.merge(initial, nil)
+                                   : ComposeSupport.merge(initial, skeleton, forwarded: forwarded)
+        let id = try store.createDraft(account: account, mode: mode, replyTo: replyTo, content: content,
                                        origin: origin,
                                        reviewState: byAgent ? .pending : .none, agentNote: nil, extraHeaders: headers)
         if byAgent { try await saveRemotelyNow(id, account: account) }
@@ -145,6 +156,44 @@ extension MailEngine {
         await poke([draft.accountID])
     }
 
+    // Why: a composer that keeps its unsaved text as a new draft after this one was sent or deleted elsewhere needs the
+    // bytes that exist only in this draft's Gmail copy; the new draft has no Gmail copy to read them from. Read from
+    // the draft's local cache, then its Gmail draft, then its last Gmail message (which a send elsewhere keeps)
+    public func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart] {
+        let draft = try requireDraft(id)
+        try checkGrants([draft.accountID], what: "draftRemoteAttachments")
+        let remote = draft.content.attachments.enumerated().filter { DrainContext.isRemote($0.element) }
+        guard !remote.isEmpty else { return [] }
+        let context = DrainContext(account: draft.accountID, store: store, api: try client(for: draft.accountID),
+                                   clock: configuration.clock)
+        var cached: [DraftRemoteCache.Key: Data] = [:]
+        if !draft.hasRemoteConflict, let cache = context.remoteCache(for: id),
+           let messageID = draft.gmailMessageID?.rawValue,
+           let data = cache.data(for: DrainContext.remoteKeys(of: draft), messageID: messageID) {
+            cached = data
+        }
+        var parts: DrainContext.GmailDraftParts?
+        if cached.isEmpty {
+            parts = try? await context.gmailDraftParts(of: draft)
+            if parts == nil { parts = await lastGmailMessageParts(of: draft, api: context.api) }
+        }
+        let source = DrainContext.RemoteSource(parts: parts, cached: cached, cache: nil)
+        var out: [RemoteDraftPart] = []
+        for (offset, attachment) in remote {
+            let data = try? await context.draftAttachmentData(attachment, of: draft, source: source, index: offset + 1)
+            out.append(RemoteDraftPart(attachment: attachment, data: data))
+        }
+        return out
+    }
+
+    private func lastGmailMessageParts(of draft: DraftListItem, api: any GmailAPI) async -> DrainContext.GmailDraftParts? {
+        guard let id = draft.gmailMessageID?.rawValue,
+              let message = try? await api.getMessage(id: id, format: .full, metadataHeaders: [], priority: .interactive),
+              let payload = message.payload,
+              let parsed = try? MIMEParser.parse(gmailPayload: payload.mimePart) else { return nil }
+        return DrainContext.GmailDraftParts(messageID: message.id, attachments: parsed.attachments)
+    }
+
     func requireDraft(_ id: DraftID) throws -> DraftListItem {
         guard let draft = try store.draft(id) else { throw StoreError.notFound("draft \(id.rawValue)") }
         return draft
@@ -167,10 +216,11 @@ extension MailEngine {
         return try DraftSkeleton.skeleton(message: message, body: body, store: store, account: account, mode: mode)
     }
 
-    func forwardedAttachments(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?) throws -> [DraftAttachment] {
+    func forwardedAttachments(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?,
+                              quotedHTML: String?) throws -> [DraftAttachment] {
         guard mode == .forward, let replyTo,
               let message = try store.message(account: account, gmailMessageID: replyTo) else { return [] }
-        return DraftSkeleton.forwardedAttachments(message.attachments, html: try store.body(message.id)?.html)
+        return DraftSkeleton.forwardedAttachments(message.attachments, html: quotedHTML)
     }
 
     private func withThread(_ skeleton: ReplySkeleton, of draft: DraftID) throws -> ReplySkeleton {
@@ -252,6 +302,17 @@ extension MailEngine {
     }
 }
 
+public struct RemoteDraftPart: Sendable, Hashable {
+    public var attachment: DraftAttachment
+    // Nil when the bytes could not be read from the cache or from Gmail
+    public var data: Data?
+
+    public init(attachment: DraftAttachment, data: Data?) {
+        self.attachment = attachment
+        self.data = data
+    }
+}
+
 public enum DraftSkeleton {
     public static func content(store: any MailReading, account: AccountID, mode: ComposeMode,
                                replyTo: GmailMessageID?) throws -> DraftContent? {
@@ -261,17 +322,22 @@ public enum DraftSkeleton {
         }
         let body = try store.body(message.id)
         let skeleton = try skeleton(message: message, body: body, store: store, account: account, mode: mode)
-        let forwarded = mode == .forward ? forwardedAttachments(message.attachments, html: body?.html) : []
+        let forwarded = mode == .forward ? forwardedAttachments(message.attachments, html: skeleton?.quotedHTML) : []
         return skeleton.map { ComposeSupport.merge(nil, $0, forwarded: forwarded) }
     }
 
-    // An inline part whose Content-ID the forwarded HTML shows goes along as an inline part with the same Content-ID,
-    // so the quote's cid: pictures resolve for the recipient; every other part (an inline PDF included) is a file
+    // `html` is the forward's quote as the composer shows it (`ReplySkeleton.quotedHTML`, already cleaned), so a part
+    // counts as shown only where the composer, which keeps an inline part only while its quote refers to it, agrees.
+    // A picture that quote shows goes along as an inline part with the same Content-ID, so it resolves for the
+    // recipient; every other part is a file with a chip. Why disposition is ignored for pictures only: some mailers
+    // send a picture the HTML shows as an attachment, and the reader shows it inline; any other part the sender
+    // marked as an attachment is one the user expects to see and send as a file
     public static func forwardedAttachments(_ attachments: [AttachmentItem], html: String?) -> [DraftAttachment] {
-        let shown = html?.lowercased() ?? ""
+        let shown = referencedContentIDs(html ?? "")
         return attachments.map { item in
-            if item.isInline, let cid = item.contentID.map(bareContentID), isSendableContentID(cid),
-               references(shown, cid: cid) {
+            let isPicture = item.mimeType.lowercased().hasPrefix("image/")
+            if isPicture || item.isInline, let cid = item.contentID.map(bareContentID), isSendableContentID(cid),
+               shown.contains(cid.lowercased()) {
                 return DraftAttachment(sourceAttachmentID: item.id, filename: item.filename, mimeType: item.mimeType,
                                        size: item.size, contentID: cid, isInline: true)
             }
@@ -290,16 +356,19 @@ public enum DraftSkeleton {
         !cid.isEmpty && cid.unicodeScalars.allSatisfy { $0.value > 0x20 && $0.value < 0x7F && $0 != "<" && $0 != ">" }
     }
 
-    // `cid:logo2` in the HTML does not show the part whose Content-ID is `logo`
-    static func references(_ lowercasedHTML: String, cid: String) -> Bool {
-        let needle = "cid:" + cid.lowercased()
-        var from = lowercasedHTML.startIndex
-        while let hit = lowercasedHTML.range(of: needle, range: from..<lowercasedHTML.endIndex) {
-            guard hit.upperBound < lowercasedHTML.endIndex else { return true }
-            if "\"' >)\t\r\n".contains(lowercasedHTML[hit.upperBound]) { return true }
-            from = hit.upperBound
+    // Every Content-ID a `cid:` reference in the HTML points at, lowercased and decoded as the reader decodes it
+    // (`&amp;`, percent-encoding, angle brackets). `cid:logo2` does not show the part whose Content-ID is `logo`
+    static func referencedContentIDs(_ html: String) -> Set<String> {
+        var ids = Set<String>()
+        var from = html.startIndex
+        while let hit = html.range(of: "cid:", options: .caseInsensitive, range: from..<html.endIndex) {
+            let end = html[hit.upperBound...].firstIndex { "\"'<> )\t\r\n".contains($0) } ?? html.endIndex
+            let raw = String(html[hit.upperBound..<end]).replacingOccurrences(of: "&amp;", with: "&")
+            let id = bareContentID(raw.removingPercentEncoding ?? raw)
+            if !id.isEmpty { ids.insert(id.lowercased()) }
+            from = end
         }
-        return false
+        return ids
     }
 
     static func logicalText(_ body: MessageBody) -> String? {
@@ -350,6 +419,9 @@ enum ComposeSupport {
         if out.to.isEmpty { out.to = skeleton.to }
         if out.cc.isEmpty { out.cc = skeleton.cc }
         if out.subject.isEmpty { out.subject = skeleton.subject }
+        // Why: content that already holds our quote is a whole message; adding the quote or forwarded files again sends
+        // them twice
+        guard !base.bodyHTML.contains(quoteMarker) else { return out }
         out.bodyHTML = base.bodyHTML + skeleton.quotedHTML
         out.bodyText = joinedText(base.bodyText, skeleton.quotedText)
         let present = Set(base.attachments.compactMap(\.sourceAttachmentID))

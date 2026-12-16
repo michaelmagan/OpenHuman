@@ -42,8 +42,25 @@ extension FakeMailStore {
         let now = self.now
         return try mutate { s in
             try checkWritable(&s)
-            var (fields, thread, replyTo) = try s.skeleton(input)
-            if let content = input.content { fields = FakeReplySkeleton.overlay(content, on: fields) }
+            let skeleton: (fields: DraftFields, thread: ThreadKey?, replyTo: GmailMessageID?)
+            do {
+                skeleton = try s.skeleton(input)
+            } catch MailPortError.notFound(let what) where input.carriesQuote && what == "the message to reply to" {
+                // As the engine does: a kept draft whose original is gone is saved without threading
+                var unthreaded = input
+                unthreaded.mode = .new
+                skeleton = try s.skeleton(unthreaded)
+            }
+            var (fields, thread, replyTo) = skeleton
+            if let content = input.content {
+                if input.carriesQuote {
+                    let from = content.from ?? fields.from
+                    fields = content
+                    fields.from = from
+                } else {
+                    fields = FakeReplySkeleton.overlay(content, on: fields)
+                }
+            }
             let id = s.ids.nextDraft()
             s.drafts[id] = FakeDraft(id: id, account: input.account, thread: thread, mode: input.mode, replyTo: replyTo,
                                      fields: fields, source: .user, review: .none, status: .editing, version: 1,
@@ -54,6 +71,10 @@ extension FakeMailStore {
             }
             return (id, 1)
         }
+    }
+
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        state.withLock { $0.remoteDraftAttachments[key] ?? [] }
     }
 
     public func draftSkeleton(_ input: DraftInput) async throws -> DraftFields? {
@@ -420,7 +441,10 @@ extension State {
         let from = EmailAddress(name: identity?.name ?? account.account.displayName,
                                 email: identity?.email ?? account.account.email)
         guard input.mode != .new else { return (DraftFields(from: from), nil, nil) }
-        guard let key = input.replyTo, let threadKey = messageIndex[key],
+        let gmailKey = input.replyToGmailMessageID.flatMap { id in
+            messageIndex.keys.first { $0.account == input.account && $0.gmailMessageID == id }
+        }
+        guard let key = input.replyTo ?? gmailKey, let threadKey = messageIndex[key],
               let original = threads[threadKey]?.messages.first(where: { $0.summary.id == key }),
               let subject = threads[threadKey]?.subject else {
             throw MailPortError.notFound("the message to reply to")
