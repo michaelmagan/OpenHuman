@@ -60,7 +60,8 @@ extension CompositionRoot {
             let userAgent = "OpenHumanMail/\(appVersion)"
             let tokenTransport = URLSessionTransport(userAgent: userAgent)
             let signIn = PhoneWebSignIn()
-            let keychain = keychainStores(environment: environment, directory: location.directory)
+            let keychain = keychainStores(environment: environment, directory: location.directory,
+                                          accessGroup: KeychainSharing.availableAccessGroup())
             let backend = LiveBackend(
                 store: store,
                 accountDependencies: LiveAccountManager.Dependencies(
