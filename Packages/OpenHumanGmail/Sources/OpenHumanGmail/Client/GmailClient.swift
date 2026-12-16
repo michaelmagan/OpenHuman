@@ -191,6 +191,16 @@ public final class GmailClient: GmailAPI {
 
     public static let sendDraftTimeout: Duration = .seconds(180)
 
+    // The longest one sendDraft call can run, waits for the quota limiter aside: every try the background policy
+    // allows plus a token refresh, each cut off at the transport's hard cap, with the longest wait between tries
+    public static var sendDraftMaxDuration: TimeInterval {
+        let policy = RetryPolicy.background
+        let tries = Double(policy.maxAttempts + 1)
+        let perTry = sendDraftTimeout.timeInterval * Double(URLSessionTransport.totalTimeoutFactor)
+        let between = max(policy.maxRetryAfter, policy.maxDelay).timeInterval
+        return tries * perTry + (tries - 1) * between
+    }
+
     public func listHistory(startHistoryID: HistoryID, pageToken: String?, types: [HistoryType], labelID: String?,
                             maxResults: Int, priority: RequestPriority) async throws -> GmailListHistoryResponse {
         var items: [(String, String)] = [("startHistoryId", String(startHistoryID.rawValue)),

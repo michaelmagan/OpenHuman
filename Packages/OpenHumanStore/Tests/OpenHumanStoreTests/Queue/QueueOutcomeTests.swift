@@ -134,7 +134,23 @@ import Testing
         let id = try f.syncedDraft()
         let receipt = try f.store.send(id, undoWindow: .zero, origin: .app)
         _ = try f.claim()
+        // A claimer this store cannot see may still be inside drafts.send: its send is left alone for the lease
+        #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 0)
+        #expect(try f.op(receipt.sendOperationID).status == .inFlight)
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE pending_operations SET updated_at = updated_at - ? WHERE op_id = ?",
+                           arguments: [Int64((MailStore.sendCallLease + 1) * 1000), receipt.sendOperationID.rawValue])
+        }
         #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 1)
         #expect(try f.op(receipt.sendOperationID).attempts == 1 && !f.store.cancelSend(receipt))
+    }
+
+    @Test func anInFlightLabelChangeOfAClaimerNobodyCanSeeIsRequeuedAtOnce() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("a1", thread: "t1", labels: ["INBOX"], history: 5)])
+        let receipt = try f.store.apply(.archive([try f.ref("t1")]), origin: .app)
+        _ = try f.claim()
+        #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 1)
+        #expect(try f.op(receipt.operationIDs[0]).status == .pending)
     }
 }

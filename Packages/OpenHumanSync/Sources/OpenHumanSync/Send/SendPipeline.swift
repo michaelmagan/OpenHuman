@@ -22,7 +22,8 @@ struct SendPipeline: Sendable {
     }
 
     // Why: Gmail can still list a draft for a while after a send it did not answer; the next look waits this long.
-    // It outlasts the send's own timeout, so a send a requeue thought dead has ended before the next one can start.
+    // It only orders looks after a drafts.send that has returned. A send another process may still be running is
+    // never requeued while it can be in flight (MailStore.sendCallLease outlasts GmailClient.sendDraftMaxDuration).
     static let settleMargin: TimeInterval = 60
     static let settleDelay: TimeInterval = GmailClient.sendDraftTimeout.timeInterval + settleMargin
     // A stored copy older than this is rebuilt before sending, so its Date header is the time it was sent
@@ -96,7 +97,7 @@ struct SendPipeline: Sendable {
         if let earlier = progress.priorSentMessageID {
             // Gmail confirmed an earlier send of this draft that was not recorded here: it is never sent again
             return await alreadySent(op, GmailMessage(id: earlier, threadId: draft.gmailThreadID?.rawValue), draft: draft,
-                                     progress: progress, ownSendIssued: false, message: message,
+                                     progress: progress, message: message,
                                      removedDraftMessages: [draft.gmailMessageID].compactMap { $0 }, report: &report)
         }
         // Why: a drafts.send that may have reached Gmail is not followed by another look or send until Gmail has had
@@ -144,13 +145,14 @@ struct SendPipeline: Sendable {
         if known.threadID == nil, let thread = remote.message?.threadId { known.threadID = GmailThreadID(thread) }
 
         // Why: before every drafts.send, also the first of a new send: "Send again" after a send that gave up, or a
-        // send from another device, may already have delivered this draft
+        // send from another device, may already have delivered this draft. The Gmail draft is still there, so this
+        // send's own drafts.send has not taken it: a copy found now is checked as an earlier send's, also after this
+        // send issued one.
         switch await findSent(known, report: &report) {
         case .sent(let stub):
             context.log.notice("draft \(draft.id.rawValue): already sent as \(stub.id)")
-            return await alreadySent(op, stub, draft: draft, progress: progress, ownSendIssued: sendIssued,
-                                     message: message, removedDraftMessages: [draft.gmailMessageID].compactMap { $0 },
-                                     report: &report)
+            return await alreadySent(op, stub, draft: draft, progress: progress, message: message,
+                                     removedDraftMessages: [draft.gmailMessageID].compactMap { $0 }, report: &report)
         case .unknown(let error):
             if sendIssued { return lookAgainLater(op, error, issuedAt: progress.issuedAt) }
             return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
@@ -476,14 +478,14 @@ struct SendPipeline: Sendable {
                          message: MailStore.sentCopyMissingSendError)
     }
 
-    // A sent copy turned up. If this send has not issued a drafts.send, the copy came from an earlier send of this
-    // draft; when the user changed the draft since, their changes were never sent. They are kept here, with a failure
-    // that says so, instead of being dropped by marking the draft sent. Nothing is sent: the copy carries this draft's
-    // Message-ID, so a second message would go out with the same one.
+    // A sent copy turned up while this send's own drafts.send cannot have taken the Gmail draft. The copy may come
+    // from an earlier send of this draft; when the user changed the draft since, their changes were never sent. They
+    // are kept here, with a failure that says so, instead of being dropped by marking the draft sent. Nothing is sent:
+    // the copy carries this draft's Message-ID, so a second message would go out with the same one.
     private func alreadySent(_ op: OperationItem, _ stub: GmailMessage, draft: DraftListItem, progress: SendProgress,
-                             ownSendIssued: Bool, message: LazyMessage, removedDraftMessages: [GmailMessageID],
+                             message: LazyMessage, removedDraftMessages: [GmailMessageID],
                              report: inout OperationDrainer.PassReport) async -> Decision {
-        if !ownSendIssued, progress.earlierVersionMayHaveGone,
+        if progress.earlierVersionMayHaveGone,
            !Self.isCurrentVersion(stub, draft: draft, progress: progress) {
             context.log.notice("draft \(draft.id.rawValue): an earlier version went out as \(stub.id); keeping the edits")
             return .init(.fail(code: "earlier_version_sent", message: MailStore.earlierVersionSentError))
@@ -508,7 +510,7 @@ struct SendPipeline: Sendable {
         switch await findSent(known, report: &report) {
         case .sent(let stub):
             context.log.notice("draft \(draft.id.rawValue): sent elsewhere before our send; found the sent copy \(stub.id)")
-            return await alreadySent(op, stub, draft: draft, progress: progress, ownSendIssued: false, message: message,
+            return await alreadySent(op, stub, draft: draft, progress: progress, message: message,
                                      removedDraftMessages: removedDraftMessages, report: &report)
         case .unknown(let error):
             // Why: a look that failed is not "not sent"; the send looks again, and after its tries fails as gone
@@ -644,7 +646,11 @@ struct SendPipeline: Sendable {
                            report: inout OperationDrainer.PassReport) async -> Decision {
         // Why: if recording the send here fails, the retry takes this answer instead of waiting and looking again
         do {
-            try context.store.updateSendProgress(op.id) { $0.sentMessageID = sent.id }
+            let known = context.clock.now
+            try context.store.updateSendProgress(op.id) {
+                $0.sentMessageID = sent.id
+                if $0.sentKnownAt == nil { $0.sentKnownAt = known }
+            }
         } catch {
             context.log.notice("draft \(draft.id.rawValue): the sent copy's id was not kept with the send")
         }

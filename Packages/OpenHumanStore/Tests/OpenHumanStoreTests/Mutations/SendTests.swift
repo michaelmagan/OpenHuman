@@ -281,4 +281,51 @@ import Testing
         #expect(afterEdit.earlierVersionMayHaveGone)
         #expect(Set(afterEdit.priorGmailMessageIDs).isSuperset(of: ["dm-first", "dm-wrote"]))
     }
+
+    // The encoding is pinned: if the encoder or DraftContent changes, every earlier send would read as another version
+    @Test func theContentDigestIsPinned() {
+        let content = DraftContent(from: EmailAddress(name: "Me", email: "me@example.com"),
+                                   to: [EmailAddress(name: "Bob", email: "bob@example.com")], cc: [],
+                                   bcc: [EmailAddress(email: "carol@example.com")], subject: "Quarterly numbers",
+                                   bodyHTML: "<p>See the attached file.</p>",
+                                   attachments: [DraftAttachment(localPath: "Drafts/d1/report.pdf", filename: "report.pdf",
+                                                                 mimeType: "application/pdf", size: 2048, isInline: false)])
+        #expect(MailStore.contentDigest(content) == "d43f1d2c73753f98")
+        var renamed = content
+        renamed.from = EmailAddress(name: "Someone else", email: "me@example.com")
+        #expect(MailStore.contentDigest(renamed) == "d43f1d2c73753f98", "the sender's display name is not content")
+    }
+
+    @Test func theSendHistoryOfADraftStaysUntilTheDraftIsSentOrDiscarded() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        let first = try f.store.send(id, undoWindow: .zero, origin: .app)
+        try f.store.updateSendProgress(first.sendOperationID) {
+            $0.issuedAt = Date()
+            $0.sends = 1
+        }
+        try f.store.fail(first.sendOperationID, code: "send_unconfirmed", message: MailStore.unconfirmedSendError,
+                         retryAt: nil)
+        let digest = try #require(try f.store.sendProgress(first.sendOperationID).contentDigest)
+
+        try f.store.garbageCollectOperations(now: Date().addingTimeInterval(8 * 86_400))
+        let retired = try #require(try f.store.operation(first.sendOperationID), "the draft can still be sent again")
+        #expect(retired.status == .cancelled, "it leaves the failures, as it did when it was deleted")
+        let again = try f.store.send(id, undoWindow: .zero, origin: .app)
+        #expect(try f.store.sendProgress(again.sendOperationID).priorSentDigests == [digest])
+
+        // Dismissing the failure keeps the record too
+        try f.store.fail(again.sendOperationID, code: "send_unconfirmed", message: MailStore.unconfirmedSendError,
+                         retryAt: nil)
+        try f.store.dismissFailedOperation(again.sendOperationID)
+        #expect(try f.store.operation(again.sendOperationID)?.status == .cancelled)
+        let third = try f.store.send(id, undoWindow: .zero, origin: .app)
+        #expect(try f.store.sendProgress(third.sendOperationID).priorSentDigests == [digest])
+        #expect(try f.store.cancelSend(third))
+
+        _ = try f.store.discardDraft(id)
+        try f.store.garbageCollectOperations(now: Date().addingTimeInterval(8 * 86_400))
+        #expect(try f.store.operation(first.sendOperationID) == nil)
+        #expect(try f.store.operation(again.sendOperationID) == nil)
+    }
 }

@@ -7,15 +7,17 @@ import SQLite3
 import Testing
 @testable import OpenHumanSync
 
-/// Makes the store refuse to mark any operation as succeeded, from a second connection to the same file.
+/// Makes the store refuse to mark any operation as succeeded (or as any of `statuses`), from a second connection to
+/// the same file.
 private struct RefuseCompletion {
     let path: String
 
-    init(_ h: WriteHarness) throws {
+    init(_ h: WriteHarness, statuses: [String] = ["succeeded"]) throws {
         path = StoreLocation(directory: try #require(h.temporary).url).databaseURL.path
+        let refused = statuses.map { "'\($0)'" }.joined(separator: ", ")
         try run("""
             CREATE TRIGGER test_refuse_completion BEFORE UPDATE OF status ON pending_operations
-            WHEN NEW.status = 'succeeded' BEGIN SELECT RAISE(ABORT, 'test: completion refused'); END
+            WHEN NEW.status IN (\(refused)) BEGIN SELECT RAISE(ABORT, 'test: completion refused'); END
             """)
     }
 
@@ -116,6 +118,71 @@ private struct RefuseCompletion {
         }
         #expect(await drainer.drainOnce().succeeded == 1)
         #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(try h.draft(id).state == .sent)
+        #expect(events.sent.map(\.0) == [id])
+    }
+
+    // Drains, moving the clock to each wake time, until the op is no longer pending
+    private func drain(_ h: WriteHarness, _ drainer: OperationDrainer, until op: OperationID) async throws {
+        var passes = 0
+        while try h.store.operation(op)?.status == .pending, passes < 1_000 {
+            await drainer.drainOnce()
+            guard try h.store.operation(op)?.status == .pending,
+                  let wake = try h.store.nextWakeTime(account: h.account) else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+            passes += 1
+        }
+    }
+
+    @Test func aSendGmailConfirmedWhoseRecordKeepsFailingEndsAsSentAfterADay() async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        await drainer.drainOnce()
+        let refusal = try RefuseCompletion(h)
+        h.advancePast(receipt)
+        let sentAt = h.clock.now
+        try await drain(h, drainer, until: receipt.sendOperationID)
+        try refusal.lift()
+
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(op.status == .cancelled && op.lastErrorCode == MailStore.sentUnrecorded)
+        #expect(h.clock.now.timeIntervalSince(sentAt) >= OperationDrainer.sentRecordRetry.timeInterval)
+        let sentID = try #require(try h.store.sendProgress(receipt.sendOperationID).sentMessageID)
+        #expect(try h.draft(id).state == .sent, "not \"sending\" for good")
+        #expect(events.sent.map(\.0) == [id] && events.sent.map(\.1) == [GmailMessageID(sentID)])
+        #expect(events.sendFailures.isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(try await h.sentOnGmail() == [sentID])
+    }
+
+    @Test func whenEvenTheShortRecordFailsTheSendFailsAndSendAgainFinishesItWithoutSending() async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        await drainer.drainOnce()
+        let refusal = try RefuseCompletion(h, statuses: ["succeeded", "cancelled"])
+        h.advancePast(receipt)
+        try await drain(h, drainer, until: receipt.sendOperationID)
+
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(op.status == .failed && op.lastErrorCode == "complete_failed")
+        #expect(try h.draft(id).state == .failed)
+        #expect(events.sendFailures.map(\.0) == [id])
+        #expect(events.sent.isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+
+        try refusal.lift()
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+        #expect(try h.store.operation(again.sendOperationID)?.status == .succeeded)
+        #expect(await h.gmail.callCount(.sendDraft) == 1, "Send again completed from the recorded copy")
         #expect(try await h.sentOnGmail().count == 1)
         #expect(try h.draft(id).state == .sent)
         #expect(events.sent.map(\.0) == [id])

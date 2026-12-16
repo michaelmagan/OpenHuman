@@ -4,6 +4,7 @@ import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanMIME
 import OpenHumanStore
+import SQLite3
 import Synchronization
 import Testing
 @testable import OpenHumanSync
@@ -389,6 +390,16 @@ final class Hold: Sendable {
         }
         waiter?.resume(with: outcome.mapError { $0 as Error })
     }
+}
+
+// Runs SQL on an on-disk harness's store file from a second connection, as another process would
+func executeOnStoreFile(_ h: WriteHarness, _ sql: String) throws {
+    let path = StoreLocation(directory: try #require(h.temporary).url).databaseURL.path
+    var handle: OpaquePointer?
+    defer { sqlite3_close_v2(handle) }
+    #expect(sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    sqlite3_busy_timeout(handle, 5_000)
+    #expect(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK, "\(String(cString: sqlite3_errmsg(handle)))")
 }
 
 func sentOnGmail(_ gmail: FakeGmail) async throws -> [String] {
