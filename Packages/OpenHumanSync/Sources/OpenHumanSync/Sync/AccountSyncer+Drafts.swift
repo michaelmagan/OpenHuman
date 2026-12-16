@@ -25,6 +25,7 @@ extension AccountSyncer {
         var cache: [String: RemoteDraftUpsert] = [:]
         var messages: [MessageUpsert] = []
         var complete = true
+        var deferred = false
         let horizon = clock.now.addingTimeInterval(-settings.bodyHorizon.timeInterval)
         for stub in listed {
             guard let messageID = stub.message?.id else { complete = false; continue }
@@ -63,8 +64,9 @@ extension AccountSyncer {
                 } catch let error as GmailError where !error.abortsFanOut {
                     // Why: a copy without that part would replace the local draft and could be sent as it is; the
                     // local copy stays, the listing counts as partial so the draft is not discarded, and the next
-                    // refresh reads it again
+                    // incremental run refreshes drafts again
                     complete = false
+                    deferred = true
                     log.notice("account \(account.rawValue): body of draft \(stub.id) deferred (\(Self.code(error)))")
                     continue
                 }
@@ -97,6 +99,7 @@ extension AccountSyncer {
         }
         try store.reconcileRemoteDrafts(drafts, account: account, complete: complete)
         draftCache = cache
+        draftsDeferred = deferred
         let finished = clock.now
         try store.updateSyncState(account: account) { $0.draftsRefreshedAt = finished }
         appendLog("drafts", started, finished, outcome: "ok",

@@ -687,7 +687,9 @@ struct SendPipeline: Sendable {
             // now, our own copy below holds the whole body
             let full = try await BodyPartFetcher.fill(fetched, api: context.api, priority: .queue, log: context.log,
                                                       account: context.account)
-            return try GmailMapper.messageUpsert(full, includeBody: true)
+            // Why: a part Gmail refused or that is too large would be stored as a file; our own copy is whole
+            if BodyPartFetcher.pending(full).isEmpty { return try GmailMapper.messageUpsert(full, includeBody: true) }
+            context.log.notice("draft \(draft.id.rawValue): sent copy has a body part not served; using our own")
         } catch {
             context.log.notice("draft \(draft.id.rawValue): sent copy not read (\(OperationDrainer.code(error))); using our own")
         }

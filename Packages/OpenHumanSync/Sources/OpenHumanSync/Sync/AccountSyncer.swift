@@ -105,8 +105,11 @@ public actor AccountSyncer {
     let gate: BackfillGate?
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0
-    // Messages whose invite check failed this session; they wait for the body pass, an open or the next launch
-    var inviteSkipped = Set<GmailMessageID>()
+    // Messages whose body part failed in the invite check, with the time each may be checked again
+    var inviteSkipped: [GmailMessageID: Date] = [:]
+    // A draft refresh left a draft out because a body part may download later; incremental runs refresh drafts until
+    // one reads every draft
+    var draftsDeferred = false
     var draftCache: [String: RemoteDraftUpsert] = [:]
     var failedItems: [String: SyncFailedItem]?
     let draftEchoes: DraftEchoCache?
@@ -433,7 +436,7 @@ public actor AccountSyncer {
             newest = max(newest, pageNewest)
             token = page.nextPageToken
         } while token != nil
-        if touchesDrafts { try await refreshDrafts() }
+        if touchesDrafts || draftsDeferred { try await refreshDrafts() }
         let now = clock.now
         try store.updateSyncState(account: account) {
             $0.historyID = newest

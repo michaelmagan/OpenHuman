@@ -183,7 +183,8 @@ enum GoogleInviteFixture {
     }
 
     @Test func anInvitationWhosePartKeepsFailingIsNotCheckedOnEveryRun() async throws {
-        let h = try harness()
+        let clock = InstantClock(now: testNow)
+        let h = try SyncHarness(settings: SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 20), clock: clock)
         let html = "<p>Design review</p><p>Going? Yes - Maybe - No</p>"
         func header(_ name: String, _ value: String) -> GmailHeader { GmailHeader(name: name, value: value) }
         let payload = GmailMessagePart(
@@ -201,16 +202,30 @@ enum GoogleInviteFixture {
 
         await h.gmail.resetAccounting()
         try await h.syncer.sync(reason: "poll")
-        #expect(await getMessageCalls(h) == 0, "not requested again this session")
+        #expect(await getMessageCalls(h) == 0, "not requested again on the next poll")
         #expect(await h.gmail.callCount(.getAttachment) == 0)
 
-        let relaunched = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
-                                       settings: SyncSettings(prefetchFullBodies: 0))
-        try await relaunched.sync(reason: "poll")
+        clock.advance(by: .seconds(AccountSyncer.inviteSkipInterval + 60))
+        try await h.syncer.sync(reason: "poll")
         let message = try #require(try h.message(invite))
-        #expect(message.bodyState == .stored, "the next launch checks it again")
+        #expect(message.bodyState == .stored, "checked again once the skip expires")
         let body = try #require(try h.store.body(message.id))
         #expect(body.html?.contains("Design review") == true)
+    }
+
+    @Test func anInvitationWhoseMessageReadFailsIsCheckedOnTheNextPoll() async throws {
+        let h = try harness()
+        let (invite, _) = await h.gmail.deliver(payload: GoogleInviteFixture.payload())
+        await h.gmail.failMessage(invite, with: .server(status: 503, message: nil))
+        try await h.syncer.sync(reason: "launch")
+        #expect(try h.message(invite)?.bodyState == .metadataOnly)
+        #expect(await getMessageCalls(h) == 1)
+
+        await h.gmail.failMessage(invite, with: nil)
+        await h.gmail.resetAccounting()
+        try await h.syncer.sync(reason: "poll")
+        #expect(await getMessageCalls(h) == 1, "a failed message read is retried on the next poll")
+        #expect(try h.message(invite)?.bodyState == .stored)
     }
 
     @Test func aZeroCapMakesNoRequest() async throws {

@@ -209,6 +209,42 @@ enum AttachmentBodyFixture {
         #expect(after.content.attachments.isEmpty)
     }
 
+    @Test func aDraftSkippedForABodyPartIsReadByALaterPollWithoutDraftHistory() async throws {
+        let h = try SyncHarness(recording: true)
+        let recorder = try #require(h.recorder)
+        await h.gmail.seedInbox(count: 2)
+        let remote = await h.gmail.seedDraft(subject: "Itinerary", body: "First version.")
+        try await h.syncer.sync(reason: "launch")
+        try await h.syncer.refreshDrafts()
+        let before = try #require(try h.store.drafts(account: h.account, states: [.editing], limit: 10).first)
+
+        // Every body part read for sync fails while `failing` is set
+        let gmail = h.gmail
+        let failing = Mutex(true)
+        recorder.setHook { call, _ in
+            guard call.method == .getAttachment, call.priority == .sync, failing.withLock({ $0 }) else { return }
+            await gmail.failNext(.getAttachment, with: .server(status: 503, message: nil))
+        }
+        await h.gmail.replaceDraft(id: remote.draftID, payload: AttachmentBodyFixture.alternative(),
+                                   attachments: AttachmentBodyFixture.served)
+        // This poll reads the draft history, and the draft refresh it starts leaves the new version out
+        try await h.syncer.sync(reason: "poll")
+        let kept = try #require(try h.store.draft(before.id))
+        #expect(kept.gmailMessageID == before.gmailMessageID, "the local copy stays while the part fails")
+        let deferred = await h.syncer.draftsDeferred
+        #expect(deferred)
+
+        failing.withLock { $0 = false }
+        try await h.syncer.sync(reason: "poll")
+        let after = try #require(try h.store.draft(before.id))
+        #expect(after.state == .editing && after.gmailMessageID != before.gmailMessageID,
+                "a plain poll refreshes drafts while one is deferred")
+        #expect(after.content.bodyHTML.contains("every stop"))
+        let cleared = await h.syncer.draftsDeferred
+        #expect(!cleared, "a refresh that reads every draft clears the flag")
+        recorder.setHook(nil)
+    }
+
     @Test func aDraftDoesNotSendABodyPartGmailSentAsAnAttachment() throws {
         let draft = GmailDraft(id: "d1", message: GmailMessage(id: "dm1", threadId: "t1",
                                                                payload: AttachmentBodyFixture.alternative()))

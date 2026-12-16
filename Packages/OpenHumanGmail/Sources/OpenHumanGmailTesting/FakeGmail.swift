@@ -46,6 +46,7 @@ public actor FakeGmail: GmailAPI {
     var batchModifyRejectsMissingIDs = false
     var sendKeepsMessageID = false
     var sendReplacesMessageIDHeader = false
+    var sentHTMLByAttachmentID: String?
     var messageFaults: [String: GmailError] = [:]
     var threadFaults: [String: GmailError] = [:]
     var omittedFields: [String: Set<FakeMessageField>] = [:]
@@ -438,6 +439,7 @@ public actor FakeGmail: GmailAPI {
             m.internalDate = nextDate(nil)
             insert(m)
             recordDeliveries(messageID: m.id, raw: Self.rawRFC822(m.payload))
+            serveSentHTMLByAttachmentID(m.id)
             return render(messages[m.id]!, format: .minimal, headers: [])
         }
     }
