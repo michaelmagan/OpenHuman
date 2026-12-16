@@ -30,7 +30,7 @@ import Testing
         #expect(await h.gmail.callLog == [.getThread])
     }
 
-    @Test func singleMessageUsesMessagesGetAndAGoneMessageIsRemoved() async throws {
+    @Test func singleMessageUsesMessagesGetAndAGoneMessageLeavesThroughHistory() async throws {
         let h = try harness()
         let (only, thread) = await h.gmail.deliver(subject: "Solo", body: "Solo body")
         let (doomed, doomedThread) = await h.gmail.deliver(subject: "Doomed")
@@ -42,7 +42,46 @@ import Testing
         #expect(try await h.gmail.callLog == [.getMessage] && h.message(only)?.bodyState == .stored)
 
         await h.gmail.deleteMessagePermanently(doomed)
-        #expect(try await fetcher.ensureBody(GmailMessageID(doomed)) == false)
+        let fetched = try await fetcher.ensureBody(GmailMessageID(doomed))
+        #expect(fetched == false)
+        // A 404 alone may come from a replica behind; the deletion arrives through history
+        #expect(try h.message(doomed) != nil)
+        try await h.syncer.sync(reason: "poll")
         #expect(try h.message(doomed) == nil && (try h.thread(doomedThread)) == nil)
+    }
+
+    @Test func aNotFoundFromAReplicaBehindKeepsTheMessage() async throws {
+        let h = try harness()
+        let (lagging, _) = await h.gmail.deliver(subject: "Just arrived")
+        try await h.syncer.sync(reason: "launch")
+        await h.gmail.failMessage(lagging, with: .notFound("messages/\(lagging)"))
+        let fetcher = BodyFetcher(account: h.account, store: h.store, api: h.gmail)
+        let fetched = try await fetcher.ensureBody(GmailMessageID(lagging))
+        #expect(fetched == false)
+        #expect(try h.message(lagging)?.bodyState == .metadataOnly)
+
+        await h.gmail.failMessage(lagging, with: nil)
+        let again = try await fetcher.ensureBody(GmailMessageID(lagging))
+        #expect(again && (try h.message(lagging))?.bodyState == .stored)
+    }
+
+    @Test func aThreadAnswerDeletesOnlyTheMessagesItHasSeen() async throws {
+        let h = try harness()
+        let (first, thread) = await h.gmail.deliver(subject: "Plans")
+        let (second, _) = await h.gmail.deliver(subject: "Re: Plans", threadID: thread)
+        let (third, _) = await h.gmail.deliver(subject: "Re: Re: Plans", threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        await h.gmail.deleteMessagePermanently(first)
+        await h.gmail.deleteMessagePermanently(third)
+        let fetcher = BodyFetcher(account: h.account, store: h.store, api: h.gmail)
+        let ref = try #require(try h.store.thread(account: h.account, gmailThreadID: GmailThreadID(thread)))
+
+        let stored = try await fetcher.ensureBodies(thread: ref.rowID)
+
+        #expect(stored == 1 && (try h.message(second))?.bodyState == .stored)
+        #expect(try h.message(first) == nil, "older than the answer's history: deleted")
+        #expect(try h.message(third) != nil, "newer than the answer's history: it may not have seen it yet")
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(third) == nil, "history brings the deletion")
     }
 }

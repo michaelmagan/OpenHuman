@@ -24,18 +24,24 @@ public struct BodyFetcher: Sendable {
             return try await ensureBody(needed[0].gmailMessageID, priority: priority) ? 1 : 0
         }
         let wanted = Set(needed.map(\.gmailMessageID.rawValue))
+        let threadID = detail.thread.ref.gmailThreadID
+        // Read before the request, so a row written while it waits is not deleted on its answer
+        let before = try store.messageVersions(account: account, gmailThreadIDs: [threadID])[threadID] ?? []
         do {
-            let full = try await api.getThread(id: detail.thread.ref.gmailThreadID.rawValue, format: .full,
-                                               metadataHeaders: [], priority: priority)
+            let full = try await api.getThread(id: threadID.rawValue, format: .full, metadataHeaders: [],
+                                               priority: priority)
             let messages = (full.messages ?? []).filter { wanted.contains($0.id) }
             let results = messages.map { BatchItemResult(id: $0.id, result: Result<GmailMessage, GmailError>.success($0)) }
             let stored = try Self.store(results, account: account, store: store, log: log)
-            let returned = Set(messages.map(\.id))
-            let gone = wanted.subtracting(returned).map { GmailMessageID($0) }
-            if !gone.isEmpty { try markGone(gone) }
+            let missing = wanted.subtracting(messages.map(\.id))
+            let gone = Self.provenGone(before.filter { missing.contains($0.gmailMessageID.rawValue) }, by: full)
+            if !gone.isEmpty, let threadHistory = Self.historyID(of: full) {
+                _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
+            }
             return stored
         } catch GmailError.notFound {
-            try markGone(Array(wanted).map { GmailMessageID($0) })
+            // Why: the thread may be new to the replica that answered; a real deletion arrives through history
+            log.notice("account \(account.rawValue): thread not found while fetching bodies; kept until history says so")
             return 0
         }
     }
@@ -47,14 +53,65 @@ public struct BodyFetcher: Sendable {
             return try Self.store([BatchItemResult(id: id.rawValue, result: .success(message))], account: account,
                                   store: store, log: log) == 1
         } catch GmailError.notFound {
-            try markGone([id])
+            _ = try await Self.deleteIfProvenGone([id], account: account, store: store, api: api, priority: priority,
+                                                  log: log)
             return false
         }
     }
 
-    private func markGone(_ ids: [GmailMessageID]) throws {
-        let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
-        _ = try store.deleteMessages(ids, account: account, historyID: tombstone)
+    // Why: a 404 can come from a Gmail replica that has not seen a new message yet, and deleting on it would lose mail
+    // still on Gmail. Only a fresh thread answer that has seen the row's history and lacks the message proves it is
+    // gone. The rest are returned as kept for the caller to try again later; a real deletion still arrives through
+    // history.
+    static func deleteIfProvenGone(_ ids: [GmailMessageID], account: AccountID, store: any SyncStore, api: any GmailAPI,
+                                   priority: RequestPriority,
+                                   log: Log) async throws -> (deleted: Int, kept: [GmailMessageID]) {
+        guard !ids.isEmpty else { return (0, []) }
+        let before = try store.messageVersions(account: account, gmailMessageIDs: ids)
+        guard !before.isEmpty else { return (0, []) }
+        let stored = Set(before.values.flatMap { $0.map(\.gmailMessageID) })
+        var answers: [String: GmailThread] = [:]
+        do {
+            let results = try await api.getThreads(ids: before.keys.map(\.rawValue).sorted(), format: .minimal,
+                                                   metadataHeaders: [], priority: priority)
+            for item in results {
+                if case .success(let thread) = item.result { answers[item.id] = thread }
+            }
+        } catch GmailError.cancelled {
+            throw GmailError.cancelled
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            log.notice("account \(account.rawValue): could not check \(ids.count) missing message(s) "
+                       + "(\(AccountSyncer.code(error))); kept")
+        }
+        var deleted = 0
+        var proven = Set<GmailMessageID>()
+        for (thread, versions) in before {
+            guard let answer = answers[thread.rawValue], let threadHistory = historyID(of: answer) else { continue }
+            let gone = provenGone(versions, by: answer)
+            guard !gone.isEmpty else { continue }
+            deleted += try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory).updated
+            proven.formUnion(gone.map(\.gmailMessageID))
+        }
+        let kept = ids.filter { stored.contains($0) && !proven.contains($0) }
+        if !kept.isEmpty {
+            log.notice("account \(account.rawValue): \(kept.count) message(s) not found but not proven deleted; kept")
+        }
+        return (deleted, kept)
+    }
+
+    // The rows a thread answer lacks although it has seen their history. History id 0 means unknown, never older
+    static func provenGone(_ versions: [StoredMessageVersion], by answer: GmailThread) -> [StoredMessageVersion] {
+        guard let threadHistory = historyID(of: answer) else { return [] }
+        let present = Set((answer.messages ?? []).map(\.id))
+        return versions.filter {
+            !present.contains($0.gmailMessageID.rawValue) && $0.historyID.rawValue != 0 && $0.historyID <= threadHistory
+        }
+    }
+
+    static func historyID(of thread: GmailThread) -> HistoryID? {
+        thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
     }
 
     @discardableResult

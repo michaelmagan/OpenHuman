@@ -34,8 +34,11 @@ public struct SyncSettings: Sendable {
     // waits (history is held) instead of skipping more. Older skips leave the window, so they never stall sync
     public var failedItemBurstLimit: Int = 200
     public var failedItemBurstWindow: Duration = .seconds(86_400)
-    // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped
-    public var failedItemCap: Int = 1_000
+    // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped.
+    // Why 6,000: skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
+    // `failedItemRetireAfter` after its first failure, so at most 200 x 30 = 6,000 are ever recorded. At this size the
+    // cap never holds sync on its own; only the burst brake does, and it frees within a window
+    public var failedItemCap: Int = 6_000
     // A skipped item still failing this long after its first failure is no longer retried; the sync log records it
     public var failedItemRetireAfter: Duration = .seconds(30 * 86_400)
     public var failedItemRetriesPerRun: Int = 20
@@ -303,41 +306,47 @@ public actor AccountSyncer {
         let fetched = try await fetchThreadChunk(targets, generation: generation, priority: .interactive, sweep: resync,
                                                  tombstone: bootstrap)
         counts += fetched.counts
+        var outcomes = fetched.outcomes
         if resync {
             let complete = listing.nextPageToken == nil
-            counts += try await recheckMissingInboxThreads(listed: Set(stubs.map(\.id)), fetched: fetched.threads,
-                                                           complete: complete, generation: generation,
-                                                           tombstone: bootstrap)
+            let recheck = try await recheckMissingInboxThreads(listed: Set(stubs.map(\.id)), fetched: fetched.threads,
+                                                               complete: complete, generation: generation,
+                                                               tombstone: bootstrap)
+            counts += recheck.counts
+            outcomes.formUnion(recheck.outcomes)
         }
+        SyncSignposts.end(firstInbox)
+        if let error = outcomes.firstAccountError { throw error }
         try store.updateSyncState(account: account) {
             $0.phase = .inboxReady
             $0.backfillComplete = false
+            // Why: a resync that stopped on a failing inbox item would otherwise keep the expired history id, and the
+            // next poll would start another resync. The item stays recorded, which keeps its rows from the sweep
+            if resync { $0.historyID = bootstrap }
         }
-        SyncSignposts.end(firstInbox)
-        try settleItemOutcomes(fetched.outcomes)
+        try settleItemOutcomes(outcomes)
 
         let top = stubs.prefix(settings.prefetchFullBodies).compactMap { stub in
             fetched.threads[stub.id]?.messages?.max { ($0.internalDateValue ?? .distantPast) < ($1.internalDateValue ?? .distantPast) }?.id
         }
         try await prefetchBodies(top)
         try await checkInvites()
-        try store.updateSyncState(account: account) { $0.historyID = bootstrap }
+        if !resync { try store.updateSyncState(account: account) { $0.historyID = bootstrap } }
         refreshInboxProgress()
         return counts
     }
 
+    // The caller settles the outcomes once the resync has saved its history id
     private func recheckMissingInboxThreads(listed: Set<String>, fetched: [String: GmailThread], complete: Bool,
-                                            generation: Int, tombstone: HistoryID) async throws -> Counts {
+                                            generation: Int, tombstone: HistoryID) async throws -> ThreadFetch {
         let newestDates = fetched.values.compactMap { thread in
             thread.messages?.compactMap(\.internalDateValue).max()
         }
         let cutoff = complete ? Date.distantPast : (newestDates.min() ?? Date.distantPast)
         let missing = Array(try missingLocalInboxThreads(listed: listed, newerThan: cutoff).prefix(settings.inboxThreads))
-        guard !missing.isEmpty else { return Counts() }
-        let result = try await fetchThreadChunk(missing, generation: generation, priority: .interactive, sweep: true,
-                                                tombstone: tombstone)
-        try settleItemOutcomes(result.outcomes)
-        return result.counts
+        guard !missing.isEmpty else { return ThreadFetch() }
+        return try await fetchThreadChunk(missing, generation: generation, priority: .interactive, sweep: true,
+                                          tombstone: tombstone)
     }
 
     private func prefetchBodies(_ messageIDs: [String]) async throws {
@@ -665,6 +674,7 @@ public actor AccountSyncer {
         switch error {
         case let e as GmailError: return e.code
         case is GmailMapperError: return "mapping"
+        case is SyncItemsHeld: return "items_held"
         case is StoreError: return "store"
         case is CancellationError: return "cancelled"
         default: return "error"
