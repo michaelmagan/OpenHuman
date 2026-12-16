@@ -77,6 +77,16 @@ import Testing
         #expect(HTMLText.extract("<p>caf&eacute; &Eacute;t&eacute; &euro;5 &trade; co&shy;operate &szlig; &auml;</p>")
             == "café Été €5 ™ cooperate ß ä")
         #expect(HTMLText.extract("&notanentity; &EACUTE;") == "&notanentity; &EACUTE;")
+        #expect(HTMLText.extract("&lang;x&rang; co&#173;op&#xAD;erate") == "\u{27E8}x\u{27E9} cooperate")
+        #expect(!HTMLText.hasVisibleText("<p>&#173;&#xad;</p>"))
+    }
+
+    @Test func aBodyWithoutAClosingHeadTagIsVisible() {
+        let html = "<html><head><title>Q3 report</title><body><h1>Q3 numbers</h1><p>Revenue is up 12%.</p></body></html>"
+        #expect(HTMLText.hasVisibleText(html))
+        #expect(HTMLText.extract(html) == "Q3 numbers\nRevenue is up 12%.")
+        #expect(HTMLText.extract("<head><meta charset=utf-8><style>p{}</style><div>Shown</div>") == "Shown")
+        #expect(!HTMLText.hasVisibleText("<head><title>Only a title</title><link rel=x>"))
     }
 
     @Test func visibleTextAndContent() {
@@ -345,8 +355,110 @@ import Testing
         #expect(try MIMEParser.parse(gmailPayload: htmlPart(Data(utf8.utf8))).htmlBody == utf8)
 
         #expect(BodyCollector.metaCharset(Data("<meta name=\"x\"><meta charset = \"KOI8-R\">".utf8)) == "koi8-r")
-        #expect(BodyCollector.metaCharset(Data("<meta charset=\"utf-16\">".utf8)) == "utf-8")
         #expect(BodyCollector.metaCharset(Data("<p>charset=koi8-r</p>".utf8)) == nil)
+        #expect(BodyCollector.metaCharset(Data("<meta charset=windows-1251>".utf8)) == "windows-1251")
+        // UTF-16 labels mean UTF-8 and Western labels are read better by the fallback; neither is used
+        for label in ["utf-16", "UTF-16LE", "unicode", "ucs-2", "csunicode", "iso-10646-ucs-2", "unicodeFFFE", "utf-8",
+                      "us-ascii", "iso-8859-1", "windows-1252", "iso-8859-15", "x-user-defined",
+                      "utf-7", "utf-32", "utf-32le", "ucs-4", "ibm037", "cp037", "ebcdic-us"] {
+            #expect(BodyCollector.metaCharset(Data("<meta charset=\"\(label)\">".utf8)) == nil, "\(label)")
+        }
+    }
+
+    @Test func aUnicodeMetaLabelDoesNotTurnTheBodyIntoUTF16() throws {
+        var bytes = Data(("<html><head><meta http-equiv=Content-Type content=\"text/html; charset=unicode\"></head>"
+            + "<body><p>Caf").utf8)
+        bytes.append(0xE9)
+        bytes.append(contentsOf: Array(" opens at 9.</p></body></html>".utf8))
+        let part = GmailPayloadPart(partID: "", mimeType: "text/html", headers: top, size: bytes.count,
+                                    data: Base64URL.encode(bytes), parts: [])
+        let parsed = try MIMEParser.parse(gmailPayload: part)
+        #expect(parsed.htmlBody?.contains("<p>Caf\u{E9} opens at 9.</p>") == true)
+    }
+
+    @Test func aLatinMetaLabelOnAUTF8BodyKeepsUTF8() throws {
+        var bytes = Data(("<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=iso-8859-1\"></head>"
+            + "<body><p>We\u{2019}re open \u{2013} see you").utf8)
+        bytes.append(0xA0)
+        bytes.append(contentsOf: Array(" soon.</p></body></html>".utf8))
+        let part = GmailPayloadPart(partID: "", mimeType: "text/html", headers: top, size: bytes.count,
+                                    data: Base64URL.encode(bytes), parts: [])
+        let html = try #require(try MIMEParser.parse(gmailPayload: part).htmlBody)
+        #expect(html.contains("We\u{2019}re open \u{2013} see you"))
+        #expect(!html.contains("\u{E2}\u{20AC}"))
+    }
+
+    @Test func aDisclaimerPartDoesNotHideTheTextThatQuotesIt() throws {
+        let disclaimer = "CONFIDENTIALITY NOTICE: This e-mail and any attachments are intended only for the named "
+            + "recipient and may contain privileged information."
+        let text = "Approved. Please wire the deposit by Friday and send me the confirmation number.\n\n"
+            + "On Mon, Dec 14, 2026, Legal <legal@example.com> wrote:\n> Can you approve the deposit?\n>\n> " + disclaimer
+        let html = "<p style=\"font-size:9px\">" + disclaimer + "</p>"
+        let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", text), leaf("1", "text/html", html)]))
+        #expect(parsed.htmlBody == BodyCollector.htmlBlock(text) + "<hr>" + html)
+        #expect(parsed.textBody == nil)
+
+        // The same start is not enough when the text goes on well past what the HTML shows
+        let longer = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", text), leaf("1", "text/html", "<p>Approved. Please wire the deposit.</p>")]))
+        #expect(longer.htmlBody?.contains("confirmation number") == true && longer.textBody == nil)
+    }
+
+    @Test func htmlWithoutAClosingHeadTagIsShownNextToText() throws {
+        let html = "<html><head><title>Q3 report</title><body><h1>Q3 numbers</h1><p>Revenue is up 12%.</p></body></html>"
+        let mixed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", "See the report below."), leaf("1", "text/html", html)]))
+        #expect(mixed.htmlBody == BodyCollector.htmlBlock("See the report below.") + "<hr>" + html)
+
+        let alternative = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/alternative", headers: top,
+            parts: [leaf("0", "text/plain", "Q3 numbers\nRevenue is up 12%."), leaf("1", "text/html", html)]))
+        #expect(alternative.htmlBody == html)
+    }
+
+    @Test func aNamedTextPartShownAsTheBodyStaysAnAttachment() throws {
+        let notes = leaf("0", "text/plain", "Agenda: budget, hiring",
+                         extra: [.init(name: "Content-Disposition", value: "inline; filename=\"notes.txt\"")],
+                         filename: "notes.txt")
+        let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [notes, leaf("1", "text/plain", "Notes attached.")]))
+        #expect(parsed.textBody == "Agenda: budget, hiring\n\nNotes attached.")
+        #expect(parsed.attachments.map(\.filename) == ["notes.txt"])
+    }
+
+    @Test func anAlternativeWithOnlyUnshownVersionsStillShowsSomething() throws {
+        let enriched = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/alternative", headers: top,
+            parts: [leaf("0", "text/enriched", "<bold>Ship</bold> it\r\ntoday.\r\n\r\n<<sigh>\r\n"
+                + "<color><param>red</param>Now</color>")]))
+        #expect(enriched.textBody == "Ship it today.\n<sigh> Now")
+        #expect(enriched.attachments.isEmpty)
+
+        let amp = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/alternative", headers: top,
+            parts: [leaf("0", "text/x-amp-html", "<html amp4email><body>Order</body></html>")]))
+        #expect(amp.htmlBody == nil && amp.textBody == nil)
+        #expect(amp.attachments.map(\.mimeType) == ["text/x-amp-html"])
+    }
+
+    @Test func separateHTMLPartsKeepTheRule() throws {
+        let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/html", "<p>Body</p>"), leaf("1", "text/html", "<p>List footer</p>")]))
+        #expect(parsed.htmlBody == "<p>Body</p><hr><p>List footer</p>")
+
+        let attachment = GmailPayloadPart(partID: "1", mimeType: "application/pdf", filename: "a.pdf",
+                                          headers: [.init(name: "Content-Disposition", value: "attachment; filename=a.pdf")],
+                                          attachmentID: "ATT", size: 10, parts: [])
+        let afterAttachment = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/html", "<p>Body</p>"), attachment, leaf("2", "text/html", "<p>List footer</p>")]))
+        #expect(afterAttachment.htmlBody == "<p>Body</p><hr><p>List footer</p>")
     }
 
     @Test func latin1BodyAndCalendarPart() throws {

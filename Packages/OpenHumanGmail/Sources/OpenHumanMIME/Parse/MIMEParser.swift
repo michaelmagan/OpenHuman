@@ -218,6 +218,11 @@ struct BodyCollector {
                 return Display()
             }
             bodyFound = true
+            // Inside a multipart, a named part shown as the body is also a file the reader may want to save
+            if namedBody, depth > 1 {
+                addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
+                              dispositionLower: dispositionLower, contentType: resolvedContentType)
+            }
             if type == "text/html" { return Display(html: decoded, text: nil) }
             return Display(html: nil, text: decoded, textFormat: Self.partTextFormat(ct))
         }
@@ -242,7 +247,12 @@ struct BodyCollector {
 
     private mutating func alternative<Node: PayloadPartNode>(_ part: Node) -> Display {
         var result = Display()
-        for child in part.childParts where !Self.isUnshownAlternative(child) {
+        var unshown: [Node] = []
+        for child in part.childParts {
+            if Self.isUnshownAlternative(child) {
+                unshown.append(child)
+                continue
+            }
             let d = collect(child, inRelated: false)
             if let h = d.html { result.html = h }
             if let t = d.text {
@@ -250,7 +260,63 @@ struct BodyCollector {
                 result.textFormat = d.textFormat
             }
         }
+        // With no plain or HTML version, enriched text is shown as text and any other version is listed as a file
+        if result.html == nil, result.text == nil {
+            for child in unshown {
+                let ct = Self.contentType(child)
+                let type = (child.mimeTypeValue ?? ct?.type ?? "").lowercased()
+                if type == "text/enriched" || type == "text/richtext",
+                   let decoded = decodeText(child, contentType: ct) {
+                    bodyFound = true
+                    result.text = Self.enrichedText(decoded)
+                    result.textFormat = .fixed
+                } else {
+                    _ = collect(child, inRelated: false)
+                }
+            }
+        }
         return Self.withoutBlankHTML(result)
+    }
+
+    // RFC 1896 enriched text as plain text: formatting commands and their parameters are dropped, `<<` is `<`, and a
+    // run of n line breaks stands for n - 1 (a single one is a space) except inside `nofill`
+    static func enrichedText(_ s: String) -> String {
+        var out = ""
+        var param = 0
+        var nofill = 0
+        var newlines = 0
+        var chars = Array(s.replacingOccurrences(of: "\r\n", with: "\n"))[...]
+        func flushNewlines() {
+            if newlines > 0, param == 0 {
+                out += nofill > 0 ? String(repeating: "\n", count: newlines)
+                    : newlines == 1 ? " " : String(repeating: "\n", count: newlines - 1)
+            }
+            newlines = 0
+        }
+        while let c = chars.popFirst() {
+            if c == "\n" {
+                newlines += 1
+                continue
+            }
+            flushNewlines()
+            if c == "<", chars.first == "<" {
+                chars = chars.dropFirst()
+                if param == 0 { out.append("<") }
+            } else if c == "<", let end = chars.firstIndex(of: ">") {
+                switch String(chars[..<end]).lowercased() {
+                case "param": param += 1
+                case "/param": param = max(0, param - 1)
+                case "nofill": nofill += 1
+                case "/nofill": nofill = max(0, nofill - 1)
+                default: break
+                }
+                chars = chars[(end + 1)...]
+            } else if param == 0 {
+                out.append(c)
+            }
+        }
+        if nofill > 0 || newlines > 1 { flushNewlines() }
+        return out
     }
 
     // Versions of the body for other readers (AMP, Apple Watch, enriched text) that a choice of HTML or plain text replaces
@@ -300,19 +366,30 @@ struct BodyCollector {
 
     private mutating func mixed<Node: PayloadPartNode>(_ part: Node) -> Display {
         var bodies: [Display] = []
+        // Per body: whether an inline attachment came between it and the body before
+        var afterInlineFile: [Bool] = []
+        var inlineFileSinceBody = false
         for child in part.childParts {
+            let attachmentCount = attachments.count
             let d = collect(child, inRelated: false)
-            if d.html != nil || d.text != nil { bodies.append(d) }
+            if d.html != nil || d.text != nil {
+                bodies.append(d)
+                afterInlineFile.append(inlineFileSinceBody)
+                inlineFileSinceBody = false
+            } else if attachments[attachmentCount...].contains(where: \.isInline) {
+                inlineFileSinceBody = true
+            }
         }
         if bodies.count == 2, let pair = Self.siblingAlternative(bodies[0], bodies[1]) { return pair }
         guard var result = bodies.first else { return Display() }
         var lastWasHTML = result.html != nil
         // The text is kept only when every part gave text; otherwise readers of `text` take it from the joined HTML
         var textComplete = result.text != nil
-        for d in bodies.dropFirst() {
+        for (index, d) in bodies.enumerated().dropFirst() {
             if let h = d.html {
-                // HTML split around attachments (Apple Mail) joins without a rule
-                let separator = lastWasHTML ? "" : "<hr>"
+                // HTML split around an inline attachment (Apple Mail) joins without a rule; a separate part such as
+                // a list footer keeps it
+                let separator = lastWasHTML && afterInlineFile[index] ? "" : "<hr>"
                 result.html = (result.html ?? result.text.map(Self.htmlBlock) ?? "") + separator + h
             }
             if let t = d.text {
@@ -333,7 +410,8 @@ struct BodyCollector {
     }
 
     // One plain-text and one HTML part side by side in multipart/mixed are often the same body sent twice. They are
-    // read as alternatives when one is blank or both start with the same words.
+    // read as alternatives when one is blank, or when both start with the same words and the text says little more
+    // than the HTML shows.
     private static func siblingAlternative(_ a: Display, _ b: Display) -> Display? {
         let pair: (html: String, text: Display)
         if let html = a.html, a.text == nil, b.html == nil, b.text != nil {
@@ -353,13 +431,14 @@ struct BodyCollector {
     }
 
     private static func sameContent(text: String, html: String) -> Bool {
-        let a = contentSignature(text)
-        let b = contentSignature(HTMLText.extract(html, maxBytes: 16 * 1024))
-        func covers(_ x: String, _ y: String) -> Bool {
-            let needle = String(x.prefix(64))
-            return !needle.isEmpty && (needle.count >= 12 || x == y) && y.contains(needle)
-        }
-        return covers(a, b) || covers(b, a)
+        let a = Array(contentSignature(text).unicodeScalars)
+        let b = Array(contentSignature(HTMLText.extract(html, maxBytes: 16 * 1024)).unicodeScalars)
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        // Why: a footer or disclaimer quoted somewhere inside the text is not the text; only a shared start counts
+        let shared = min(64, a.count, b.count)
+        guard shared >= 12 || a == b, a[..<shared] == b[..<shared] else { return false }
+        // The HTML is the part shown, so the text must not hold much that the HTML lacks
+        return a.count <= b.count * 5 / 4 + 32
     }
 
     // Lowercased letters and digits only, so line breaks, markup spacing and punctuation do not matter
@@ -426,7 +505,8 @@ struct BodyCollector {
         return decoded.text
     }
 
-    // The charset in a `<meta charset=...>` or `<meta http-equiv content="...; charset=...">` in the first 2 KB
+    // The charset in the first `<meta charset=...>` or `<meta http-equiv content="...; charset=...">` in the first
+    // 2 KB, when it is one the no-charset fallback does not already read better (see `usableMetaCharset`)
     static func metaCharset(_ data: Data) -> String? {
         let head = data.prefix(2048).map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }
         let text = String(decoding: head.map { $0 < 0x80 ? $0 : 0x3F }, as: UTF8.self)
@@ -440,10 +520,37 @@ struct BodyCollector {
             rest = rest.dropFirst().drop { $0.isWhitespace || $0 == "\"" || $0 == "'" }
             let name = rest.prefix { !$0.isWhitespace && !"\"';/>".contains($0) }
             guard !name.isEmpty else { continue }
-            // As browsers do: a UTF-16 label in ASCII-compatible bytes means UTF-8
-            return name.hasPrefix("utf-16") ? "utf-8" : String(name)
+            return usableMetaCharset(String(name))
         }
         return nil
+    }
+
+    // WHATWG labels for UTF-16, which a meta in ASCII-compatible bytes cannot mean; browsers read them as UTF-8
+    private static let utf16Labels: Set<String> = [
+        "unicode", "ucs-2", "csunicode", "iso-10646-ucs-2", "unicodefeff", "unicodefffe",
+    ]
+    private static let utf8Labels: Set<String> = ["unicode11utf8", "unicode20utf8", "x-unicode20utf8"]
+    // Why: without a charset the part is read as UTF-8 or, when not one UTF-8 sequence is valid, windows-1252. That
+    // keeps UTF-8 bodies whose template still names Latin-1, so a meta naming either is ignored.
+    private static let fallbackCharsets: Set<String> = ["utf-8", "us-ascii", "windows-1252", "iso-8859-15"]
+    private static let asciiProbe = "<meta http-equiv=\"Content-Type\" content='text/html; charset=x'>Az09 .,:;!?()+-"
+
+    // A meta label worth decoding with: an ASCII-compatible encoding (the meta was readable as ASCII) that is not
+    // one of the fallback charsets. UTF-7, UTF-32 and EBCDIC labels are dropped, as browsers do in a meta prescan.
+    static func usableMetaCharset(_ label: String) -> String? {
+        guard var name = CharsetDecoder.normalize(label) else { return nil }
+        if utf16Labels.contains(name) || name.hasPrefix("utf-16") || name.hasPrefix("utf16")
+            || utf8Labels.contains(name) {
+            name = "utf-8"
+        }
+        if name == "x-user-defined" { name = "windows-1252" }
+        if fallbackCharsets.contains(name) { return nil }
+        if name.hasPrefix("utf") || name.hasPrefix("ucs") || name.contains("unicode") || name.contains("ebcdic") {
+            return nil
+        }
+        guard let encoding = CharsetDecoder.encoding(for: name),
+              String(data: Data(asciiProbe.utf8), encoding: encoding) == asciiProbe else { return nil }
+        return name
     }
 
     private static func embeddedSubject<Node: PayloadPartNode>(_ part: Node) -> String? {

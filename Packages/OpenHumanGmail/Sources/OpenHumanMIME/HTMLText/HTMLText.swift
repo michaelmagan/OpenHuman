@@ -6,6 +6,11 @@ public enum HTMLText {
         "table", "ul", "ol", "hr", "section", "article", "header", "footer",
     ]
     private static let skipped: Set<String> = ["script", "style", "head", "title"]
+    private static let headEnders: Set<String> = [
+        "body", "div", "p", "table", "tr", "td", "span", "a", "img", "br", "center", "font", "b", "i", "u", "strong",
+        "em", "ul", "ol", "li", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "section", "article",
+        "header", "footer", "main", "form",
+    ]
 
     public static func extract(_ html: String, maxBytes: Int = 64 * 1024) -> String {
         let extracted = scan(html, reserve: max(maxBytes, 0) + 1024, stopAtVisibleText: false).text
@@ -112,7 +117,9 @@ public enum HTMLText {
 
                     if let waiting = skipUntil {
                         if closing && name == waiting { skipUntil = nil }
-                        continue
+                        // `</head>` is optional: the body, or a tag only a body holds, ends the head
+                        guard waiting == "head", !closing, headEnders.contains(name) else { continue }
+                        skipUntil = nil
                     }
                     if hidden.isActive {
                         if closing ? hidden.close(name) : hidden.open(name, selfClosing: selfClosing) { continue }
@@ -203,13 +210,20 @@ public enum HTMLText {
         // A soft hyphen only marks where a word may break
         if body == "shy" { return "" }
         if let v = namedEntities[body], let scalar = Unicode.Scalar(v) { return String(scalar) }
-        if body.hasPrefix("#x") || body.hasPrefix("#X"), let v = UInt32(body.dropFirst(2), radix: 16),
-           let s = Unicode.Scalar(v) { return String(s) }
-        if body.hasPrefix("#"), let v = UInt32(body.dropFirst()), let s = Unicode.Scalar(v) { return String(s) }
-        return nil
+        let code: UInt32?
+        if body.hasPrefix("#x") || body.hasPrefix("#X") {
+            code = UInt32(body.dropFirst(2), radix: 16)
+        } else if body.hasPrefix("#") {
+            code = UInt32(body.dropFirst())
+        } else {
+            return nil
+        }
+        guard let code, let scalar = Unicode.Scalar(code) else { return nil }
+        return code == 0xAD ? "" : String(scalar)
     }
 
-    // The HTML 4 named character references (with `apos`); names are case-sensitive, as in `Eacute` and `eacute`
+    // The HTML 4 named character references (with `apos`; `lang` and `rang` at their HTML 5 code points). Names are
+    // case-sensitive, as in `Eacute` and `eacute`
     private static let namedEntities: [String: UInt32] = [
         "quot": 0x0022, "amp": 0x0026, "apos": 0x0027, "lt": 0x003C, "gt": 0x003E, "iexcl": 0x00A1, "cent": 0x00A2,
         "pound": 0x00A3, "curren": 0x00A4, "yen": 0x00A5, "brvbar": 0x00A6, "sect": 0x00A7, "uml": 0x00A8,
@@ -250,7 +264,7 @@ public enum HTMLText {
         "there4": 0x2234, "sim": 0x223C, "cong": 0x2245, "asymp": 0x2248, "ne": 0x2260, "equiv": 0x2261, "le": 0x2264,
         "ge": 0x2265, "sub": 0x2282, "sup": 0x2283, "nsub": 0x2284, "sube": 0x2286, "supe": 0x2287, "oplus": 0x2295,
         "otimes": 0x2297, "perp": 0x22A5, "sdot": 0x22C5, "lceil": 0x2308, "rceil": 0x2309, "lfloor": 0x230A,
-        "rfloor": 0x230B, "lang": 0x2329, "rang": 0x232A, "loz": 0x25CA, "spades": 0x2660, "clubs": 0x2663,
+        "rfloor": 0x230B, "lang": 0x27E8, "rang": 0x27E9, "loz": 0x25CA, "spades": 0x2660, "clubs": 0x2663,
         "hearts": 0x2665, "diams": 0x2666,
     ]
 
