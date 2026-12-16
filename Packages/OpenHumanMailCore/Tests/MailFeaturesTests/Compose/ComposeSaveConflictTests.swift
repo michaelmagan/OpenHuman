@@ -269,7 +269,8 @@ private final class HookedCommands: MailCommanding {
     }
 
     func beforeNextUpdate(_ hook: @escaping @Sendable () async -> Void) {
-        hooks.withLock { $0.append(SendableBox({ _ in await hook() })) }
+        let wrapped: Hook = { @Sendable _ in await hook() }
+        hooks.withLock { $0.append(SendableBox(wrapped)) }
     }
 
     func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {
