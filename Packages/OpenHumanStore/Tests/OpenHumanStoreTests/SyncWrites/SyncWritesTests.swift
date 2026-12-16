@@ -93,6 +93,33 @@ import Testing
         #expect(try inbox(store, account) == ["t2"])
     }
 
+    @Test func retainedMessagesAndThreadsSurviveTheSweep() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([.fixture("m1", thread: "t1", minutes: 0), .fixture("m2", thread: "t1", minutes: 1),
+                                      .fixture("m3", thread: "t2", minutes: 2), .fixture("m4", thread: "t3", minutes: 3)],
+                                     account: account, generation: 1)
+        let gen = try store.beginFullResync(account: account)
+        try store.retainGeneration(account: account, gmailMessageIDs: [GmailMessageID("m3"), GmailMessageID("unknown")],
+                                   gmailThreadIDs: [GmailThreadID("t1")], generation: gen)
+        #expect(try store.sweepGeneration(account: account, olderThan: gen, newerThan: nil) == 1)
+        #expect(Set(try inbox(store, account)) == ["t1", "t2"])
+        #expect(try store.message(account: account, gmailMessageID: GmailMessageID("m2")) != nil)
+    }
+
+    @Test func failedSyncItemsRoundTripAndClear() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        #expect(try store.syncFailedItems(account: account).isEmpty)
+        let at = Date(timeIntervalSince1970: 1_790_000_000)
+        let items = [SyncFailedItem(kind: .message, gmailID: "m1", attempts: 3, errorCode: "server_500", firstFailedAt: at,
+                                    lastFailedAt: at.addingTimeInterval(60), skipped: true),
+                     SyncFailedItem(kind: .thread, gmailID: "t1", attempts: 1, errorCode: "decoding", firstFailedAt: at,
+                                    lastFailedAt: at, skipped: false)]
+        try store.setSyncFailedItems(items, account: account)
+        #expect(try store.syncFailedItems(account: account) == items)
+        try store.setSyncFailedItems([], account: account)
+        #expect(try store.syncFailedItems(account: account).isEmpty)
+    }
+
     @Test func syncLogRingBufferNewestFirst() throws {
         let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
         for i in 0..<1003 {

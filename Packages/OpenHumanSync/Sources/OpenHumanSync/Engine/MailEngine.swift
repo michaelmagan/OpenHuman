@@ -142,6 +142,7 @@ public actor MailEngine {
     func launchRuntime(_ account: AccountItem) async {
         guard runtimes[account.id] == nil else { return }
         reconcileAtLaunch(account)
+        queueUnsavedDraftUploads(account)
         guard let runtime = makeRuntime(account) else { return }
         runtimes[account.id] = runtime
         log.notice("account \(account.id.rawValue): owned (drainer \(runtime.writable), schedulers \(runtime.schedulerKinds.map(\.rawValue).sorted()))")

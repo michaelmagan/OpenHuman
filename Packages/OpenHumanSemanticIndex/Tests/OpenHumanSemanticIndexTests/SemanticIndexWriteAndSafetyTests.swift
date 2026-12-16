@@ -47,7 +47,7 @@ private func scalarScore(query: [Int8], queryScale: Float, slot: [UInt8], dimens
 
 @Suite("Semantic index writes and safety")
 struct SemanticIndexWriteAndSafetyTests {
-    @Test func simdScoreAndDirectEncodeMatchScalarReferenceAcrossAlignments() {
+    @Test func scoreAndDirectEncodeMatchScalarReferenceAcrossAlignments() {
         var rng = TestRNG(state: 99)
         for dimension in [1, 7, 8, 15, 16, 17, 31, 32, 64, 384] {
             let v = makeUnit(dimension, &rng)
@@ -62,14 +62,26 @@ struct SemanticIndexWriteAndSafetyTests {
             let encoded = Int8Quantizer.encode(v, dimension: dimension)
             #expect(encoded == reference, "dimension \(dimension)")
 
-            let simdResult = qInt8.withUnsafeBufferPointer { qBuf in
+            let scoreResult = qInt8.withUnsafeBufferPointer { qBuf in
                 encoded.withUnsafeBytes { slotBuf in
                     Int8Quantizer.score(query: qBuf, queryScale: qScale, slot: slotBuf.baseAddress!, dimension: dimension)
                 }
             }
             let scalarResult = scalarScore(query: qInt8, queryScale: qScale, slot: encoded, dimension: dimension)
-            #expect(simdResult == scalarResult, "dimension \(dimension)")
+            #expect(scoreResult == scalarResult, "dimension \(dimension)")
         }
+
+        // Saturated values exercise the largest possible sums at the production dimension.
+        let dimension = 384
+        let extremeQuery = (0..<dimension).map { Int8($0 % 2 == 0 ? 127 : -127) }
+        var extremeSlot = [UInt8](repeating: 0, count: Int8Quantizer.stride(dimension: dimension))
+        for i in 0..<dimension { extremeSlot[i] = UInt8(bitPattern: Int8(i % 2 == 0 ? 127 : -127)) }
+        withUnsafeBytes(of: Float(0.5).bitPattern.littleEndian) { extremeSlot.replaceSubrange(dimension..<dimension + 4, with: $0) }
+        let extremeScore = extremeQuery.withUnsafeBufferPointer { qBuf in
+            extremeSlot.withUnsafeBytes { Int8Quantizer.score(query: qBuf, queryScale: 0.25, slot: $0.baseAddress!, dimension: dimension) }
+        }
+        #expect(extremeScore == scalarScore(query: extremeQuery, queryScale: 0.25, slot: extremeSlot, dimension: dimension))
+        #expect(extremeScore == Float(127 * 127 * dimension) * 0.25 * 0.5)
 
         // Non-finite, zero, and short vectors produce valid zero-padded slots.
         let special = Int8Quantizer.encode([.nan, .infinity, -0.5, 0.25], dimension: 8)

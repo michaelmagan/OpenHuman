@@ -32,4 +32,27 @@ import Testing
         #expect(await h.gmail.callCount(.sendDraft) == 0)
         #expect(await h.gmail.callCount(.updateDraft) == 1)
     }
+
+    @Test func aSendTheUserLetGoIsKeptByTheLaunchReconcileEvenWhenOld() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let released = try h.newDraft()
+        try await h.upload(released, drainer: drainer)
+        let held = try h.newDraft()
+        try await h.upload(held, drainer: drainer)
+        let kept = try h.store.send(released, undoWindow: .seconds(10), origin: .app)
+        #expect(try h.store.sendNow(kept))
+        let interruptedReceipt = try h.store.send(held, undoWindow: .seconds(10), origin: .app)
+        h.instant.advance(by: .seconds(3 * 3600))
+
+        let interrupted = try UndoSendRunner.reconcileAtLaunch(account: h.account, store: h.store, now: h.clock.now) {
+            events.append($0)
+        }
+        #expect(interrupted == [held])
+        #expect(try h.store.operation(kept.sendOperationID)?.status == .pending)
+        #expect(try h.draft(released).state == .sending)
+        #expect(try h.store.operation(interruptedReceipt.sendOperationID)?.status == .cancelled)
+        #expect(try h.draft(held).state == .editing)
+    }
 }

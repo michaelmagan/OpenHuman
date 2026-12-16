@@ -50,6 +50,7 @@ public final class ThreadActionHandler: ActionHandler {
     }
 
     public func perform(_ request: ActionRequest) -> ActionPerformance {
+        if refusesUnseenTarget(request) { return .done }
         let c = request.context
         let targets = c.selection
         let n = targets.count
@@ -218,8 +219,12 @@ public final class ThreadActionHandler: ActionHandler {
 
     func markReadWhenShown(_ key: ThreadKey, shown: [MessageSummary], in state: AccountState) -> Task<Void, Never>? {
         guard let environment, state.reader?.thread == key, shown.contains(where: \.isUnread) else { return nil }
-        let through = max(shown.map(\.date).max() ?? .distantPast, state.list?.row(for: key)?.lastMessageAt ?? .distantPast)
-        guard let commands = environment.commands else {
+        let newestShown = shown.map(\.date).max() ?? .distantPast
+        // Why: marking the conversation read in the store covers every message in it, including ones held behind the
+        // new-messages bar; while any are held, only what was shown is read, locally, until the bar is opened
+        let holds = state.reader?.pendingMessages.isEmpty == false
+        let through = holds ? newestShown : max(newestShown, state.list?.row(for: key)?.lastMessageAt ?? .distantPast)
+        guard let commands = environment.commands, !holds else {
             state.markReadLocally(key, through: through)
             return nil
         }
@@ -253,6 +258,56 @@ public final class ThreadActionHandler: ActionHandler {
                            failure: failure, steps: steps, reopens: local.reopens, onFailure: local.restore)
         }
         return .started(task)
+    }
+
+    // Actions that move or relabel every message of the open conversation. While new messages wait behind the reader's
+    // bar these would reach mail the user has not seen, so the first press shows them instead.
+    static let revealsHeldMessagesFirst: Set<ActionID> = [
+        .markDone, .moveToInbox, .trash, .spam, .notSpam, .removeLabel, .removeLabelAndDone, .label, .move,
+        .createLabel, .snooze, .unsnooze, .toggleMute, .unsubscribeAndDone, .unsubscribeAndTrash,
+    ]
+    // Actions that fall back to the list cursor when nothing is checked
+    static let actsOnCursor: Set<ActionID> = revealsHeldMessagesFirst.union([
+        .toggleStar, .toggleRead, .remind, .clearReminder, .unsubscribe,
+    ])
+    static let typedSources: Set<ActionSource> = [.keyboard, .menu, .palette, .toolbar]
+
+    /// Refuses an action whose target changed under it: messages held behind the reader's bar, checked conversations
+    /// that left the list, or a cursor row another device just removed. It never retargets.
+    func refusesUnseenTarget(_ request: ActionRequest) -> Bool {
+        guard request.source != .intent, let router = request.router else { return false }
+        let c = request.context
+        guard let state = router.accounts.first(where: { $0.id == c.account }) ?? router.active else { return false }
+        switch c.scope {
+        case .reader:
+            guard Self.revealsHeldMessagesFirst.contains(request.id), let reader = state.reader,
+                  c.selection.contains(reader.thread), !reader.pendingMessages.isEmpty else { return false }
+            let count = reader.pendingMessages.count
+            reader.showNewMessages()
+            notice(count == 1 ? "New message shown. Nothing was changed."
+                              : "\(count) new messages shown. Nothing was changed.")
+            return true
+        case .list, .review:
+            guard Self.actsOnCursor.contains(request.id), Self.typedSources.contains(request.source),
+                  state.selection.checked.isEmpty, let list = state.list,
+                  let cursor = list.cursor, c.selection == [cursor] else { return false }
+            if state.selection.checksVanished {
+                state.selection.acknowledgeVanishedChecks()
+                notice("The checked conversations are no longer here. Nothing was changed.")
+                return true
+            }
+            if list.cursorRecentlyDisplaced {
+                notice("That conversation just left the list. Nothing was changed.")
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    private func notice(_ message: String) {
+        environment?.notices.post(message, style: .info, duration: NoticeCenter.infoDuration)
     }
 
     struct LocalChange {

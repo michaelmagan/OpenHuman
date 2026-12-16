@@ -8,7 +8,14 @@ extension AccountSyncer {
         var counts = Counts()
         var threads: [String: GmailThread] = [:]
         var gone: [String] = []
-        var firstError: Error?
+        var outcomes = ItemOutcomes()
+        var firstError: Error? { outcomes.firstError }
+    }
+
+    // Context from the history page, for messages Gmail returns without a field
+    struct FetchHints {
+        var threadIDs: [String: String] = [:]
+        var historyIDs: [String: HistoryID] = [:]
     }
 
     func needingFetch(_ stubs: [GmailThread]) throws -> [String] {
@@ -28,14 +35,24 @@ extension AccountSyncer {
             switch item.result {
             case .success(let thread):
                 out.threads[item.id] = thread
+                out.outcomes.succeed(.thread, item.id)
+                let fallback = GmailMapper.MessageFallback(threadID: thread.id,
+                                                           historyID: thread.historyId.flatMap { UInt64($0) }
+                                                               .map { HistoryID($0) } ?? tombstone)
                 for message in thread.messages ?? [] {
-                    do { upserts.append(try GmailMapper.messageUpsert(message, includeBody: false)) }
-                    catch { log.notice("account \(account.rawValue): message \(message.id) skipped (\(Self.code(error)))") }
+                    do {
+                        upserts.append(try GmailMapper.messageUpsert(message, includeBody: false, fallback: fallback))
+                        out.outcomes.succeed(.message, message.id)
+                    } catch {
+                        log.notice("account \(account.rawValue): message \(message.id) not stored (\(Self.code(error)))")
+                        out.outcomes.fail(.message, message.id, error)
+                    }
                 }
             case .failure(.notFound):
                 out.gone.append(item.id)
+                out.outcomes.succeed(.thread, item.id)
             case .failure(let error):
-                out.firstError = out.firstError ?? error
+                out.outcomes.fail(.thread, item.id, error)
             }
         }
         if !upserts.isEmpty {
@@ -69,32 +86,43 @@ extension AccountSyncer {
         return out
     }
 
-    func fetchMessagesFull(_ ids: [String], generation: Int, tombstone: HistoryID,
-                           fetched: inout [GmailMessage]) async throws -> Counts {
+    // Item failures land in `outcomes` for the caller to settle; an account failure (auth, quota, network) throws.
+    func fetchMessagesFull(_ ids: [String], generation: Int, tombstone: HistoryID, hints: FetchHints,
+                           fetched: inout [GmailMessage], outcomes: inout ItemOutcomes) async throws -> Counts {
         var counts = Counts()
         let results = try await api.getMessages(ids: ids, format: .full, metadataHeaders: [], priority: .sync)
         let horizon = clock.now.addingTimeInterval(-settings.bodyHorizon.timeInterval)
         var upserts: [MessageUpsert] = []
         var stored: [GmailMessage] = []
         var gone: [GmailMessageID] = []
-        var firstError: Error?
+        var local = ItemOutcomes()
         for item in results {
             switch item.result {
             case .success(let message):
                 let inHorizon = (message.internalDateValue ?? .distantPast) >= horizon
+                let fallback = GmailMapper.MessageFallback(threadID: hints.threadIDs[message.id],
+                                                           historyID: hints.historyIDs[message.id] ?? tombstone)
                 do {
-                    upserts.append(try GmailMapper.messageUpsert(message, includeBody: inHorizon))
-                    stored.append(message)
+                    let upsert = try GmailMapper.messageUpsert(message, includeBody: inHorizon, fallback: fallback)
+                    upserts.append(upsert)
+                    var arrived = message
+                    arrived.threadId = upsert.gmailThreadID.rawValue
+                    stored.append(arrived)
+                    local.succeed(.message, message.id)
                 } catch {
-                    log.notice("account \(account.rawValue): message \(message.id) skipped (\(Self.code(error)))")
+                    log.notice("account \(account.rawValue): message \(message.id) not stored (\(Self.code(error)))")
+                    local.fail(.message, message.id, error)
                 }
             case .failure(.notFound):
                 gone.append(GmailMessageID(item.id))
+                local.succeed(.message, item.id)
             case .failure(let error):
-                firstError = firstError ?? error
+                local.fail(.message, item.id, error)
             }
         }
-        counts += try await fetchThreadsFirstSeen(upserts, generation: generation, tombstone: tombstone)
+        let firstSeen = try await fetchThreadsFirstSeen(upserts, generation: generation, tombstone: tombstone)
+        counts += firstSeen.counts
+        local.formUnion(firstSeen.outcomes)
         if !upserts.isEmpty {
             let result = try store.upsertMessages(upserts, account: account, generation: generation)
             fetched += stored
@@ -105,14 +133,16 @@ extension AccountSyncer {
         if !gone.isEmpty {
             counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
         }
-        if let firstError { throw firstError }
+        if let error = local.firstAccountError { throw error }
+        outcomes.formUnion(local)
         return counts
     }
 
     // Why: a thread with no row may hold older messages the backfill has not stored, and thread actions would miss them
     private func fetchThreadsFirstSeen(_ upserts: [MessageUpsert], generation: Int,
-                                       tombstone: HistoryID) async throws -> Counts {
-        guard !upserts.isEmpty, !(try store.syncStatus(account: account).backfillComplete) else { return Counts() }
+                                       tombstone: HistoryID) async throws -> ThreadFetch {
+        var out = ThreadFetch()
+        guard !upserts.isEmpty, !(try store.syncStatus(account: account).backfillComplete) else { return out }
         var checked = Set<GmailThreadID>()
         var ids: [String] = []
         for upsert in upserts where checked.insert(upsert.gmailThreadID).inserted {
@@ -120,14 +150,14 @@ extension AccountSyncer {
                 ids.append(upsert.gmailThreadID.rawValue)
             }
         }
-        var counts = Counts()
         let size = max(settings.fetchChunk, 1)
         for start in stride(from: 0, to: ids.count, by: size) {
             let fetched = try await fetchThreadChunk(Array(ids[start..<min(start + size, ids.count)]), generation: generation,
                                                      priority: .sync, sweep: false, tombstone: tombstone)
-            counts += fetched.counts
-            if let error = fetched.firstError { throw error }
+            out.counts += fetched.counts
+            out.outcomes.formUnion(fetched.outcomes)
+            if let error = fetched.outcomes.firstAccountError { throw error }
         }
-        return counts
+        return out
     }
 }

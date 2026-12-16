@@ -103,8 +103,13 @@ public enum FromResolver {
         var seen = Set<String>()
         let ordered = account.sendAs.filter(\.isDefault) + account.sendAs.filter { $0.isPrimary && !$0.isDefault }
             + account.sendAs.filter { !$0.isPrimary && !$0.isDefault }
+        func nonEmpty(_ name: String?) -> String? {
+            name.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        }
+        // Why: Gmail stores an empty display name for many aliases and then sends with the account's name
+        let fallbackName = nonEmpty(account.sendAs.first(where: \.isPrimary)?.name) ?? nonEmpty(account.displayName)
         for identity in ordered where seen.insert(identity.email.lowercased()).inserted {
-            out.append(FromIdentity(email: identity.email, name: identity.name ?? (identity.isPrimary ? account.displayName : nil),
+            out.append(FromIdentity(email: identity.email, name: nonEmpty(identity.name) ?? fallbackName,
                                     isGmailDefault: identity.isDefault, isPrimary: identity.isPrimary,
                                     signatureHTML: identity.signatureHTML, needsVerification: identity.needsVerification))
         }

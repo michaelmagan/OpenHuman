@@ -134,12 +134,14 @@ public actor OperationDrainer {
                 await nap(until: nil, idle: Self.offlineRecheck)
                 continue
             }
+            let passStarted = clock.now
             let report = await drainOnce()
             if Task.isCancelled || state == .pausedNeedsReauth { break }
             if poked { continue }
             var wake = (try? store.nextWakeTime(account: account)) ?? nil
-            // Why: a failed claim or release can leave work due now with nothing done, and the loop must not spin on it
-            if let due = wake, due <= clock.now, !Self.progressed(report) {
+            // Why: a failed claim or release can leave work due now with nothing done, and the loop must not spin on it.
+            // Work that came due after the pass started was not missed by its claim, so it runs now, not after a delay
+            if let due = wake, due <= passStarted, !Self.progressed(report) {
                 idleStreak += 1
                 wake = clock.now.addingTimeInterval(Self.noProgressDelay(streak: idleStreak).timeInterval)
             } else {
