@@ -9,7 +9,6 @@ enum TrickyInvariant: String, CaseIterable, Sendable {
 // Known failures of the current code. Each one is a finding; remove the entry when the code is fixed.
 enum TrickyKnownIssue {
     static let latin1 = "iso-8859-1 is decoded as strict Latin-1, so windows-1252 punctuation becomes C1 control characters"
-    static let badUTF8 = "a UTF-8 part with one invalid byte is decoded entirely as windows-1252, turning it into mojibake"
     static let forwardFold = "a forward that is not in English, or that comes from Outlook, is hidden behind the quote fold"
     static let mixedSiblings = "text and HTML siblings in multipart/mixed are both shown, so the body appears twice"
     static let emptyHTML = "an empty HTML part hides the text part next to it"
@@ -62,8 +61,7 @@ extension TrickyMail {
         TrickyMail(name: "01-outlook-mso-conditional",
                    snippets: ["Quarterly figures are ready for review.", "Open report"], subject: "Quarterly figures"),
         TrickyMail(name: "02-outlook-latin1-label-cp1252-bytes",
-                   snippets: ["The \u{201C}Budget\u{201D} review \u{2013} final draft\u{2026} costs \u{20AC}99."],
-                   known: [.text: K.latin1, .search: K.latin1, .encoding: K.latin1, .reply: K.latin1, .forward: K.latin1]),
+                   snippets: ["The \u{201C}Budget\u{201D} review \u{2013} final draft\u{2026} costs \u{20AC}99."]),
         TrickyMail(name: "03-outlook-winmail-dat", snippets: ["Please see the attached proposal."],
                    attachments: ["winmail.dat"]),
         TrickyMail(name: "04-apple-mail-split-html", snippets: ["Here is the agenda for Thursday.", "See you Thursday."],
@@ -71,13 +69,11 @@ extension TrickyMail {
         TrickyMail(name: "05-gmail-forward-english",
                    snippets: ["FYI, see below.", "The venue contract is signed and the deposit is paid."]),
         TrickyMail(name: "06-gmail-forward-german",
-                   snippets: ["Siehe unten.", "Der Vertrag f\u{FC}r den Veranstaltungsort ist unterschrieben."],
-                   known: [.text: K.forwardFold]),
+                   snippets: ["Siehe unten.", "Der Vertrag f\u{FC}r den Veranstaltungsort ist unterschrieben."]),
         TrickyMail(name: "07-gmail-forward-french",
-                   snippets: ["Voir ci-dessous.", "Le contrat de la salle est sign\u{E9}."], known: [.text: K.forwardFold]),
+                   snippets: ["Voir ci-dessous.", "Le contrat de la salle est sign\u{E9}."]),
         TrickyMail(name: "08-gmail-forward-japanese",
-                   snippets: ["以下をご覧ください。", "会場の契約は署名済みです。"], subject: "Fwd: 会場の契約",
-                   known: [.text: K.forwardFold]),
+                   snippets: ["以下をご覧ください。", "会場の契約は署名済みです。"], subject: "Fwd: 会場の契約"),
         TrickyMail(name: "09-outlook-forward", snippets: ["Forwarding for visibility.", "The venue contract is signed."],
                    known: [.text: K.forwardFold]),
         TrickyMail(name: "10-mailing-list-plain", snippets: ["The release 2.4 branch is open for fixes until Friday."],
@@ -98,12 +94,10 @@ extension TrickyMail {
         TrickyMail(name: "18-text-only", snippets: ["Gr\u{FC}\u{DF}e aus M\u{FC}nchen! Die Pr\u{E4}sentation ist fertig \u{2013} bis morgen."],
                    subject: "Pr\u{E4}sentation"),
         TrickyMail(name: "19-html-only", snippets: ["Welcome aboard", "Your account is ready to use."]),
-        TrickyMail(name: "20-cid-inline-image", snippets: ["Here is the chart."], attachments: ["chart.png"],
-                   known: [.reply: K.quotedInlineImages, .forward: K.quotedInlineImages]),
+        TrickyMail(name: "20-cid-inline-image", snippets: ["Here is the chart."], attachments: ["chart.png"]),
         TrickyMail(name: "21-cid-missing", snippets: ["Logo below."], attachments: ["other.png"],
-                   known: [.inline: K.missingInlinePart, .reply: K.quotedInlineImages, .forward: K.quotedInlineImages]),
-        TrickyMail(name: "22-cid-case-mismatch", snippets: ["Signature logo test."], attachments: ["image001.png"],
-                   known: [.reply: K.quotedInlineImages, .forward: K.quotedInlineImages]),
+                   known: [.inline: K.missingInlinePart, .forward: K.quotedInlineImages]),
+        TrickyMail(name: "22-cid-case-mismatch", snippets: ["Signature logo test."], attachments: ["image001.png"]),
         TrickyMail(name: "23-bad-boundary", snippets: ["The body text survives a wrong boundary."]),
         TrickyMail(name: "24-missing-final-boundary", snippets: ["The closing boundary never arrives."]),
         TrickyMail(name: "25-mixed-line-endings", snippets: ["Mixed line endings still parse."], subject: "Line endings"),
@@ -115,8 +109,7 @@ extension TrickyMail {
         TrickyMail(name: "29-raw-cp1252-header", snippets: ["Windows-1252 bytes in a header."],
                    subject: "\u{201C}Quoted\u{201D} subject \u{2013} test", known: [.headers: K.latin1, .encoding: K.latin1]),
         TrickyMail(name: "30-utf8-one-bad-byte",
-                   snippets: ["Gr\u{FC}\u{DF}e aus M\u{FC}nchen \u{2013} the quarterly plan is attached."], validSource: false,
-                   known: [.text: K.badUTF8, .search: K.badUTF8, .encoding: K.badUTF8, .reply: K.badUTF8, .forward: K.badUTF8]),
+                   snippets: ["Gr\u{FC}\u{DF}e aus M\u{FC}nchen \u{2013} the quarterly plan is attached."], validSource: false),
         TrickyMail(name: "31-long-lines", snippets: ["Long lines follow."],
                    known: [.reply: K.longSubject, .forward: K.longSubject]),
         TrickyMail(name: "32-rtl-and-emoji",
