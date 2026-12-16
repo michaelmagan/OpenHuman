@@ -381,6 +381,9 @@ public actor AccountSyncer {
         var newest = start
         var touchesDrafts = false
         var knownLabels = try knownLabelKeys()
+        // Why: a message a page announced that answers 404 without proof may be deleted by a later page; it waits here
+        // until every page is read (history is saved only after the last), so that delete settles it first
+        var notProvenGone: [String: ItemOutcomes.Failure] = [:]
         repeat {
             let page = try await api.listHistory(startHistoryID: start, pageToken: token,
                                                  types: [.messageAdded, .messageDeleted, .labelAdded, .labelRemoved],
@@ -440,6 +443,11 @@ public actor AccountSyncer {
                                                       generation: generation, tombstone: pageNewest, hints: hints,
                                                       fetched: &fetched, outcomes: &outcomes)
             }
+            for (kind, id) in outcomes.succeeded where kind == .message { notProvenGone.removeValue(forKey: id) }
+            for failure in outcomes.failures where failure.error is MessageNotProvenGone {
+                notProvenGone[failure.id] = failure
+            }
+            outcomes.failures.removeAll { $0.error is MessageNotProvenGone }
             // Why: a message Gmail keeps failing on is skipped after a few runs, so history can move past it
             try settleItemOutcomes(outcomes)
             // Why: a message stored before this run is not fetched again, so label changes after its arrival apply as deltas
@@ -450,6 +458,11 @@ public actor AccountSyncer {
             newest = max(newest, pageNewest)
             token = page.nextPageToken
         } while token != nil
+        if !notProvenGone.isEmpty {
+            var rest = ItemOutcomes()
+            rest.failures = notProvenGone.values.sorted { $0.id < $1.id }
+            try settleItemOutcomes(rest)
+        }
         if touchesDrafts { try await refreshDrafts() }
         let now = clock.now
         try store.updateSyncState(account: account) {
@@ -689,7 +702,7 @@ public actor AccountSyncer {
         case let e as GmailError: return e.code
         case is GmailMapperError: return "mapping"
         case is SyncItemsHeld: return "items_held"
-        case is MessageNotProvenGone: return "not_found"
+        case is MessageNotProvenGone: return "not_proven_gone"
         case is StoreError: return "store"
         case is CancellationError: return "cancelled"
         default: return "error"

@@ -11,22 +11,25 @@ import Testing
 @Suite struct IncrementalNotFoundTests {
     private static let permanent = GmailError.badRequest(reason: "invalidArgument", message: "permanent")
 
-    @Test func aNewMessageAReplicaBehindDoesNotFindIsKeptAndStoredOnTheNextPoll() async throws {
+    // A routine 404 is not a sync failure: it is skipped at once, history moves on, and the retry stores it
+    @Test func aNewMessageAReplicaBehindDoesNotFindDoesNotFailThePollAndIsStoredOnTheNext() async throws {
         let h = try SyncHarness()
         await h.gmail.seedInbox(count: 1)
         try await h.syncer.sync(reason: "launch")
-        let start = try #require(try h.status().historyID)
         let (lagging, thread) = await h.gmail.deliver(subject: "Just arrived")
         await h.gmail.failMessage(lagging, with: .notFound("messages/\(lagging)"))
         await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
 
-        await #expect(throws: MessageNotProvenGone()) { try await h.syncer.sync(reason: "poll") }
+        try await h.syncer.sync(reason: "poll")
 
         #expect(try h.message(lagging) == nil)
-        #expect(try h.status().historyID == start, "history waits, so the next poll asks again")
+        let newest = await h.gmail.currentHistoryID
+        let status = try h.status()
+        #expect(status.historyID == newest && status.consecutiveFailures == 0)
         let failed = try h.store.syncFailedItems(account: h.account)
         #expect(failed.map(\.gmailID) == [lagging])
-        #expect(failed.first?.errorCode == "not_found" && failed.first?.threadID == thread)
+        #expect(failed.first?.errorCode == "not_proven_gone" && failed.first?.threadID == thread)
+        #expect(failed.first?.skipped == true && failed.first?.skippedAt == nil)
 
         await h.gmail.failMessage(lagging, with: nil)
         await h.gmail.failThread(thread, with: nil)
@@ -35,8 +38,7 @@ import Testing
         #expect(try h.message(lagging) != nil, "no deletion marker refuses it")
         #expect(try h.inbox().contains(thread))
         #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
-        let newest = await h.gmail.currentHistoryID
-        #expect(try h.status().historyID == newest)
+        #expect(try h.status().consecutiveFailures == 0)
     }
 
     @Test func aReplyTheThreadAnswerStillHoldsIsKept() async throws {
@@ -46,15 +48,95 @@ import Testing
         let (lagging, _) = await h.gmail.deliver(subject: "Re: Seeded", threadID: threads[0])
         await h.gmail.failMessage(lagging, with: .notFound("messages/\(lagging)"))
 
-        await #expect(throws: MessageNotProvenGone()) { try await h.syncer.sync(reason: "poll") }
+        try await h.syncer.sync(reason: "poll")
         #expect(try h.message(lagging) == nil)
+        #expect(try h.store.syncFailedItems(account: h.account).map(\.gmailID) == [lagging])
 
         await h.gmail.failMessage(lagging, with: nil)
         try await h.syncer.sync(reason: "poll")
         #expect(try h.thread(threads[0])?.messages.map(\.gmailMessageID.rawValue).contains(lagging) == true)
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
     }
 
-    // Skipped after its attempts, history moves past it; the retry of failed items stores it once Gmail finds it
+    // A draft discarded in Gmail web: its add is on one history page and its delete on the next. The delete settles it
+    // before anything is recorded, so sync neither holds nor lists it
+    @Test func aMessageAddedAndDeletedOnALaterHistoryPageDoesNotHoldSync() async throws {
+        let h = try SyncHarness(settings: SyncSettings(historyPageSize: 1))
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        let (discarded, thread) = await h.gmail.deliver(subject: "Discarded draft")
+        await h.gmail.deleteMessagePermanently(discarded)
+        await h.gmail.failMessage(discarded, with: .notFound("messages/\(discarded)"))
+        await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
+
+        try await h.syncer.sync(reason: "poll")
+
+        let newest = await h.gmail.currentHistoryID
+        let status = try h.status()
+        #expect(status.historyID == newest && status.consecutiveFailures == 0)
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+        #expect(try h.message(discarded) == nil)
+    }
+
+    // Spam purged after the app was offline: every add 404s on an early page and its delete is on a later one
+    @Test func aBulkPurgeAcrossHistoryPagesDoesNotHoldSync() async throws {
+        var settings = SyncSettings(historyPageSize: 2)
+        settings.failedItemBurstLimit = 1
+        let h = try SyncHarness(settings: settings)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        var purged: [String] = []
+        for index in 0..<5 {
+            let (id, thread) = await h.gmail.deliver(subject: "Offer \(index)")
+            await h.gmail.failMessage(id, with: .notFound("messages/\(id)"))
+            await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
+            purged.append(id)
+        }
+        for id in purged { await h.gmail.deleteMessagePermanently(id) }
+
+        try await h.syncer.sync(reason: "poll")
+
+        let newest = await h.gmail.currentHistoryID
+        let status = try h.status()
+        #expect(status.historyID == newest && status.consecutiveFailures == 0)
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+    }
+
+    // The same purge split across polls: the adds are recorded and skipped without counting toward the brake, and the
+    // deletes on the next poll clear them
+    @Test func aBulkPurgeAcrossPollsDoesNotTripTheBrake() async throws {
+        var settings = SyncSettings()
+        settings.failedItemBurstLimit = 1
+        let h = try SyncHarness(settings: settings)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        var purged: [String] = []
+        for index in 0..<5 {
+            let (id, thread) = await h.gmail.deliver(subject: "Offer \(index)")
+            await h.gmail.failMessage(id, with: .notFound("messages/\(id)"))
+            await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
+            purged.append(id)
+        }
+
+        try await h.syncer.sync(reason: "poll")
+
+        let firstNewest = await h.gmail.currentHistoryID
+        let first = try h.status()
+        #expect(first.historyID == firstNewest && first.consecutiveFailures == 0)
+        let failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.map(\.gmailID).sorted() == purged.sorted())
+        #expect(failed.allSatisfy { $0.skipped })
+
+        for id in purged { await h.gmail.deleteMessagePermanently(id) }
+        try await h.syncer.sync(reason: "poll")
+
+        let newest = await h.gmail.currentHistoryID
+        let status = try h.status()
+        #expect(status.historyID == newest && status.consecutiveFailures == 0)
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+    }
+
+    // Skipped at once, history moves past it; the retry of failed items stores it once Gmail finds it
     @Test func aSkippedNotFoundIsStoredByTheRetryOnceGmailFindsIt() async throws {
         let clock = InstantClock(now: testNow)
         var settings = SyncSettings()
@@ -156,6 +238,28 @@ import Testing
         await h.gmail.deleteMessagePermanently(first)
         try await h.syncer.sync(reason: "poll")
         #expect(try h.message(first) == nil, "the real deletion arrives through history")
+    }
+
+    // A thread that has failed for longer than any replica lag and then answers 404 is gone; its rows are deleted
+    @Test func aThreadFailingForOverAnHourThatAnswersNotFoundLosesItsMessages() async throws {
+        let clock = InstantClock(now: testNow)
+        var settings = SyncSettings()
+        settings.failedItemAttempts = 1
+        let h = try SyncHarness(settings: settings, clock: clock)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        let (first, thread) = await h.gmail.deliver(subject: "Plans")
+        await h.gmail.failThread(thread, with: .server(status: 500, message: nil))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.store.syncFailedItems(account: h.account).map(\.gmailID) == [thread])
+        #expect(try h.message(first) != nil)
+
+        await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
+        clock.advance(by: .seconds(3_601))
+        try await h.syncer.sync(reason: "poll")
+
+        #expect(try h.message(first) == nil)
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
     }
 
     // An item retired in an earlier settle that fails again stays retired with the failure recorded, instead of coming

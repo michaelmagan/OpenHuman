@@ -44,13 +44,16 @@ public struct SyncItemsHeld: Error, Equatable, Sendable {
     public init(count: Int) { self.count = count }
 }
 
-// Gmail answered 404 for a message that is not proven deleted: it may be new to the replica that answered. It fails as
-// an item, so it is fetched again by the same rules as any failing item and never deleted on that answer alone
+// Gmail answered 404 for a message that is not proven deleted: it may be new to the replica that answered. It is
+// recorded as a failing item that is skipped at once, so history moves on and `retryFailedItems` fetches it again
+// until it is stored, deleted by history, or retired; it is never deleted on that answer alone
 struct MessageNotProvenGone: Error, Equatable, Sendable {}
 
 extension AccountSyncer {
     // The most retired items kept for Diagnostics and "fetch again"; the oldest go first
     static let retiredItemsKept = 500
+    // A failing thread item first failed this long ago is past any replica lag, so a 404 on its retry deletes its rows
+    static let threadGoneAfterFailingFor: TimeInterval = 3_600
 
     static func isItemFault(_ error: Error) -> Bool {
         switch error {
@@ -212,7 +215,13 @@ extension AccountSyncer {
             item.lastFailedAt = now
             item.threadID = failure.threadID ?? item.threadID
             item.historyID = failure.historyID ?? item.historyID
-            if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1) {
+            if !item.skipped, failure.error is MessageNotProvenGone {
+                // Why: a 404 that is not proven is routine (a replica behind, or a draft discarded whose delete is in
+                // history not yet read), not an outage. It is skipped at once, so it neither holds history nor shows as
+                // a sync failure, and with no skip time it does not count toward the brake, so a bulk purge cannot
+                // stall sync. It stays recorded with its thread and history, so the retry fetches it again
+                item.skipped = true
+            } else if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1) {
                 // Why: many skips in a short time look like an outage, not a few bad items; waiting keeps the history
                 // replayable. The window lets old permanent failures age out of the count, so they never stall sync
                 if recentSkips < max(settings.failedItemBurstLimit, 1), skippedCount < max(settings.failedItemCap, 1) {
@@ -279,8 +288,13 @@ extension AccountSyncer {
                                                       hints: hints, fetched: &fetched, outcomes: &outcomes)
             }
             if !threads.isEmpty {
+                // Why: a thread that has failed for longer than any replica lag and now answers 404 is gone; kept, its
+                // rows could outlive a resync that retained them while it failed
+                let longFailing = Set(due.filter {
+                    $0.kind == .thread && now.timeIntervalSince($0.firstFailedAt) >= Self.threadGoneAfterFailingFor
+                }.map(\.gmailID))
                 let result = try await fetchThreadChunk(threads, generation: generation, priority: .sync, sweep: false,
-                                                        tombstone: tombstone)
+                                                        tombstone: tombstone, goneIfNotFound: longFailing)
                 counts += result.counts
                 outcomes.formUnion(result.outcomes)
             }

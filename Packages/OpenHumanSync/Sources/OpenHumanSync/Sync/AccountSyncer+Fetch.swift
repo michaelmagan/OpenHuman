@@ -28,13 +28,15 @@ extension AccountSyncer {
         return stubs.filter { $0.historyId == nil || needed.contains($0.id) }.map(\.id)
     }
 
+    // `goneIfNotFound` names threads whose 404 is taken as gone outside a resync (see `retryFailedItems`)
     func fetchThreadChunk(_ ids: [String], generation: Int, priority: RequestPriority, sweep: Bool,
-                          tombstone: HistoryID) async throws -> ThreadFetch {
+                          tombstone: HistoryID, goneIfNotFound: Set<String> = []) async throws -> ThreadFetch {
         var out = ThreadFetch()
         guard !ids.isEmpty else { return out }
         // Why: a run that stores a reply while this request waits must not see it deleted by this older answer
-        let before = try sweep ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
-                               : [:]
+        let before = try sweep || !goneIfNotFound.isEmpty
+            ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
+            : [:]
         let results = try await api.getThreads(ids: ids, format: .metadata, metadataHeaders: standardMetadataHeaders,
                                                priority: priority)
         var upserts: [MessageUpsert] = []
@@ -91,10 +93,14 @@ extension AccountSyncer {
         // Why: a thread 404 may come from a replica that has not seen the thread yet, and there is no answer to hold
         // the rows to, so outside a resync they are kept; a real deletion arrives through history. A resync's expired
         // history cannot bring it, so a row from before the resync is held to the 404 as its sweep would hold it; a row
-        // stored since may be news the answering replica has not seen
-        if sweep, !out.gone.isEmpty {
-            let goneMessages = out.gone.flatMap { before[GmailThreadID($0)] ?? [] }
-                .filter { $0.generation < generation }
+        // stored since may be news the answering replica has not seen. A thread named in `goneIfNotFound` has failed
+        // past any replica lag, so all its rows go, each only if unchanged since before the request
+        if !out.gone.isEmpty {
+            let goneMessages = out.gone.flatMap { id -> [StoredMessageVersion] in
+                let rows = before[GmailThreadID(id)] ?? []
+                if goneIfNotFound.contains(id) { return rows }
+                return sweep ? rows.filter { $0.generation < generation } : []
+            }
             if !goneMessages.isEmpty {
                 out.counts.deleted += try store.deleteMessagesIfUnchanged(goneMessages, account: account,
                                                                           historyID: tombstone).updated
@@ -169,7 +175,7 @@ extension AccountSyncer {
     // Why: a message a history page just announced can 404 from a replica that has not seen it yet. Deleting it, or
     // marking it deleted, on that answer alone loses it: the marker refuses it later and history has moved past it. A
     // 404 is applied only when proven (see `BodyFetcher`); the rest fail as items, so history waits and the next run
-    // asks again, by the same attempt and brake rules as any failing item. A real deletion arrives through history.
+    // asks again (see `settleItemOutcomes`). A real deletion arrives through history.
     private func settleNotFound(_ ids: [GmailMessageID], hints: FetchHints) async throws
         -> (deleted: Int, proven: Set<GmailMessageID>) {
         let stored = try store.knownMessageIDs(account: account, among: ids)
