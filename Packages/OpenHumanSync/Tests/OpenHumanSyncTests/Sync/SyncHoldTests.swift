@@ -50,6 +50,40 @@ import Testing
         #expect(retired.allSatisfy { $0.retiredAt != nil && $0.errorCode == "bad_request:invalidArgument" })
     }
 
+    // A label change on a skipped item brings it back in a history page on the day it retires: it retires and fails
+    // in the same batch, and must stay retired instead of coming back unskipped to hold history
+    @Test func anItemThatRetiresAndFailsInTheSameBatchStaysRetired() async throws {
+        let clock = InstantClock(now: testNow)
+        var settings = SyncSettings()
+        settings.failedItemAttempts = 2
+        settings.failedItemRetireAfter = .seconds(86_400)
+        let h = try SyncHarness(settings: settings, clock: clock)
+        await h.gmail.seedInbox(count: 1)
+        try await h.syncer.sync(reason: "launch")
+        let (bad, _) = await h.gmail.deliver(subject: "Never loads")
+        await h.gmail.failMessage(bad, with: Self.permanent)
+        await #expect(throws: Self.permanent) { try await h.syncer.sync(reason: "poll") }
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.store.syncFailedItems(account: h.account).first?.skipped == true)
+
+        clock.advance(by: .seconds(86_401))
+        await h.gmail.modifyLabels(messageID: bad, add: ["STARRED"])
+        try await h.syncer.sync(reason: "poll")
+
+        let newest = await h.gmail.currentHistoryID
+        let status = try h.status()
+        #expect(status.historyID == newest && status.consecutiveFailures == 0)
+        let failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.isEmpty)
+        let retired = try h.store.syncRetiredItems(account: h.account)
+        #expect(retired.map(\.gmailID) == [bad])
+        #expect(retired.first?.attempts == 3 && retired.first?.lastFailedAt == clock.now)
+
+        clock.advance(by: .seconds(60))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+    }
+
     @Test func aRetiredItemCanBeFetchedAgain() async throws {
         let clock = InstantClock(now: testNow)
         var settings = SyncSettings()

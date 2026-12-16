@@ -317,6 +317,14 @@ public actor AccountSyncer {
         }
         SyncSignposts.end(firstInbox)
         if let error = outcomes.firstAccountError { throw error }
+        // Why: the failures are recorded before the history id moves, so a crash between the two writes leaves the
+        // expired id and the next run resyncs again instead of moving past items nobody recorded
+        var settleError: Error?
+        do {
+            try settleItemOutcomes(outcomes)
+        } catch let error where Self.isItemFault(error) {
+            settleError = error
+        }
         try store.updateSyncState(account: account) {
             $0.phase = .inboxReady
             $0.backfillComplete = false
@@ -324,7 +332,7 @@ public actor AccountSyncer {
             // next poll would start another resync. The item stays recorded, which keeps its rows from the sweep
             if resync { $0.historyID = bootstrap }
         }
-        try settleItemOutcomes(outcomes)
+        if let settleError { throw settleError }
 
         let top = stubs.prefix(settings.prefetchFullBodies).compactMap { stub in
             fetched.threads[stub.id]?.messages?.max { ($0.internalDateValue ?? .distantPast) < ($1.internalDateValue ?? .distantPast) }?.id
@@ -336,7 +344,7 @@ public actor AccountSyncer {
         return counts
     }
 
-    // The caller settles the outcomes once the resync has saved its history id
+    // The caller settles the outcomes, then saves the resync's history id
     private func recheckMissingInboxThreads(listed: Set<String>, fetched: [String: GmailThread], complete: Bool,
                                             generation: Int, tombstone: HistoryID) async throws -> ThreadFetch {
         let newestDates = fetched.values.compactMap { thread in

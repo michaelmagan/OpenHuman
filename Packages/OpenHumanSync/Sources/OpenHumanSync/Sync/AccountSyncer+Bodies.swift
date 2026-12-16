@@ -90,12 +90,20 @@ extension AccountSyncer {
                 }
                 var deleted = 0
                 if !gone.isEmpty {
-                    let checked = try await BodyFetcher.deleteIfProvenGone(gone, account: account, store: store, api: api,
-                                                                           priority: .backfill, log: log)
-                    deleted = checked.deleted
-                    counts.deleted += checked.deleted
-                    // Why: not proven gone may be a replica behind; the next pass asks again
-                    stuck.formUnion(checked.kept)
+                    do {
+                        let checked = try await BodyFetcher.deleteIfProvenGone(
+                            gone, account: account, store: store, api: api, priority: .backfill, log: log,
+                            pace: { method, count in
+                                try await self.pace(BackfillPacer.cost(method, count: count), calls: count)
+                            })
+                        deleted = checked.deleted
+                        counts.deleted += checked.deleted
+                        // Why: not proven gone may be a replica behind; the next pass asks again
+                        stuck.formUnion(checked.kept)
+                    } catch let error where rateLimitPause(error) != nil {
+                        // Why: the rows are kept and asked again after the pause, like a rate-limited download
+                        pauseError = pauseError ?? error
+                    }
                 }
                 if deep {
                     tally.stored = stored

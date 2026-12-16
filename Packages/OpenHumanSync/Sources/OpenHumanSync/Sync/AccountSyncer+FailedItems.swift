@@ -165,8 +165,10 @@ extension AccountSyncer {
         let now = clock.now
         // Why: an item due to retire frees its place before the brake counts, so a full list of old items does not
         // hold this batch for a run
-        let retired = try retireFailedItems(&items, now: now)
+        var retired = try retireFailedItems(&items, now: now)
         if !retired.isEmpty { changed = true }
+        var retiredIndex: [String: Int] = [:]
+        for (index, item) in retired.enumerated() { retiredIndex[Self.failedItemKey(item.kind, item.gmailID)] = index }
         let windowStart = now.addingTimeInterval(-settings.failedItemBurstWindow.timeInterval)
         var recentSkips = items.values.filter { $0.skipped && ($0.skippedAt ?? .distantPast) >= windowStart }.count
         // Why: only items this brake skipped count toward the cap; one put back by "fetch again" has no skip time and
@@ -177,6 +179,16 @@ extension AccountSyncer {
         for failure in outcomes.failures {
             let key = Self.failedItemKey(failure.kind, failure.id)
             let code = Self.code(failure.error)
+            if let index = retiredIndex[key] {
+                // Why: an item retiring in this call that failed again stays retired with the new failure recorded;
+                // made anew it would be in both lists, unskipped, and hold history again
+                retired[index].attempts += 1
+                retired[index].errorCode = code
+                retired[index].lastFailedAt = now
+                retired[index].threadID = failure.threadID ?? retired[index].threadID
+                retired[index].historyID = failure.historyID ?? retired[index].historyID
+                continue
+            }
             var item = items[key] ?? SyncFailedItem(kind: failure.kind, gmailID: failure.id, attempts: 0, errorCode: code,
                                                     firstFailedAt: now, lastFailedAt: now, skipped: false)
             item.attempts += 1

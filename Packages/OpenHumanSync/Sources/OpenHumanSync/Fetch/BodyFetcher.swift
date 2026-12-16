@@ -34,9 +34,14 @@ public struct BodyFetcher: Sendable {
             let results = messages.map { BatchItemResult(id: $0.id, result: Result<GmailMessage, GmailError>.success($0)) }
             let stored = try Self.store(results, account: account, store: store, log: log)
             let missing = wanted.subtracting(messages.map(\.id))
-            let gone = Self.provenGone(before.filter { missing.contains($0.gmailMessageID.rawValue) }, by: full)
-            if !gone.isEmpty, let threadHistory = Self.historyID(of: full) {
-                _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
+            let candidates = Self.provenGone(before.filter { missing.contains($0.gmailMessageID.rawValue) }, by: full)
+            if !candidates.isEmpty, let threadHistory = Self.historyID(of: full) {
+                let notFound = try await Self.confirmNotFound(candidates.map(\.gmailMessageID), account: account,
+                                                              api: api, priority: priority, log: log)
+                let gone = candidates.filter { notFound.contains($0.gmailMessageID) }
+                if !gone.isEmpty {
+                    _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
+                }
             }
             return stored
         } catch GmailError.notFound {
@@ -60,38 +65,51 @@ public struct BodyFetcher: Sendable {
     }
 
     // Why: a 404 can come from a Gmail replica that has not seen a new message yet, and deleting on it would lose mail
-    // still on Gmail. Only a fresh thread answer that has seen the row's history and lacks the message proves it is
-    // gone. The rest are returned as kept for the caller to try again later; a real deletion still arrives through
-    // history.
+    // still on Gmail. A row is deleted only when a fresh thread answer that has seen the row's history lacks it and a
+    // fresh lookup of the message itself is not found either. The rest are returned as kept for the caller to try again
+    // later; a real deletion still arrives through history. A rate limit is thrown, with nothing deleted, so the caller
+    // pauses as for any other request. `pace` is charged before each request.
     static func deleteIfProvenGone(_ ids: [GmailMessageID], account: AccountID, store: any SyncStore, api: any GmailAPI,
-                                   priority: RequestPriority,
-                                   log: Log) async throws -> (deleted: Int, kept: [GmailMessageID]) {
+                                   priority: RequestPriority, log: Log,
+                                   pace: @Sendable (GmailMethod, Int) async throws -> Void = { _, _ in })
+        async throws -> (deleted: Int, kept: [GmailMessageID]) {
         guard !ids.isEmpty else { return (0, []) }
         let before = try store.messageVersions(account: account, gmailMessageIDs: ids)
         guard !before.isEmpty else { return (0, []) }
         let stored = Set(before.values.flatMap { $0.map(\.gmailMessageID) })
+        let threadIDs = before.keys.map(\.rawValue).sorted()
         var answers: [String: GmailThread] = [:]
         do {
-            let results = try await api.getThreads(ids: before.keys.map(\.rawValue).sorted(), format: .minimal,
-                                                   metadataHeaders: [], priority: priority)
+            try await pace(.getThread, threadIDs.count)
+            let results = try await api.getThreads(ids: threadIDs, format: .minimal, metadataHeaders: [],
+                                                   priority: priority)
             for item in results {
-                if case .success(let thread) = item.result { answers[item.id] = thread }
+                switch item.result {
+                case .success(let thread): answers[item.id] = thread
+                case .failure(let error): if passesOn(error) { throw error }
+                }
             }
-        } catch GmailError.cancelled {
-            throw GmailError.cancelled
-        } catch is CancellationError {
-            throw CancellationError()
+        } catch let error where passesOn(error) {
+            throw error
         } catch {
             log.notice("account \(account.rawValue): could not check \(ids.count) missing message(s) "
                        + "(\(AccountSyncer.code(error))); kept")
         }
+        var candidates: [(threadHistory: HistoryID, versions: [StoredMessageVersion])] = []
+        for thread in before.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
+            guard let answer = answers[thread.rawValue], let threadHistory = historyID(of: answer) else { continue }
+            let gone = provenGone(before[thread] ?? [], by: answer)
+            if !gone.isEmpty { candidates.append((threadHistory, gone)) }
+        }
+        let notFound = try await confirmNotFound(candidates.flatMap { $0.versions.map(\.gmailMessageID) },
+                                                 account: account, api: api, priority: priority, log: log, pace: pace)
         var deleted = 0
         var proven = Set<GmailMessageID>()
-        for (thread, versions) in before {
-            guard let answer = answers[thread.rawValue], let threadHistory = historyID(of: answer) else { continue }
-            let gone = provenGone(versions, by: answer)
+        for candidate in candidates {
+            let gone = candidate.versions.filter { notFound.contains($0.gmailMessageID) }
             guard !gone.isEmpty else { continue }
-            deleted += try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory).updated
+            deleted += try store.deleteMessagesIfUnchanged(gone, account: account,
+                                                           historyID: candidate.threadHistory).updated
             proven.formUnion(gone.map(\.gmailMessageID))
         }
         let kept = ids.filter { stored.contains($0) && !proven.contains($0) }
@@ -99,6 +117,50 @@ public struct BodyFetcher: Sendable {
             log.notice("account \(account.rawValue): \(kept.count) message(s) not found but not proven deleted; kept")
         }
         return (deleted, kept)
+    }
+
+    // Why: a message Gmail moved to another thread is missing from its old thread's answer but still on Gmail; only
+    // a fresh lookup of the message itself that is not found says it is gone. Returns the ids not found
+    static func confirmNotFound(_ ids: [GmailMessageID], account: AccountID, api: any GmailAPI,
+                                priority: RequestPriority, log: Log,
+                                pace: @Sendable (GmailMethod, Int) async throws -> Void = { _, _ in })
+        async throws -> Set<GmailMessageID> {
+        guard !ids.isEmpty else { return [] }
+        var notFound = Set<GmailMessageID>()
+        do {
+            try await pace(.getMessage, ids.count)
+            let results = try await api.getMessages(ids: ids.map(\.rawValue).sorted(), format: .minimal,
+                                                    metadataHeaders: [], priority: priority)
+            for item in results {
+                switch item.result {
+                case .success: continue
+                case .failure(.notFound): notFound.insert(GmailMessageID(item.id))
+                case .failure(let error): if passesOn(error) { throw error }
+                }
+            }
+        } catch let error where passesOn(error) {
+            throw error
+        } catch {
+            log.notice("account \(account.rawValue): could not confirm \(ids.count) missing message(s) "
+                       + "(\(AccountSyncer.code(error))); kept")
+            return []
+        }
+        return notFound
+    }
+
+    // A rate limit the caller pauses for, as with any other request
+    static func isRateLimit(_ error: Error) -> Bool {
+        switch error {
+        case GmailError.rateLimited, GmailError.quotaBudgetExhausted, GmailError.dailyLimitExceeded: return true
+        default: return false
+        }
+    }
+
+    private static func passesOn(_ error: Error) -> Bool {
+        switch error {
+        case GmailError.cancelled, is CancellationError: return true
+        default: return isRateLimit(error)
+        }
     }
 
     // The rows a thread answer lacks although it has seen their history. History id 0 means unknown, never older

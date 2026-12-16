@@ -84,4 +84,26 @@ import Testing
         try await h.syncer.sync(reason: "poll")
         #expect(try h.message(third) == nil, "history brings the deletion")
     }
+
+    @Test func aMessageGmailMovedToAnotherThreadIsKept() async throws {
+        let h = try harness()
+        let (moved, thread) = await h.gmail.deliver(subject: "Plans")
+        let (reply, _) = await h.gmail.deliver(subject: "Re: Plans", threadID: thread)
+        let (_, other) = await h.gmail.deliver(subject: "Other")
+        try await h.syncer.sync(reason: "launch")
+        await h.gmail.moveMessage(moved, toThread: other)
+        let fetcher = BodyFetcher(account: h.account, store: h.store, api: h.gmail)
+        let ref = try #require(try h.store.thread(account: h.account, gmailThreadID: GmailThreadID(thread)))
+
+        let stored = try await fetcher.ensureBodies(thread: ref.rowID)
+
+        #expect(stored == 1 && (try h.message(reply))?.bodyState == .stored)
+        #expect(try h.message(moved) != nil, "its old thread lacks it, but Gmail still has it")
+
+        let checked = try await BodyFetcher.deleteIfProvenGone([GmailMessageID(moved)], account: h.account,
+                                                               store: h.store, api: h.gmail, priority: .backfill,
+                                                               log: Log(.sync))
+        #expect(checked.deleted == 0 && checked.kept == [GmailMessageID(moved)])
+        #expect(try h.message(moved) != nil)
+    }
 }
