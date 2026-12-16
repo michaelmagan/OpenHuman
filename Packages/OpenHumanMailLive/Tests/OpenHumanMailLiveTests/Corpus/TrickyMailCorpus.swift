@@ -10,8 +10,6 @@ enum TrickyInvariant: String, CaseIterable, Sendable {
 enum TrickyKnownIssue {
     static let latin1 = "iso-8859-1 is decoded as strict Latin-1, so windows-1252 punctuation becomes C1 control characters"
     static let forwardFold = "a forward that is not in English, or that comes from Outlook, is hidden behind the quote fold"
-    static let mixedSiblings = "text and HTML siblings in multipart/mixed are both shown, so the body appears twice"
-    static let emptyHTML = "an empty HTML part hides the text part next to it"
     static let unclosedTags = "unclosed tags make the nesting limiter strip every later tag, including links"
     static let quotedInlineImages = "replies and forwards keep cid: references in the quoted HTML but carry no image parts for them"
     static let missingInlinePart = "an inline image whose part is missing renders as a broken image instead of a placeholder"
@@ -81,9 +79,8 @@ extension TrickyMail {
         TrickyMail(name: "11-mailing-list-footer-part",
                    snippets: ["Meeting notes are posted in the wiki.", "dev mailing list"], listID: "<dev.lists.example.org>"),
         TrickyMail(name: "12-mixed-text-html-siblings", snippets: ["Lunch is at noon in the atrium."],
-                   once: ["Lunch is at noon in the atrium."], known: [.text: K.mixedSiblings]),
-        TrickyMail(name: "13-empty-html-next-to-text", snippets: ["The shipment left the warehouse this morning."],
-                   known: [.text: K.emptyHTML, .reply: K.emptyHTML, .forward: K.emptyHTML]),
+                   once: ["Lunch is at noon in the atrium."]),
+        TrickyMail(name: "13-empty-html-next-to-text", snippets: ["The shipment left the warehouse this morning."]),
         TrickyMail(name: "14-calendar-invite", snippets: ["Design review", "Thursday Dec 3, 2026 10:00 - 11:00 (UTC)"],
                    calendar: true, attachments: ["invite.ics"]),
         TrickyMail(name: "15-dsn-bounce", snippets: ["Delivery to the following recipient failed permanently"],

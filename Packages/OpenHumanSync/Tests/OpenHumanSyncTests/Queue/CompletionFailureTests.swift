@@ -84,4 +84,40 @@ private struct RefuseCompletion {
         #expect(try h.draft(id).state == .sent)
         #expect(events.sent.map(\.0) == [id])
     }
+
+    @Test func aSendGmailConfirmedKeepsRetryingItsRecordNotFailingTheDraft() async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        await drainer.drainOnce()
+        let refusal = try RefuseCompletion(h)
+
+        h.advancePast(receipt)
+        var passes = 0
+        while passes < OperationDrainer.maxSendAttempts + 3 {
+            await drainer.drainOnce()
+            guard let wake = try h.store.nextWakeTime(account: h.account) else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+            passes += 1
+        }
+        let waiting = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(waiting.status == .pending && waiting.lastErrorCode == "complete_failed")
+        #expect(waiting.attempts > OperationDrainer.maxSendAttempts, "past the limit that used to fail the draft")
+        #expect(try h.store.sendProgress(receipt.sendOperationID).sentMessageID != nil)
+        #expect(try h.draft(id).state == .sending, "no Send again is offered for a message Gmail sent")
+        #expect(events.sendFailures.isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+
+        try refusal.lift()
+        if let wake = try h.store.nextWakeTime(account: h.account) {
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+        }
+        #expect(await drainer.drainOnce().succeeded == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(try h.draft(id).state == .sent)
+        #expect(events.sent.map(\.0) == [id])
+    }
 }
