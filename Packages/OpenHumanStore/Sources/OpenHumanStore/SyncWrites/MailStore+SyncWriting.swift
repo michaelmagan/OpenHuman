@@ -103,10 +103,13 @@ extension MailStore: SyncWriting {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
-    private func upsert(_ messages: [MessageUpsert], account: AccountID, generation given: Int?) throws -> UpsertResult {
-        UpsertRace.willUpsert(messages)
+    // `prepare` runs inside the write transaction and may drop or trim messages before they are stored
+    func upsert(_ incoming: [MessageUpsert], account: AccountID, generation given: Int?,
+                prepare: ((Database, [MessageUpsert]) throws -> [MessageUpsert])? = nil) throws -> UpsertResult {
+        UpsertRace.willUpsert(incoming)
         return try write { db in
             try requireAccount(account, in: db)
+            let messages = try prepare?(db, incoming) ?? incoming
             guard !messages.isEmpty else {
                 return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
                                     touchedThreads: [], unknownLabelIDs: [])
