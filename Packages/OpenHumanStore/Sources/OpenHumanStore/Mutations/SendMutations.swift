@@ -142,6 +142,11 @@ enum SendMutations {
 }
 
 extension MailStore {
+    // The error a send is failed with when the Gmail draft was changed elsewhere after it was queued
+    public static let remoteChangedSendError = "Changed in Gmail after it was queued to send. Check it, then send again."
+    // The error a send is failed with when its Gmail draft was gone and no sent copy was found
+    public static let gmailDraftGoneSendError = "the Gmail draft was deleted or sent elsewhere"
+
     public func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin) throws -> SendReceipt {
         try write { db in try SendMutations.send(id, undoWindow: undoWindow, origin: origin, in: db) }
     }
@@ -174,5 +179,26 @@ extension MailStore {
 
     public func cancelScheduledSend(_ id: DraftID) throws {
         try write { db in try SendMutations.cancelSchedule(id, in: db) }
+    }
+
+    // A send rewrote the Gmail draft: later checks compare Gmail's copy with this message, not the replaced one
+    public func recordSendRewrite(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE drafts SET gmail_message_id = ?, updated_at = ?
+                WHERE draft_uuid = ? AND gmail_draft_id = ? AND state = 'sending'
+                """, arguments: [gmailMessageID.rawValue, nowMillis(), id.rawValue, gmailDraftID.rawValue])
+        }
+    }
+
+    // Why: a send that found its Gmail draft gone keeps the text here; without the dead ids "Send again" creates the
+    // Gmail draft again instead of failing on the same missing one, and the drafts sweep no longer discards the row
+    public func detachGoneGmailDraft(_ id: DraftID, gmailDraftID: GmailDraftID) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ?
+                WHERE draft_uuid = ? AND gmail_draft_id = ? AND state = 'sending'
+                """, arguments: [nowMillis(), id.rawValue, gmailDraftID.rawValue])
+        }
     }
 }

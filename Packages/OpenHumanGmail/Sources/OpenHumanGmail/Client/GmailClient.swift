@@ -183,10 +183,13 @@ public final class GmailClient: GmailAPI {
                           priority: .queue, resource: "drafts/\(id)")
     }
 
+    // Why: Gmail can take longer than 30 s to send a large draft; giving up early leaves the outcome unknown
     public func sendDraft(id: String) async throws -> GmailMessage {
         struct Body: Encodable { var id: String }
-        return try await send(.sendDraft, "POST", "drafts/send", json: Body(id: id))
+        return try await send(.sendDraft, "POST", "drafts/send", json: Body(id: id), timeout: Self.sendDraftTimeout)
     }
+
+    static let sendDraftTimeout: Duration = .seconds(180)
 
     public func listHistory(startHistoryID: HistoryID, pageToken: String?, types: [HistoryType], labelID: String?,
                             maxResults: Int, priority: RequestPriority) async throws -> GmailListHistoryResponse {
@@ -220,11 +223,11 @@ public final class GmailClient: GmailAPI {
     }
 
     private func send<T: Decodable, B: Encodable>(_ method: GmailMethod, _ httpMethod: String, _ path: String,
-                                                  json: B?) async throws -> T {
+                                                  json: B?, timeout: Duration = .seconds(30)) async throws -> T {
         let body = try json.map { try Self.encode($0) }
         let response = try await raw(method, httpMethod, Self.url(Self.apiPath + path), body: body,
                                      contentType: body == nil ? nil : "application/json", priority: .queue,
-                                     resource: path)
+                                     resource: path, timeout: timeout)
         return try Self.decode(T.self, response.body, method: method)
     }
 

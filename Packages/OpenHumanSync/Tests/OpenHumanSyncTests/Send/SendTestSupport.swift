@@ -173,8 +173,20 @@ final class ProbeGmail: GmailAPI {
     }
     func getDraft(id: String, format: MessageFormat) async throws -> GmailDraft {
         if format == .metadata { await pass(.getDraft) }
+        let stale = lagging.withLock { s -> GmailDraft? in
+            guard let entry = s.drafts[id], entry.looks > 0 else { return nil }
+            s.drafts[id] = (entry.draft, entry.looks - 1)
+            return entry.draft
+        }
+        if let stale { return stale }
         return try await inner.getDraft(id: id, format: format)
     }
+
+    // Gmail can keep answering drafts.get for a draft it is still sending: the next sent draft is listed this many
+    // more times after it is gone
+    func keepListingNextSentDraft(looks: Int) { lagging.withLock { $0.next = looks } }
+
+    private let lagging = Mutex<(next: Int, drafts: [String: (draft: GmailDraft, looks: Int)])>((0, [:]))
     func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         note(.createDraft, rawRFC822)
         let draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
@@ -196,6 +208,13 @@ final class ProbeGmail: GmailAPI {
     func sendDraft(id: String) async throws -> GmailMessage {
         await pass(.sendDraft)
         note(.sendDraft)
+        let looks = lagging.withLock { s -> Int in
+            defer { s.next = 0 }
+            return s.next
+        }
+        if looks > 0, let listed = try? await inner.getDraft(id: id, format: .metadata) {
+            lagging.withLock { $0.drafts[id] = (listed, looks) }
+        }
         let sent = try await inner.sendDraft(id: id)
         try await committed(.sendDraft)
         return sent
