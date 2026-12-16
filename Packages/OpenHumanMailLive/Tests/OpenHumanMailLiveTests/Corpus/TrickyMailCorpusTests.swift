@@ -68,13 +68,12 @@ struct TrickyRun {
         let content = TrickyPipeline.content(parsed)
         let renderer = MessageRenderer()
         let format = TrickyPipeline.plainFormat(content.textFormat)
-        let blocked = renderer.render(content, context: RenderContext(allowRemoteImages: false, textFormat: format))
-        let allowed = renderer.render(content, context: RenderContext(allowRemoteImages: true, textFormat: format))
-        let reader = TrickyPipeline.readerText(content, rendered: blocked)
+        let blocked = renderer.render(content, context: TrickyPipeline.context(parsed, allowRemoteImages: false, format: format))
+        let allowed = renderer.render(content, context: TrickyPipeline.context(parsed, allowRemoteImages: true, format: format))
+        let reader = TrickyPipeline.readerText(content, rendered: blocked, isForward: ForwardSubject.isForward(parsed.subject))
         let searchDoc = TrickyPipeline.searchDocument(parsed)
 
-        checkStable(mail, raw: raw, parsed: parsed, content: content, renderer: renderer, format: format, blocked: blocked,
-                    searchDoc: searchDoc)
+        checkStable(mail, raw: raw, parsed: parsed, content: content, format: format, blocked: blocked, searchDoc: searchDoc)
         checkBounds(blocked: blocked, searchDoc: searchDoc, budget: budget)
         checkRendered(mail, parsed: parsed, blocked: blocked, allowed: allowed)
         checkText(mail, reader: reader, rendered: blocked)
@@ -86,9 +85,10 @@ struct TrickyRun {
     }
 
     mutating func checkStable(_ mail: TrickyMail, raw: Data, parsed: ParsedMessage, content: MessageContent,
-                              renderer: MessageRenderer, format: PlainTextFormat, blocked: RenderedBody, searchDoc: String) {
+                              format: PlainTextFormat, blocked: RenderedBody, searchDoc: String) {
         if (try? MIMEParser.parse(rfc822: raw)) != parsed { note(.stable, "a second parse differs") }
-        if MessageRenderer().render(content, context: RenderContext(allowRemoteImages: false, textFormat: format)) != blocked {
+        let context = TrickyPipeline.context(parsed, allowRemoteImages: false, format: format)
+        if MessageRenderer().render(content, context: context) != blocked {
             note(.stable, "a second render differs")
         }
         if PlainTextExtractor.extract(content, format: format) != PlainTextExtractor.extract(content, format: format) {
@@ -293,6 +293,13 @@ enum TrickyPipeline {
         return MessageContent(html: parsed.htmlBody, text: parsed.textBody, textFormat: format)
     }
 
+    // As the reader builds it: the forward hint from the subject and the Content-IDs of the message's parts
+    static func context(_ parsed: ParsedMessage, allowRemoteImages: Bool, format: PlainTextFormat) -> RenderContext {
+        RenderContext(allowRemoteImages: allowRemoteImages, textFormat: format,
+                      isForward: ForwardSubject.isForward(parsed.subject),
+                      inlineContentIDs: Set(parsed.attachments.compactMap(\.contentID)))
+    }
+
     static func plainFormat(_ format: MessageTextFormat) -> PlainTextFormat {
         switch format {
         case .fixed: .fixed
@@ -312,11 +319,11 @@ enum TrickyPipeline {
         SearchTextNormalizer.normalizeBody(GmailMapper.bodyUpsert(parsed).0.searchText)
     }
 
-    static func readerText(_ content: MessageContent, rendered: RenderedBody) -> TrickyReaderText {
+    static func readerText(_ content: MessageContent, rendered: RenderedBody, isForward: Bool) -> TrickyReaderText {
         switch rendered {
         case .html:
             let html = content.html ?? ""
-            return TrickyReaderText(visible: PlainTextExtractor.text(fromHTML: html, keepQuotes: false),
+            return TrickyReaderText(visible: PlainTextExtractor.text(fromHTML: html, keepQuotes: false, isForward: isForward),
                                     all: PlainTextExtractor.text(fromHTML: html, keepQuotes: true))
         case .plain(let document):
             let visible = document.blocks.compactMap { block -> String? in

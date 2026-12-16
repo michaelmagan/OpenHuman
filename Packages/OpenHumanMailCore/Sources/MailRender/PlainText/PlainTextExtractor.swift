@@ -4,11 +4,11 @@ import SwiftSoup
 
 public enum PlainTextExtractor {
     public static func extract(_ content: MessageContent, format: PlainTextFormat = .fixed,
-                               maxCharacters: Int = 20_000) -> String {
+                               maxCharacters: Int = 20_000, isForward: Bool = false) -> String {
         guard maxCharacters > 0 else { return "" }
         let text: String
         if let html = content.html, hasNonWhitespaceContent(html) {
-            text = Self.text(fromHTML: html, keepQuotes: false)
+            text = Self.text(fromHTML: html, keepQuotes: false, isForward: isForward)
         } else if let plain = content.text {
             text = Self.text(fromPlain: plain, format: format)
         } else {
@@ -17,8 +17,8 @@ public enum PlainTextExtractor {
         return limited(text, maxCharacters)
     }
 
-    public static func text(fromHTML html: String, keepQuotes: Bool = false) -> String {
-        let sanitized = HTMLSanitizer.Walker.collect(html, purpose: .text)
+    public static func text(fromHTML html: String, keepQuotes: Bool = false, isForward: Bool = false) -> String {
+        let sanitized = HTMLSanitizer.Walker.collect(html, purpose: .text, isForward: isForward)
         let boundary: Character = "\u{1}"
         var out = ""
         var hidden = 0
@@ -144,8 +144,8 @@ public enum PlainTextExtractor {
 }
 
 extension HTMLSanitizer.Walker {
-    static func collect(_ html: String, purpose: Purpose = .html) -> HTMLSanitizer.Walker {
-        let options = SanitizerOptions()
+    static func collect(_ html: String, purpose: Purpose = .html, isForward: Bool = false) -> HTMLSanitizer.Walker {
+        let options = SanitizerOptions(isForward: isForward)
         let (input, _) = NestingLimiter.truncated(html, maxBytes: options.limits.maxInputBytes)
         let (limited, _) = NestingLimiter.limit(input, maxDepth: options.limits.maxNestingDepth,
                                                 maxTableDepth: options.limits.maxTableDepth)

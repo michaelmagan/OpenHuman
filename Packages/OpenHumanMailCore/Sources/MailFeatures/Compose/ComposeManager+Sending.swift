@@ -138,6 +138,9 @@ extension ComposeManager {
             if let done = list.firstIndex(where: { !$0.state.isOnItsWay }) { list.remove(at: done) } else { list.removeFirst() }
         }
         sending = list
+        // A scheduled composer is kept only while its line is in the list
+        let kept = Set(list.map(\.id))
+        for id in scheduled.keys where !kept.contains(id) { scheduled[id] = nil }
     }
 
     func setSending(_ id: UUID, _ state: SendingMessage.State) {
@@ -145,7 +148,10 @@ extension ComposeManager {
         sending[index].state = state
     }
 
+    // Why: a scheduled composer left in `scheduled` after its schedule was cancelled would keep its draft counted as in
+    // use, so the draft's card never showed in its conversation again
     func removeSending(_ id: UUID) {
+        scheduled[id] = nil
         sending.removeAll { $0.id == id }
         sendingUndoEntries[id] = nil
         if shownSendingID == id { shownSendingID = nil }
@@ -153,6 +159,7 @@ extension ComposeManager {
 
     func forgetSending(draft: DraftKey) {
         for message in sending where message.draft == draft { removeSending(message.id) }
+        releaseScheduledComposers(of: draft)
     }
 
     /// "Sending 3 drafts…" while only checked drafts sent together are on their way, matching their Undo toast.
