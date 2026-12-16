@@ -93,12 +93,17 @@ import Testing
         let created = try await engine.newDraft(account: h.account, mode: .forward, replyTo: original, origin: .user,
                                                 initial: initial)
         let draft = try #require(try h.store.draft(created.id))
-        let file = try #require(try h.store.message(account: h.account, gmailMessageID: original)?
-            .attachments.first { $0.filename == "report.pdf" })
+        let parts = try #require(try h.store.message(account: h.account, gmailMessageID: original)?.attachments)
+        let file = try #require(parts.first { $0.filename == "report.pdf" })
+        let chart = try #require(parts.first { $0.filename == "chart.png" })
         #expect(draft.content.subject == "Fwd: Quarterly report")
-        #expect(draft.content.attachments == [DraftAttachment(sourceAttachmentID: file.id, filename: "report.pdf",
-                                                              mimeType: file.mimeType, size: file.size, isInline: false)],
-                "the file comes along; the chart the quoted body shows stays part of the quote")
+        #expect(Set(draft.content.attachments) == [
+            DraftAttachment(sourceAttachmentID: file.id, filename: "report.pdf", mimeType: file.mimeType,
+                            size: file.size, isInline: false),
+            DraftAttachment(sourceAttachmentID: chart.id, filename: "chart.png", mimeType: chart.mimeType,
+                            size: chart.size, contentID: "chart-1", isInline: true),
+        ], "the file comes along, and the chart the quoted body shows goes as an inline part with its Content-ID")
+        #expect(draft.content.bodyHTML.contains("cid:chart-1"))
         #expect(occurrences("data-oh-quote", in: draft.content.bodyHTML) == 1)
         #expect(draft.content.bodyHTML.contains("Forwarded message") && draft.content.bodyHTML.contains("Synthetic report body."))
         #expect(draft.content.bodyText?.contains("Synthetic report body.") == true)
@@ -115,6 +120,9 @@ import Testing
         let raw = String(decoding: try outgoing.raw(forSend: true), as: UTF8.self)
         #expect(raw.contains("multipart/mixed") && raw.contains("report.pdf"))
         #expect(raw.contains(pdf.base64EncodedString()), "the file is fetched from the original message")
+        #expect(raw.contains("multipart/related") && raw.contains("Content-ID: <chart-1>"),
+                "the quoted cid: picture resolves to a part of the forward")
+        #expect(raw.contains(String(FakeGmailAttachment.tinyPNG.base64EncodedString().prefix(60))))
         await engine.stop()
     }
 
@@ -126,9 +134,13 @@ import Testing
         let unshown = AttachmentItem(id: 9, messageRowID: MessageRowID(rawValue: 1), partID: "3", filename: "map.png",
                                      mimeType: "image/png", size: 30, contentID: "map", isInline: true)
         let files = DraftSkeleton.forwardedAttachments([shown, inlinePDF, unshown], html: "<img src=\"CID:logo\">")
-        #expect(files.map(\.sourceAttachmentID) == [8, 9], "only a part the HTML shows stays out")
-        #expect(files.allSatisfy { !$0.isInline && $0.contentID == nil })
-        #expect(DraftSkeleton.forwardedAttachments([shown], html: nil).map(\.sourceAttachmentID) == [7])
+        #expect(files.map(\.sourceAttachmentID) == [7, 8, 9])
+        #expect(files[0] == DraftAttachment(sourceAttachmentID: 7, filename: "logo.png", mimeType: "image/png", size: 10,
+                                            contentID: "logo", isInline: true), "a part the HTML shows stays inline")
+        #expect(files.dropFirst().allSatisfy { !$0.isInline && $0.contentID == nil }, "every other part is a file")
+        #expect(DraftSkeleton.forwardedAttachments([shown], html: nil) == [
+            DraftAttachment(sourceAttachmentID: 7, filename: "logo.png", mimeType: "image/png", size: 10, isInline: false),
+        ])
 
         let skeleton = ReplySkeleton(to: [], cc: [], subject: "Fwd: x", inReplyTo: nil, references: [],
                                      quotedHTML: ComposeSupport.quoteMarker + "q</div>", quotedText: "q", gmailThreadID: nil)
@@ -136,8 +148,22 @@ import Testing
                                   isInline: false)
         let initial = DraftContent(to: [], cc: [], bcc: [], subject: "", bodyHTML: "", attachments: [own, files[0]])
         let merged = ComposeSupport.merge(initial, skeleton, forwarded: files)
-        #expect(merged.attachments == [own, files[0], files[1]])
+        #expect(merged.attachments == [own, files[0], files[1], files[2]])
         #expect(ComposeSupport.merge(nil, nil, forwarded: files).attachments.isEmpty)
+    }
+
+    @Test func forwardedInlinePartsMatchTheQuotedReferenceExactly() {
+        func part(_ id: Int64, _ cid: String?) -> AttachmentItem {
+            AttachmentItem(id: id, messageRowID: MessageRowID(rawValue: 1), partID: "\(id)", filename: "p\(id).png",
+                           mimeType: "image/png", size: 1, contentID: cid, isInline: true)
+        }
+        let html = "<img src=\"cid:logo2\"><img src='cid:image001.png@01D9.ABC'><div style=\"background:url(cid:bg)\">"
+        let out = DraftSkeleton.forwardedAttachments(
+            [part(1, "logo"), part(2, "<image001.png@01D9.ABC>"), part(3, "bg"), part(4, "logo2"), part(5, "caf\u{E9}")],
+            html: html + "<img src=\"cid:caf\u{E9}\">")
+        #expect(out.map(\.isInline) == [false, true, true, true, false])
+        #expect(out.map(\.contentID) == [nil, "image001.png@01D9.ABC", "bg", "logo2", nil],
+                "a prefix match is not a reference; brackets are dropped; a Content-ID the builder refuses goes as a file")
     }
 
     @Test func remoteSavesAreDebouncedFiveSecondsAndFlushedAtOnce() async throws {
@@ -384,5 +410,17 @@ import Testing
         #expect(updated.to == merged.to)
         let plain = ComposeSupport.agentUpdate(update, over: initial)
         #expect(plain.bodyHTML == "<p>new</p>")
+
+        let file = DraftAttachment(sourceAttachmentID: 4, filename: "report.pdf", mimeType: "application/pdf", size: 9,
+                                   isInline: false)
+        let picture = DraftAttachment(sourceAttachmentID: 5, filename: "chart.png", mimeType: "image/png", size: 3,
+                                      contentID: "chart-1", isInline: true)
+        var withFiles = merged
+        withFiles.attachments = [file, picture]
+        #expect(ComposeSupport.agentUpdate(update, over: withFiles).attachments == [file, picture],
+                "an update that sends no attachments keeps the draft's")
+        var replacing = update
+        replacing.attachments = [file]
+        #expect(ComposeSupport.agentUpdate(replacing, over: withFiles).attachments == [file])
     }
 }
