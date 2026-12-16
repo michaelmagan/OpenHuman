@@ -444,4 +444,60 @@ private struct Install {
         #expect(KeychainSharing.configuredAccessGroup([:]) == nil)
         #expect(KeychainSharing.configuredAccessGroup(nil) == nil)
     }
+    @Test func theGroupIsUsedOnlyWhereItIsAvailable() {
+        let both = [KeychainSharing.infoKey: Fixture.group]
+        #expect(KeychainSharing.availableAccessGroup(info: both, entitledGroups: { [Fixture.group] }) == Fixture.group)
+        #expect(KeychainSharing.availableAccessGroup(info: both, entitledGroups: { [Fixture.defaultGroup] }) == nil,
+                "a signature without the group keeps the default group")
+        #expect(KeychainSharing.availableAccessGroup(info: both, entitledGroups: { [] }) == nil)
+        let phone = [KeychainSharing.cloudInfoKey: Fixture.group]
+        #expect(KeychainSharing.availableAccessGroup(info: phone, entitledGroups: { nil }) == Fixture.group,
+                "where entitlements cannot be read the build setting decides")
+        #expect(KeychainSharing.availableAccessGroup(info: [KeychainSharing.cloudInfoKey: ""], entitledGroups: { nil }) == nil)
+        #expect(KeychainSharing.availableAccessGroup(info: [:], entitledGroups: { nil }) == nil)
+        #expect(KeychainSharing.availableAccessGroup(info: [KeychainSharing.cloudInfoKey: "$(OH_GROUP)"],
+                                                     entitledGroups: { nil }) == nil)
+    }
+
+    @Test func aSecondDeviceFindsTheSignInWithoutAnyShortLivedToken() throws {
+        let first = GroupKeychain(defaultGroup: Fixture.defaultGroup)
+        let mac = Install(first, style: .dataProtection, group: Fixture.group)
+        try mac.synced.save(Fixture.token("synthetic-refresh-a"), account: Fixture.a)
+        let clientEntry = try mac.vault.importClient(Fixture.clientJSON)
+        try mac.vault.setSynchronizable(key: clientEntry.registryKey, true)
+        // Only synchronizable items reach another device
+        let phoneKeychain = GroupKeychain(defaultGroup: Fixture.defaultGroup)
+        for item in first.items where item.synchronizable { phoneKeychain.plant(item) }
+        #expect(phoneKeychain.items.allSatisfy { $0.group == Fixture.group })
+        let phone = Install(phoneKeychain, style: .dataProtection, group: Fixture.group)
+        #expect(try phone.synced.sharedSignIns() == [Fixture.a])
+        #expect(try phone.local.allAccounts().isEmpty, "this device has no sign-in of its own yet")
+        let loaded = try #require(try phone.synced.load(account: Fixture.a))
+        #expect(loaded.refreshToken == "synthetic-refresh-a" && loaded.clientID == Fixture.clientID)
+        #expect(loaded.accessToken == nil, "short-lived access tokens never travel")
+        #expect(phone.clients.canHoldSharedCopies)
+        #expect(try phone.clients.loadAll().map(\.config.clientID) == [Fixture.clientID])
+        let text = phoneKeychain.items.map { String(decoding: $0.data, as: UTF8.self) }.joined()
+        #expect(!text.contains("accessToken"))
+    }
+
+    @Test func removingAnAccountHereKeepsTheSharedSignInUntilItIsRemovedEverywhere() throws {
+        let keychain = GroupKeychain(defaultGroup: Fixture.defaultGroup)
+        let install = Install(keychain, style: .dataProtection, group: Fixture.group)
+        try install.synced.save(Fixture.token("synthetic-refresh-a"), account: Fixture.a)
+        try install.synced.delete(account: Fixture.a)
+        #expect(try install.local.allAccounts().isEmpty)
+        #expect(try install.shared.read(account: Fixture.a) == .found(Fixture.grant("synthetic-refresh-a", version: 1)),
+                "the other device keeps its sign-in")
+        try install.synced.deleteEverywhere(account: Fixture.a)
+        #expect(try install.shared.read(account: Fixture.a) == .missing)
+    }
+
+    @Test func withoutAGroupTheSharedItemsStayInTheDefaultGroupAsBefore() throws {
+        let keychain = GroupKeychain(defaultGroup: Fixture.defaultGroup)
+        let install = Install(keychain, style: .dataProtection, group: nil)
+        try install.synced.save(Fixture.token("synthetic-refresh-a"), account: Fixture.a)
+        #expect(keychain.ops.allSatisfy { $0.group == nil }, "no query names a group")
+        #expect(keychain.items.filter(\.synchronizable).allSatisfy { $0.group == Fixture.defaultGroup })
+    }
 }

@@ -232,7 +232,18 @@ public enum SyncedSettings {
 
     // MARK: Device-local keys
 
-    public static let deviceLocalRules: [SettingRule] = [
+    public static let deviceLocalRules: [SettingRule] = deviceLocalCommonRules + developerRules
+
+    // A developer launch switch: its name must not be in a Release binary (check-release.sh scans for it)
+    #if DEBUG || OH_DEV_TOOLS
+    private static let developerRules: [SettingRule] = [
+        local("-FakeGmailNotifications", .bool, .diagnostics, storage: defaults),
+    ]
+    #else
+    private static let developerRules: [SettingRule] = []
+    #endif
+
+    private static let deviceLocalCommonRules: [SettingRule] = [
         // Account choice and sync budgets
         local("default_account", .string, .deviceState, uncertain: true, note: "Holds a local account id"),
         local("body_horizon_days", .int, .storageBudget),
@@ -303,7 +314,6 @@ public enum SyncedSettings {
         local("AppleActionOnDoubleClick", .string, .system, storage: defaults),
         local("NativeFeatures", .string, .diagnostics, storage: defaults),
         local("NativeListSelection", .string, .diagnostics, storage: defaults),
-        local("-FakeGmailNotifications", .bool, .diagnostics, storage: defaults),
         local("privacy.appLock", .bool, .security, storage: defaults),
         local("privacy.appLock.delay", .int, .security, storage: defaults),
         local("inbox.swipe.leading", .string, .platform, storage: defaults),
