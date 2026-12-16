@@ -364,7 +364,9 @@ public actor AccountSyncer {
         }
         guard !needed.isEmpty else { return }
         do {
-            let results = try await api.getMessages(ids: needed, format: .full, metadataHeaders: [], priority: .interactive)
+            let response = try await api.getMessages(ids: needed, format: .full, metadataHeaders: [], priority: .interactive)
+            let results = try await BodyPartFetcher.fill(response, api: api, priority: .interactive, log: log,
+                                                         account: account)
             try BodyFetcher.store(results, account: account, store: store, log: log)
         } catch GmailError.cancelled {
             throw GmailError.cancelled

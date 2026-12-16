@@ -166,8 +166,8 @@ final class ProbeGmail: GmailAPI {
                      priority: RequestPriority) async throws -> [BatchItemResult<GmailMessage>] {
         try await inner.getMessages(ids: ids, format: format, metadataHeaders: metadataHeaders, priority: priority)
     }
-    func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
-        try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID)
+    func getAttachment(messageID: String, attachmentID: String, priority: RequestPriority) async throws -> Data {
+        try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID, priority: priority)
     }
     func batchModifyMessages(ids: [String], add: [String], remove: [String]) async throws {
         note(.batchModify)

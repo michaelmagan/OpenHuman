@@ -31,7 +31,9 @@ public struct BodyFetcher: Sendable {
             let full = try await api.getThread(id: threadID.rawValue, format: .full, metadataHeaders: [],
                                                priority: priority)
             let messages = (full.messages ?? []).filter { wanted.contains($0.id) }
-            let results = messages.map { BatchItemResult(id: $0.id, result: Result<GmailMessage, GmailError>.success($0)) }
+            let results = try await BodyPartFetcher.fill(
+                messages.map { BatchItemResult(id: $0.id, result: Result<GmailMessage, GmailError>.success($0)) },
+                api: api, priority: priority, log: log, account: account)
             let stored = try Self.store(results, account: account, store: store, log: log)
             let missing = wanted.subtracting(messages.map(\.id))
             let candidates = Self.provenGone(before.filter { missing.contains($0.gmailMessageID.rawValue) }, by: full)
@@ -43,6 +45,8 @@ public struct BodyFetcher: Sendable {
                     _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
                 }
             }
+            // Why: a message whose body part may still download keeps no body, and the caller sees why
+            for item in results { if case .failure(let error) = item.result { throw error } }
             return stored
         } catch GmailError.notFound {
             // Why: the thread may be new to the replica that answered; a real deletion arrives through history
@@ -54,7 +58,9 @@ public struct BodyFetcher: Sendable {
     @discardableResult
     public func ensureBody(_ id: GmailMessageID, priority: RequestPriority = .interactive) async throws -> Bool {
         do {
-            let message = try await api.getMessage(id: id.rawValue, format: .full, metadataHeaders: [], priority: priority)
+            let fetched = try await api.getMessage(id: id.rawValue, format: .full, metadataHeaders: [], priority: priority)
+            let message = try await BodyPartFetcher.fill(fetched, api: api, priority: priority, log: log,
+                                                         account: account)
             return try Self.store([BatchItemResult(id: id.rawValue, result: .success(message))], account: account,
                                   store: store, log: log) == 1
         } catch GmailError.notFound {

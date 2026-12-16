@@ -191,7 +191,7 @@ extension MailEngine {
               let message = try? await api.getMessage(id: id, format: .full, metadataHeaders: [], priority: .interactive),
               let payload = message.payload,
               let parsed = try? MIMEParser.parse(gmailPayload: payload.mimePart) else { return nil }
-        return DrainContext.GmailDraftParts(messageID: message.id, attachments: parsed.attachments)
+        return DrainContext.GmailDraftParts(messageID: message.id, attachments: GmailMapper.draftFiles(parsed))
     }
 
     func requireDraft(_ id: DraftID) throws -> DraftListItem {
