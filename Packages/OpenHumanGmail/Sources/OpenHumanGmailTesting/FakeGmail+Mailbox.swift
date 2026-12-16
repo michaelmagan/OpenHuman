@@ -283,14 +283,24 @@ extension FakeGmail {
         }
         headers.removeAll { ["content-type", "content-transfer-encoding", "mime-version"].contains($0.name.lowercased()) }
         var body = rawBody, html: String?
-        if let parsed = try? MIMEParser.parse(rfc822: raw), parsed.textBody != nil || parsed.htmlBody != nil {
+        let parsed = try? MIMEParser.parse(rfc822: raw)
+        if let parsed, parsed.textBody != nil || parsed.htmlBody != nil {
             body = parsed.textBody ?? ""
             html = parsed.htmlBody
         }
         let id = nextID()
+        let files = keepsUploadedAttachments ? (parsed?.attachments ?? []).compactMap { file in
+            file.inlineData.map {
+                FakeGmailAttachment(filename: file.filename, mimeType: file.mimeType, data: $0, contentID: file.contentID,
+                                    isAttachment: !file.isInline)
+            }
+        } : []
+        let (payload, stored) = files.isEmpty
+            ? (Self.payload(headers: headers, text: body, html: html), [:])
+            : Self.payload(headers: headers, text: body, html: html, attachments: files, messageID: id)
         insert(StoredMessage(id: id, threadID: threadID ?? id, labels: labels, internalDate: nextDate(nil), historyID: 0,
-                             snippet: String(body.prefix(100)), payload: Self.payload(headers: headers, text: body, html: html),
-                             sizeEstimate: raw.count))
+                             snippet: String(body.prefix(100)), payload: payload, sizeEstimate: raw.count,
+                             attachments: stored))
         return id
     }
 

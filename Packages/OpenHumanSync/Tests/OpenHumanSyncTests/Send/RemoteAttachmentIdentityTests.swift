@@ -81,6 +81,7 @@ import Testing
 
     // Gmail's copy is now one uploaded here, and the bytes saved with it are gone: the order is all that is left
     private func uploadedWithoutCache(_ h: WriteHarness) async throws -> (DraftListItem, DrainContext) {
+        await h.gmail.setKeepsUploadedAttachments(true)
         let drainer = h.drainer(api: try h.client)
         let draft = try await imported(h, [first, second])
         let uploaded = try await h.upload(draft.id, drainer: drainer)
@@ -88,6 +89,9 @@ import Testing
         #expect(uploaded.content.attachments.allSatisfy { $0.remoteMessageID == draft.gmailMessageID?.rawValue },
                 "the files still name the parts of the message they came with")
         let context = DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let copy = try await context.gmailDraftParts(of: uploaded)
+        #expect(copy?.messageID == uploaded.gmailMessageID?.rawValue)
+        #expect(copy?.attachments.count == 2, "Gmail's copy holds both uploaded files")
         context.remoteCache(for: draft.id)?.clear()
         return (uploaded, context)
     }
