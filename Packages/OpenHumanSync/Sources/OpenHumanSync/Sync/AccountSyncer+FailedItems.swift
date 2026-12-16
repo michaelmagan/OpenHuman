@@ -52,8 +52,6 @@ struct MessageNotProvenGone: Error, Equatable, Sendable {}
 extension AccountSyncer {
     // The most retired items kept for Diagnostics and "fetch again"; the oldest go first
     static let retiredItemsKept = 500
-    // A failing thread item first failed this long ago is past any replica lag, so a 404 on its retry deletes its rows
-    static let threadGoneAfterFailingFor: TimeInterval = 3_600
 
     static func isItemFault(_ error: Error) -> Bool {
         switch error {
@@ -256,6 +254,14 @@ extension AccountSyncer {
         return now.timeIntervalSince(item.lastFailedAt) >= wait
     }
 
+    // The order due items are retried in: fewer attempts first, then the longest waiting. Why: an item skipped at once
+    // (a 404 not proven gone) is usually new mail a replica had not seen yet; it must not wait behind a backlog of old
+    // failures that fell due together. An old item still gets its turn once the fresh ones are stored or back off
+    static func retriesBefore(_ a: SyncFailedItem, _ b: SyncFailedItem) -> Bool {
+        (a.attempts, a.lastFailedAt, a.kind.rawValue, a.gmailID)
+            < (b.attempts, b.lastFailedAt, b.kind.rawValue, b.gmailID)
+    }
+
     // Fetches recorded items again, a few per run. Never fails the run: what still fails stays recorded.
     func retryFailedItems(generation: Int, tombstone: HistoryID) async throws -> Counts {
         let now = clock.now
@@ -264,7 +270,7 @@ extension AccountSyncer {
         if !retired.isEmpty { try saveFailedItems(items, retiring: retired) }
         let due = items.values
             .filter { failedItemIsDue($0, now: now) }
-            .sorted { ($0.lastFailedAt, $0.gmailID) < ($1.lastFailedAt, $1.gmailID) }
+            .sorted(by: Self.retriesBefore)
             .prefix(max(settings.failedItemRetriesPerRun, 0))
         guard !due.isEmpty else { return Counts() }
         var counts = Counts()
@@ -288,13 +294,8 @@ extension AccountSyncer {
                                                       hints: hints, fetched: &fetched, outcomes: &outcomes)
             }
             if !threads.isEmpty {
-                // Why: a thread that has failed for longer than any replica lag and now answers 404 is gone; kept, its
-                // rows could outlive a resync that retained them while it failed
-                let longFailing = Set(due.filter {
-                    $0.kind == .thread && now.timeIntervalSince($0.firstFailedAt) >= Self.threadGoneAfterFailingFor
-                }.map(\.gmailID))
                 let result = try await fetchThreadChunk(threads, generation: generation, priority: .sync, sweep: false,
-                                                        tombstone: tombstone, goneIfNotFound: longFailing)
+                                                        tombstone: tombstone)
                 counts += result.counts
                 outcomes.formUnion(result.outcomes)
             }

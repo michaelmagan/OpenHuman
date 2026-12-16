@@ -240,26 +240,46 @@ import Testing
         #expect(try h.message(first) == nil, "the real deletion arrives through history")
     }
 
-    // A thread that has failed for longer than any replica lag and then answers 404 is gone; its rows are deleted
-    @Test func aThreadFailingForOverAnHourThatAnswersNotFoundLosesItsMessages() async throws {
+    // A thread 404 is not proof its messages are gone, however long the thread has failed: Gmail put this message in
+    // another thread, so the old one answers 404 while the message itself is still there. Its row stays, and no
+    // deletion marker refuses a later copy of it
+    @Test func aThreadFailingForOverAnHourWhoseMessageMovedKeepsItOnA404() async throws {
         let clock = InstantClock(now: testNow)
         var settings = SyncSettings()
         settings.failedItemAttempts = 1
         let h = try SyncHarness(settings: settings, clock: clock)
         await h.gmail.seedInbox(count: 1)
         try await h.syncer.sync(reason: "launch")
-        let (first, thread) = await h.gmail.deliver(subject: "Plans")
+        let (moved, thread) = await h.gmail.deliver(subject: "Plans")
         await h.gmail.failThread(thread, with: .server(status: 500, message: nil))
         try await h.syncer.sync(reason: "poll")
-        #expect(try h.store.syncFailedItems(account: h.account).map(\.gmailID) == [thread])
-        #expect(try h.message(first) != nil)
+        let failed = try h.store.syncFailedItems(account: h.account)
+        #expect(failed.map(\.gmailID) == [thread] && failed.first?.kind == .thread)
+        #expect(try h.message(moved) != nil)
 
-        await h.gmail.failThread(thread, with: .notFound("threads/\(thread)"))
+        await h.gmail.moveMessage(moved, toThread: "rethreaded")
+        await h.gmail.failThread(thread, with: nil)
         clock.advance(by: .seconds(3_601))
         try await h.syncer.sync(reason: "poll")
 
-        #expect(try h.message(first) == nil)
-        #expect(try h.store.syncFailedItems(account: h.account).isEmpty)
+        #expect(try h.message(moved) != nil, "a thread 404 alone does not delete its rows")
+        let copy = try await h.gmail.getMessage(id: moved, format: .metadata, metadataHeaders: [], priority: .sync)
+        let stale = try GmailMapper.messageUpsert(copy, includeBody: false)
+        let result = try h.store.upsertMessages([stale], account: h.account, generation: 1)
+        #expect(result.skippedTombstoned == 0, "no deletion marker was written")
+        #expect(try h.message(moved) != nil)
+    }
+
+    // A message skipped at once is usually new mail; it is retried before old failures that fell due together
+    @Test func freshFailuresAreRetriedBeforeOldOnes() {
+        let old = SyncFailedItem(kind: .message, gmailID: "old", attempts: 5, errorCode: "server",
+                                 firstFailedAt: testNow, lastFailedAt: testNow, skipped: true)
+        let older = SyncFailedItem(kind: .message, gmailID: "older", attempts: 5, errorCode: "server",
+                                   firstFailedAt: testNow, lastFailedAt: testNow.addingTimeInterval(-60), skipped: true)
+        let fresh = SyncFailedItem(kind: .message, gmailID: "fresh", attempts: 1, errorCode: "not_proven_gone",
+                                   firstFailedAt: testNow, lastFailedAt: testNow.addingTimeInterval(600), skipped: true)
+        let order = [old, fresh, older].sorted(by: AccountSyncer.retriesBefore).map(\.gmailID)
+        #expect(order == ["fresh", "older", "old"])
     }
 
     // An item retired in an earlier settle that fails again stays retired with the failure recorded, instead of coming

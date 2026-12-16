@@ -35,9 +35,13 @@ public struct SyncSettings: Sendable {
     public var failedItemBurstLimit: Int = 200
     public var failedItemBurstWindow: Duration = .seconds(86_400)
     // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped.
-    // Why 6,000: skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
+    // Why 6,000: brake skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
     // `failedItemRetireAfter` after its first failure, so at most 200 x 30 = 6,000 are ever recorded. At this size the
-    // cap never holds sync on its own; only the burst brake does, and it frees within a window
+    // cap never holds sync on its own; only the burst brake does, and it frees within a window.
+    // A 404 not proven gone (`not_proven_gone`) is skipped at once with no skip time, so it counts toward neither the
+    // burst limit nor this cap. Those entries are bounded otherwise: a history delete or a fetch that stores the
+    // message clears one, and what is left retires `failedItemRetireAfter` after its first failure. However many there
+    // are, at most `failedItemRetriesPerRun` items are retried a run
     public var failedItemCap: Int = 6_000
     // A skipped item still failing this long after its first failure is no longer retried; the sync log records it
     public var failedItemRetireAfter: Duration = .seconds(30 * 86_400)
