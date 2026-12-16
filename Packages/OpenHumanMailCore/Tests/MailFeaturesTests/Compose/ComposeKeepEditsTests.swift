@@ -128,6 +128,38 @@ import Testing
         #expect(session.notice?.kind == .info)
     }
 
+    // Two files of the same name from a draft written elsewhere: each keeps its own bytes by its Gmail part
+    @Test func sameNamedGmailPartsAreCopiedByTheirPart() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        let one = DraftAttachmentInfo(filename: "scan.pdf", mimeType: "application/pdf", size: 4,
+                                      remotePartID: "1", remoteMessageID: "m-old")
+        let two = DraftAttachmentInfo(filename: "scan.pdf", mimeType: "application/pdf", size: 4,
+                                      remotePartID: "2", remoteMessageID: "m-old")
+        // Gmail lists the parts in another order than the window shows them
+        f.store.setRemoteDraftAttachments(old, [
+            RemoteDraftAttachment(attachment: two, data: Data("two!".utf8)),
+            RemoteDraftAttachment(attachment: one, data: Data("one!".utf8)),
+        ])
+        session.attachments += [one, two]
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        f.store.setRemoteDraftAttachments(old, [])
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        let row = try await keptDraft(f, session, leaving: old)
+
+        let kept = row.fields.attachments
+        #expect(kept.count == 2)
+        #expect(kept.allSatisfy { $0.localPath != nil }, "no part depends on the old Gmail draft")
+        let keptOne = try #require(kept.first { $0.remotePartID == "1" })
+        let keptTwo = try #require(kept.first { $0.remotePartID == "2" })
+        #expect(bytes(f, keptOne) == Data("one!".utf8))
+        #expect(bytes(f, keptTwo) == Data("two!".utf8))
+        #expect(session.notice?.kind == .info)
+    }
+
     @Test func partsThatCantBeCopiedAreDroppedAndNamed() async throws {
         let f = ComposeFixture()
         let (session, old) = try await reply(f)

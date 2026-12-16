@@ -84,11 +84,15 @@ extension ComposeManager {
             session.expectsDraftGone = true
         }
         guard let commands = environment.commands else { return }
+        let deleting = Set(pending.scheduledDrafts + pending.holds + pending.sessions.compactMap(\.draftKey))
+            .subtracting(discardedHere)
+        discardedHere.formUnion(deleting)
         do {
             try await commands.discardDrafts(in: pending.threads)
         } catch MailPortError.notFound(_) {
             // Deleted elsewhere already: nothing to bring back
         } catch {
+            discardedHere.subtract(deleting)
             pending.restore()
             for session in pending.sessions { reopen(session) }
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")

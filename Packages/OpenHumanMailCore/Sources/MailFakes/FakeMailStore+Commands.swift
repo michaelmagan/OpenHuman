@@ -115,6 +115,7 @@ extension FakeMailStore {
             try checkWritable(&s)
             guard s.drafts[key] != nil else { throw MailPortError.notFound("draft") }
             s.removeDraft(key)
+            s.discardedDrafts.insert(key)
         }
     }
 
@@ -125,7 +126,10 @@ extension FakeMailStore {
             let keys = s.drafts.values.filter { draft in
                 draft.status != .sending && draft.thread.map { wanted.contains($0) } == true
             }.map(\.id)
-            for key in keys { s.removeDraft(key) }
+            for key in keys {
+                s.removeDraft(key)
+                s.discardedDrafts.insert(key)
+            }
         }
     }
 

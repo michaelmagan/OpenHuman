@@ -49,14 +49,18 @@ public final class MailStoreCommands: MailCommanding, Sendable {
 
     public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
         let parts = try await Self.mapping("the draft") { try await engine().draftRemoteAttachments(key) }
-        return parts.map { part in
-            let a = part.attachment
-            return RemoteDraftAttachment(
-                attachment: DraftAttachmentInfo(localPath: a.localPath, sourceAttachmentID: a.sourceAttachmentID,
-                                                filename: a.filename, mimeType: a.mimeType, size: a.size,
-                                                contentID: a.contentID, isInline: a.isInline),
-                data: part.data)
-        }
+        return parts.map(Self.remoteAttachment)
+    }
+
+    // Why: the compose window finds a part's bytes by the attachment it holds, which carries the Gmail part
+    static func remoteAttachment(_ part: RemoteDraftPart) -> RemoteDraftAttachment {
+        let a = part.attachment
+        return RemoteDraftAttachment(
+            attachment: DraftAttachmentInfo(localPath: a.localPath, sourceAttachmentID: a.sourceAttachmentID,
+                                            filename: a.filename, mimeType: a.mimeType, size: a.size,
+                                            contentID: a.contentID, isInline: a.isInline,
+                                            remotePartID: a.remotePartID, remoteMessageID: a.remoteMessageID),
+            data: part.data)
     }
 
     public func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {

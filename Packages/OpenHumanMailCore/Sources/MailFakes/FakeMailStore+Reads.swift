@@ -166,11 +166,12 @@ extension FakeMailStore {
         state.withLock { s in s.sent.last { $0.draft == draft }?.thread }
     }
 
-    // The fake removes a draft when it sends or discards it; one gone without a sent copy was discarded
+    // The fake removes a draft when it sends or discards it. Like the live store, a draft it never knew is unknown
     public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
-        state.withLock { s in
+        state.withLock { s -> DraftStatus? in
             if let row = s.drafts[draft] { return row.status }
-            return s.sent.contains { $0.draft == draft } ? .sent : .discarded
+            if s.sent.contains(where: { $0.draft == draft }) { return .sent }
+            return s.discardedDrafts.contains(draft) ? .discarded : nil
         }
     }
 

@@ -79,6 +79,36 @@ import Testing
         #expect(!raw.contains(first.data.base64EncodedString()), "the removed file is not uploaded")
     }
 
+    // Gmail's copy is now one uploaded here, and the bytes saved with it are gone: the order is all that is left
+    private func uploadedWithoutCache(_ h: WriteHarness) async throws -> (DraftListItem, DrainContext) {
+        let drainer = h.drainer(api: try h.client)
+        let draft = try await imported(h, [first, second])
+        let uploaded = try await h.upload(draft.id, drainer: drainer)
+        #expect(uploaded.gmailMessageID != nil && uploaded.gmailMessageID != draft.gmailMessageID)
+        #expect(uploaded.content.attachments.allSatisfy { $0.remoteMessageID == draft.gmailMessageID?.rawValue },
+                "the files still name the parts of the message they came with")
+        let context = DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        context.remoteCache(for: draft.id)?.clear()
+        return (uploaded, context)
+    }
+
+    @Test func afterAnUploadTheRemovalOfASameNamedFileFailsRatherThanGuess() async throws {
+        let h = try await WriteHarness(onDisk: true)
+        let (uploaded, context) = try await uploadedWithoutCache(h)
+        let kept = try removeFirst(h, uploaded.id)
+        await #expect(throws: DraftMessage.Failure.self, "two equal candidates and one file: no bytes are guessed") {
+            _ = try await context.message(for: kept)
+        }
+    }
+
+    @Test func afterAnUploadUnchangedSameNamedFilesKeepTheirOrder() async throws {
+        let h = try await WriteHarness(onDisk: true)
+        let (uploaded, context) = try await uploadedWithoutCache(h)
+        let built = try await context.message(for: try h.draft(uploaded.id))
+        let data = built.outgoing.attachments.map(\.data)
+        #expect(data == [first.data, second.data], "nothing was removed since the upload, so its order holds")
+    }
+
     // A draft stored before attachments knew their Gmail part: files of different sizes are still told apart
     @Test func anAttachmentWithoutAPartIsMatchedBySize() async throws {
         let h = try await WriteHarness(onDisk: true)

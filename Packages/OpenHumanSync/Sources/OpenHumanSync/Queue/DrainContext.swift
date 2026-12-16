@@ -128,15 +128,23 @@ struct DrainContext: Sendable {
     static func matchingPart(_ attachment: DraftAttachment, of draft: DraftListItem, index: Int,
                              in remote: GmailDraftParts) -> ParsedAttachment? {
         let sameKind = remote.attachments.filter { sameIdentity(attachment, $0) }
-        if let partID = attachment.remotePartID, !partID.isEmpty, attachment.remoteMessageID == remote.messageID {
+        let knowsItsPart = attachment.remotePartID?.isEmpty == false
+        if let partID = attachment.remotePartID, knowsItsPart, attachment.remoteMessageID == remote.messageID {
             return sameKind.first { $0.partID == partID }
         }
+        let listed = draft.content.attachments.filter { sameIdentity($0, attachment) }
         let earlier = draft.content.attachments.prefix(index - 1).filter { sameIdentity($0, attachment) }
         let sameSize = sameKind.filter { $0.size == attachment.size }
         if !sameSize.isEmpty {
+            // Why: Gmail's copy was uploaded here since this file came from Gmail, and a file from Gmail can only be
+            // removed here. While the counts agree the order is the upload's; once they differ, nothing is guessed
+            if knowsItsPart, sameSize.count > 1, listed.filter({ $0.size == attachment.size }).count != sameSize.count {
+                return nil
+            }
             let position = earlier.filter { $0.size == attachment.size }.count
             return position < sameSize.count ? sameSize[position] : nil
         }
+        if knowsItsPart, sameKind.count > 1, listed.count != sameKind.count { return nil }
         return earlier.count < sameKind.count ? sameKind[earlier.count] : nil
     }
 

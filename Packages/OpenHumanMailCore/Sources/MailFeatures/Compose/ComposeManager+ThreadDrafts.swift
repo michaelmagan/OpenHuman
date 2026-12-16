@@ -82,11 +82,13 @@ extension ComposeManager {
             discardingDrafts.remove(key)
             return
         }
+        discardedHere.insert(key)
         do {
             try await commands.discardDraft(key)
         } catch MailPortError.notFound(_) {
             // Deleted elsewhere already: nothing to bring back
         } catch {
+            discardedHere.remove(key)
             discardingDrafts.remove(key)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             environment.notices.post(String(localized: "Couldn't discard the draft. \(detail)"), style: .error)
