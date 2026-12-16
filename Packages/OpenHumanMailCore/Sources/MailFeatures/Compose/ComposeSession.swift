@@ -100,10 +100,10 @@ public final class ComposeSession: Identifiable {
     public let thread: ThreadKey?
     public private(set) var replyTo: MessageKey?
     public private(set) var replyToGmailMessageID: GmailMessageID?
-    public private(set) var draftKey: DraftKey?
+    public private(set) var draftKey: DraftKey? { didSet { if draftKey != oldValue { refreshOpenClaim() } } }
     public private(set) var version: Int?
     public var placement: Placement
-    public internal(set) var isOpen = true
+    public internal(set) var isOpen = true { didSet { if isOpen != oldValue { refreshOpenClaim() } } }
     public internal(set) var isPreparing = false
     public private(set) var focusRequest = 0
     @ObservationIgnored public var focusHandled = 0
@@ -223,7 +223,12 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored private var snippetTask: Task<Void, Never>?
     @ObservationIgnored var preparation: Task<Void, Never>?
     @ObservationIgnored var fromResolution: Task<Void, Never>?
-    @ObservationIgnored var expectsDraftGone = false
+    @ObservationIgnored var expectsDraftGone = false { didSet { if expectsDraftGone != oldValue { refreshOpenClaim() } } }
+    // The draft this window has marked open in `services.openDrafts`, so a scheduled send waits while it is edited here
+    @ObservationIgnored private var claimedDraft: DraftKey?
+    // The stored draft went away while a save was running; the save decides what happens next
+    @ObservationIgnored private var goneDuringSave = false
+    @ObservationIgnored private var lastRecoveryRecord: DraftRecoveryRecord?
     @ObservationIgnored var resumed = false
     @ObservationIgnored var draftThread: ThreadKey?
     @ObservationIgnored var onDraftGone: (@MainActor (ComposeSession, DraftStatus) -> Void)?
@@ -256,6 +261,7 @@ public final class ComposeSession: Identifiable {
     }
 
     isolated deinit {
+        if let claimedDraft { services.openDrafts.closed(claimedDraft) }
         bodySyncTask?.cancel()
         saveTask?.cancel()
         observeTask?.cancel()
@@ -706,19 +712,25 @@ public final class ComposeSession: Identifiable {
         _ = await saveChain?.value
     }
 
-    private func performSave(force: Bool, afterConflict: Bool = false) async -> Bool {
+    // How many times a save that met a newer stored version is tried again before it waits for the next change
+    static let conflictRetries = 2
+
+    private func performSave(force: Bool, conflictRetry: Int = 0) async -> Bool {
         guard canPersist, let commands = services.commands else { return false }
         await preparation?.value
         syncBody()
         if draftKey != nil, !dirty { return true }
         if draftKey == nil, !userEdited, mode == .new, !force { return true }
         let fields = assembledFields()
+        // Why: the recovery record must hold what this save stores; typing during the save is not in it yet
+        let saved = (document: document, quotedText: quotedText, includesSignature: includesSignature)
+        let target = draftKey
         dirty = false
         saveState = .saving
         isSaving = true
         defer { isSaving = false }
         do {
-            if let key = draftKey {
+            if let key = target {
                 version = try await commands.updateDraft(key, fields, expectedVersion: version)
                 savedFields = fields
             } else {
@@ -731,42 +743,118 @@ public final class ComposeSession: Identifiable {
                 startObserving(created.key)
             }
             if let key = draftKey, let version {
-                services.recovery.save(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: document,
-                                                           quotedText: quotedText, includeSignature: includesSignature))
+                writeRecovery(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: saved.document,
+                                                  quotedText: saved.quotedText, includeSignature: saved.includesSignature))
             }
             // Typing during the save counts as unsaved
             syncBody()
+            if goneDuringSave, let key = draftKey {
+                goneDuringSave = false
+                // The stored draft was sent or deleted right after this save
+                if isOpen, !expectsDraftGone {
+                    if dirty {
+                        keepEditsAsNewDraft(leaving: key, sent: draftStatus == .sending || draftStatus == .sent)
+                        return await performSave(force: force)
+                    }
+                    onDraftGone?(self, draftStatus)
+                    return true
+                }
+            }
             saveState = dirty ? .saving : .saved
             if dirty { scheduleSave() }
             return !dirty
         } catch MailPortError.conflict {
-            guard let key = draftKey, let row = await services.draftRow(key) else {
-                saveState = .saved
-                return false
-            }
-            // Why: the stored draft moved on while this window had unsaved changes; what is written here is never dropped
-            if !afterConflict, row.version != version, [.editing, .scheduled, .failed].contains(row.status) {
-                version = row.version
-                apply(row: row)
-                dirty = true
-                // A version that moved without new content (a schedule, a review state) leaves nothing to choose
-                if row.fields != savedFields {
-                    otherVersion = row
-                    refreshConflictChoice()
-                }
-                return await performSave(force: force, afterConflict: true)
-            }
-            saveState = .saved
-            otherVersion = nil
-            refreshConflictChoice()
-            load(from: row, recovered: nil)
-            notice = Notice(.warning, String(localized: "This draft changed somewhere else. Mail reloaded it."))
-            return false
+            return await saveAfterConflict(force: force, retry: conflictRetry)
+        } catch MailPortError.notFound where target != nil {
+            return await saveAfterConflict(force: force, retry: conflictRetry)
         } catch {
             dirty = true
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
+    }
+
+    // Why: the stored draft moved on while this window had unsaved changes. What is typed here is never replaced by the
+    // stored copy: it is saved over a newer version, or kept as a new draft if the stored one was sent or deleted
+    private func saveAfterConflict(force: Bool, retry: Int) async -> Bool {
+        dirty = true
+        guard let key = draftKey else {
+            saveState = .failed(String(localized: "Couldn't save the draft"))
+            return false
+        }
+        let row = await services.draftRow(key)
+        // A newer stored state already moved this window to another draft
+        guard draftKey == key else { return false }
+        guard let row, [.editing, .scheduled, .failed].contains(row.status) else {
+            goneDuringSave = false
+            guard !expectsDraftGone else {
+                // This window sent or discarded the draft itself; nothing is written over it
+                saveState = .saved
+                return false
+            }
+            keepEditsAsNewDraft(leaving: key, sent: row?.status == .sending || row?.status == .sent)
+            return await performSave(force: force)
+        }
+        if row.version != version {
+            version = row.version
+            apply(row: row)
+            // A version that moved without new content (a schedule, a review state) leaves nothing to choose
+            if row.fields != savedFields {
+                otherVersion = row
+                refreshConflictChoice()
+            }
+            if retry < Self.conflictRetries { return await performSave(force: force, conflictRetry: retry + 1) }
+        }
+        // Still refused: the text stays here, unsaved, and the next change tries again
+        if let version {
+            writeRecovery(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: document,
+                                              quotedText: quotedText, includeSignature: includesSignature))
+        }
+        saveState = .failed(String(localized: "Couldn't save the draft"))
+        notice = Notice(.warning, String(localized: "This draft keeps changing somewhere else. Your text is kept here and saves with your next change."))
+        return false
+    }
+
+    /// The stored draft was sent or deleted while this window held changes it had not stored. The changes stay here as
+    /// a new draft, so nothing typed is lost and a half-edited message is never reported as the one that went out.
+    private func keepEditsAsNewDraft(leaving gone: DraftKey, sent: Bool) {
+        guard draftKey == gone else { return }
+        goneDuringSave = false
+        observeTask?.cancel()
+        observeTask = nil
+        services.recovery.remove(gone)
+        lastRecoveryRecord = nil
+        draftKey = nil
+        version = nil
+        savedFields = nil
+        otherVersion = nil
+        storedConflict = false
+        refreshConflictChoice()
+        sendAt = nil
+        sendCondition = .always
+        draftStatus = .editing
+        draftError = nil
+        source = .user
+        review = .none
+        userEdited = true
+        dirty = true
+        notice = Notice(.info, sent
+            ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
+            : String(localized: "This draft was sent or deleted somewhere else. Your changes are kept here as a new draft."))
+    }
+
+    private func writeRecovery(_ record: DraftRecoveryRecord) {
+        guard record != lastRecoveryRecord else { return }
+        lastRecoveryRecord = record
+        services.recovery.save(record)
+    }
+
+    private func refreshOpenClaim() {
+        let wanted = isOpen && !expectsDraftGone ? draftKey : nil
+        guard wanted != claimedDraft else { return }
+        if let claimedDraft { services.openDrafts.closed(claimedDraft) }
+        claimedDraft = wanted
+        if let wanted { services.openDrafts.opened(wanted) }
     }
 
     func load(from row: DraftSummary, recovered: DraftRecoveryRecord?) {
@@ -803,7 +891,7 @@ public final class ComposeSession: Identifiable {
             }
             documentRevision += 1
             apply(row: row)
-            dirty = false
+            dirty = recovered != nil && recoveredTextDiffers(from: row)
             saveState = canPersist ? .saved : saveState
             return
         }
@@ -825,8 +913,15 @@ public final class ComposeSession: Identifiable {
         }
         documentRevision += 1
         apply(row: row)
-        dirty = false
+        dirty = recovered != nil && recoveredTextDiffers(from: row)
         saveState = canPersist ? .saved : saveState
+    }
+
+    // Why: a recovery record can hold typing the stored row never got. Shown but not saved, it would be left out of
+    // the next send; a body that differs from the row counts as unsaved so the send writes it first
+    private func recoveredTextDiffers(from row: DraftSummary) -> Bool {
+        func words(_ text: String?) -> [Substring] { (text ?? "").split(whereSeparator: \.isWhitespace) }
+        return words(assembledFields().bodyText) != words(row.fields.bodyText)
     }
 
     func apply(row: DraftSummary) {
@@ -857,7 +952,22 @@ public final class ComposeSession: Identifiable {
         syncBody()
         guard let row else {
             guard isOpen, !expectsDraftGone else { return }
+            if isSaving {
+                goneDuringSave = true
+                return
+            }
+            if dirty, let key = draftKey {
+                keepEditsAsNewDraft(leaving: key, sent: draftStatus == .sending || draftStatus == .sent)
+                scheduleSave()
+                return
+            }
             onDraftGone?(self, draftStatus)
+            return
+        }
+        // Why: the draft is going out (a scheduled send) while this window holds changes it has not stored
+        if row.status == .sending || row.status == .sent, isOpen, !expectsDraftGone, dirty, !isSaving {
+            keepEditsAsNewDraft(leaving: row.id, sent: true)
+            scheduleSave()
             return
         }
         apply(row: row)
@@ -886,16 +996,20 @@ public final class ComposeSession: Identifiable {
         otherVersion = nil
         storedConflict = false
         refreshConflictChoice()
-        guard stored, let key = draftKey, let commands = services.commands else { return }
-        resolvingConflict = true
-        defer { resolvingConflict = false }
-        do {
-            try await commands.resolveDraftConflict(key, .keepLocal)
-        } catch {
-            storedConflict = true
-            refreshConflictChoice()
-            notice = Notice(.error, String(localized: "Couldn't keep this version. Try again."))
+        if stored, let key = draftKey, let commands = services.commands {
+            resolvingConflict = true
+            defer { resolvingConflict = false }
+            do {
+                try await commands.resolveDraftConflict(key, .keepLocal)
+            } catch {
+                storedConflict = true
+                refreshConflictChoice()
+                notice = Notice(.error, String(localized: "Couldn't keep this version. Try again."))
+                return
+            }
         }
+        // Text a refused save left unsaved is written now that it is chosen
+        if dirty { await save() }
     }
 
     /// Replaces this window's text with the other version and saves it.
@@ -1102,6 +1216,7 @@ struct ComposeServices {
     let rememberFrom: @MainActor (String, ThreadKey) -> Void
     let recordSnippetUse: @MainActor (String) -> Void
     let draftOpened: @MainActor (DraftKey) -> Void
+    var openDrafts: OpenDraftRegistry = .shared
 
     var canPersist: Bool { commands != nil }
 
