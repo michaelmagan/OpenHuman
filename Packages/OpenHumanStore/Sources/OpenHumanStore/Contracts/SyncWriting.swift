@@ -354,19 +354,22 @@ public struct BodyCounts: Hashable, Sendable {
 }
 
 // One step of the one-time pass over messages an earlier parser read wrong (charset or body parts). It only names
-// messages to download again; their text comes from parsing the server's bytes anew.
+// messages to download again; their text comes from parsing the server's bytes anew. A batch with attempts > 0
+// retries only the messages whose download failed that many times before.
 public struct BodyRepairBatch: Hashable, Sendable {
     public var candidates: [GmailMessageID]
     public var withStoredBody: Set<GmailMessageID>
     public var cursor: String
     public var reachedEnd: Bool
+    public var attempts: Int
 
     public init(candidates: [GmailMessageID] = [], withStoredBody: Set<GmailMessageID> = [], cursor: String,
-                reachedEnd: Bool) {
+                reachedEnd: Bool, attempts: Int = 0) {
         self.candidates = candidates
         self.withStoredBody = withStoredBody
         self.cursor = cursor
         self.reachedEnd = reachedEnd
+        self.attempts = attempts
     }
 }
 
@@ -415,6 +418,8 @@ public protocol SyncWriting: Sendable {
     // nil once the account's pass is done
     func bodyRepairBatch(account: AccountID, scanLimit: Int, candidateLimit: Int) throws -> BodyRepairBatch?
     func completeBodyRepairBatch(_ batch: BodyRepairBatch, account: AccountID) throws
+    // Moves past the batch but keeps the failed messages to retry alone on the next run, one attempt more
+    func retryBodyRepairBatch(_ batch: BodyRepairBatch, failed: [GmailMessageID], account: AccountID) throws
     // Stores fresh downloads of named messages where they read differently; returns how many did
     @discardableResult
     func applyBodyRepair(_ messages: [MessageUpsert], account: AccountID) throws -> Int

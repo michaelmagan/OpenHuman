@@ -26,6 +26,8 @@ public struct SyncSettings: Sendable {
     public var bodyDownload = BodyDownloadPolicy()
     public var inviteChecksPerRun: Int = 20
     public var bodyRepairsPerRun: Int = 20
+    // The shortest time between two body repair batches that download mail
+    public var bodyRepairInterval: Duration = .seconds(60)
     // A message or thread Gmail fails on this many runs in a row is skipped and retried later
     public var failedItemAttempts: Int = 3
     // More skipped items than this looks like an outage: sync waits instead of skipping more
@@ -43,7 +45,7 @@ public struct SyncSettings: Sendable {
                 fetchChunk: Int = 50, bodyChunk: Int = 25, metadataHorizon: Duration? = nil,
                 backfillUnitsPerMinute: Int = 3_000, rateLimitPause: Duration = .seconds(60),
                 bodyDownload: BodyDownloadPolicy = BodyDownloadPolicy(), inviteChecksPerRun: Int = 20,
-                bodyRepairsPerRun: Int = 20) {
+                bodyRepairsPerRun: Int = 20, bodyRepairInterval: Duration = .seconds(60)) {
         self.inboxThreads = inboxThreads
         self.prefetchFullBodies = prefetchFullBodies
         self.bodyHorizon = bodyHorizon
@@ -63,6 +65,7 @@ public struct SyncSettings: Sendable {
         self.bodyDownload = bodyDownload
         self.inviteChecksPerRun = inviteChecksPerRun
         self.bodyRepairsPerRun = bodyRepairsPerRun
+        self.bodyRepairInterval = bodyRepairInterval
     }
 }
 
@@ -90,6 +93,7 @@ public actor AccountSyncer {
     var backfillPaused = false
     var backfillWaitsForRun = false
     var pacer: BackfillPacer
+    var bodyRepairAt: Date?
     let gate: BackfillGate?
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0

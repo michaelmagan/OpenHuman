@@ -63,8 +63,14 @@ enum MislabeledFixture {
 }
 
 @Suite struct BodyRepairTests {
-    private func harness(cap: Int = 20) throws -> SyncHarness {
-        try SyncHarness(settings: SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 0, bodyRepairsPerRun: cap))
+    private func harness(cap: Int = 20, interval: Duration = .zero,
+                         clock: any OHClock = InstantClock(now: testNow)) throws -> SyncHarness {
+        try SyncHarness(settings: SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 0, bodyRepairsPerRun: cap,
+                                               bodyRepairInterval: interval), clock: clock)
+    }
+
+    private func passIsDone(_ h: SyncHarness) throws -> Bool {
+        try h.store.bodyRepairBatch(account: h.account, scanLimit: 1, candidateLimit: 1) == nil
     }
 
     private func getMessageCalls(_ h: SyncHarness) async -> Int {
@@ -265,5 +271,49 @@ enum MislabeledFixture {
         try await h.syncer.sync(reason: "poll")
         #expect(await getMessageCalls(h) == 0)
         #expect(try text(h, id) == MislabeledFixture.asStoredBefore(MislabeledFixture.words))
+    }
+
+    @Test func aMessageGmailKeepsFailingOnIsGivenUpAndThePassFinishes() async throws {
+        let h = try harness()
+        var ids: [String] = []
+        for n in 0..<3 {
+            ids.append(await h.gmail.deliver(payload: MislabeledFixture.payload(messageID: "<stuck-\(n)@example.net>")).messageID)
+        }
+        try await h.syncer.sync(reason: "launch")
+        for id in ids { try await storeAsBefore(h, id, body: true) }
+        let stuck = ids[1]
+        await h.gmail.failMessage(stuck, with: .server(status: 503, message: nil))
+
+        var calls: [Int] = []
+        for _ in 0..<5 {
+            await h.gmail.resetAccounting()
+            try await h.syncer.sync(reason: "poll")
+            calls.append(await getMessageCalls(h))
+        }
+        #expect(calls == [3, 1, 1, 0, 0], "the others are downloaded once; the failing one three times, then given up")
+        #expect(try passIsDone(h))
+        #expect(try text(h, ids[0]) == MislabeledFixture.words && text(h, ids[2]) == MislabeledFixture.words)
+        #expect(try text(h, stuck) == MislabeledFixture.asStoredBefore(MislabeledFixture.words))
+    }
+
+    @Test func batchesWaitForTheIntervalWhileTheUserIsActive() async throws {
+        let clock = InstantClock(now: testNow)
+        let h = try harness(cap: 2, interval: .seconds(60), clock: clock)
+        var ids: [String] = []
+        for n in 0..<3 {
+            ids.append(await h.gmail.deliver(payload: MislabeledFixture.payload(messageID: "<paced-\(n)@example.net>")).messageID)
+        }
+        try await h.syncer.sync(reason: "launch")
+        for id in ids { try await storeAsBefore(h, id, body: true) }
+        var calls: [Int] = []
+        for advance in [0, 5, 5, 60, 5, 60] {
+            clock.advance(by: .seconds(advance))
+            await h.gmail.resetAccounting()
+            try await h.syncer.sync(reason: "poll")
+            calls.append(await getMessageCalls(h))
+        }
+        #expect(calls == [2, 0, 0, 1, 0, 0], "runs within a minute of a batch download nothing more")
+        #expect(try ids.allSatisfy { try text(h, $0) == MislabeledFixture.words })
+        #expect(try passIsDone(h))
     }
 }

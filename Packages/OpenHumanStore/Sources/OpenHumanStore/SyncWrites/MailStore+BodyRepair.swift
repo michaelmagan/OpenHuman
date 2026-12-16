@@ -18,20 +18,46 @@ extension MailStore {
     // cp1252's characters for the bytes 0x80 to 0x9F
     static let cp1252Punctuation = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ"
 
-    // Every pattern below holds one of these, so text without any is read once and skipped
-    static let mojibakeLeadGlob = "*[\u{80}-\u{9F}ÂÃÄÅâ]*"
+    // A UTF-8 continuation byte read as cp1252: a Latin-1 sign or cp1252 punctuation
+    static let continuation = "\u{80}-\u{BF}" + cp1252Punctuation
+    // UTF-8 lead bytes 0xE0 to 0xEE read as cp1252; 0xE2 (punctuation) has a pattern of its own
+    static let threeByteLeads = "àãäåæçèéêëìíîï"
 
-    // What a wrong Western read of UTF-8 or cp1252 leaves behind. A lone accented letter followed by punctuation or a
-    // no-break space, as in correct French "été\u{A0}:" or "café’s", matches none of them.
+    // Every pattern below holds one of these, so text without any is read once and skipped
+    static let mojibakeLeadGlob = "*[\u{80}-\u{9F}ÂÃÄÅâÆÈÎÏÐÑ×ØÙ" + threeByteLeads + "áð]*"
+
+    // What a wrong Western read of UTF-8 or cp1252 leaves behind. Each pattern is narrow enough that correct French,
+    // Spanish, Italian, German, Portuguese, Nordic, Polish, Czech, Romanian, Turkish and Vietnamese text matches none:
+    // a lone accented letter followed by punctuation or a no-break space, as in "été\u{A0}:", "CAFÉ…”" or "ÞAÐ…",
+    // is not a signature.
     static let mojibakeGlobs = [
         // A C1 control, as in "don\u{92}t" for "don’t" read as iso-8859-1
         "*[\u{80}-\u{9F}]*",
         // A two-byte UTF-8 letter read as cp1252, as in "Ã©" for "é" or "Å’" for "Œ"
-        "*[ÃÄÅ][\u{80}-\u{BF}" + cp1252Punctuation + "]*",
+        "*[ÃÄÅ][" + continuation + "]*",
         // A no-break space or Latin-1 sign read as cp1252, as in "Â£" for "£"
         "*Â[\u{A0}-\u{BF}]*",
         // Three-byte UTF-8 punctuation read as cp1252, as in "â€™" for "’"
-        "*â[" + cp1252Punctuation + "][\u{80}-\u{BF}" + cp1252Punctuation + "]*",
+        "*â[" + cp1252Punctuation + "][" + continuation + "]*",
+        // Greek or Hebrew, as in "Î©" for "Ω" or "×©" for "ש"
+        "*[ÎÏ×][" + continuation + "]*",
+        // Two Cyrillic letters, as in "Ð¿Ñ€" for "пр"; Icelandic "Ð" ends words, so one is not enough
+        "*[ÐÑ][" + continuation + "][ÐÑ][" + continuation + "]*",
+        // Two Arabic letters, as in "Ù…Ø±" for "مر"; Danish "Ø" and Italian "Ù" end words
+        "*[ØÙ][" + continuation + "][ØÙ][" + continuation + "]*",
+        // Vietnamese "ơ" or "ư", as in "Æ¡"
+        "*Æ[\u{A1}-\u{BF}]*",
+        // Romanian "ș" or "ț", as in "È™"
+        "*È[˜™š›]*",
+        // Two three-byte characters in a row (CJK, kana, Hangul, Thai, Indic), as in "ä¸\u{AD}æ–‡" for "中文"
+        "*[" + threeByteLeads + "][" + continuation + "][" + continuation + "][" + threeByteLeads + "]["
+            + continuation + "][" + continuation + "]*",
+        // A Vietnamese letter with two marks, as in "áº¡" for "ạ"
+        "*á[¸¹º»][" + continuation + "]*",
+        // A byte order mark, as in "ï»¿"
+        "*ï»¿*",
+        // An emoji, as in "ðŸ˜€" for "😀"
+        "*ðŸ*",
     ]
 
     // Alternatives for other readers that an earlier parser listed as attachments
@@ -40,10 +66,13 @@ extension MailStore {
     // Stored HTML at most this long is checked for having nothing to show
     static let blankHTMLCheckBytes = 4096
 
+    // "ceiling date mid", then "attempts id,id" while failed downloads wait for a retry
     struct BodyRepairCursor: Equatable {
         var ceiling: Int64
         var date: Int64
         var mid: Int64
+        var attempts = 0
+        var retry: [String] = []
 
         init(ceiling: Int64, date: Int64 = .max, mid: Int64 = .max) {
             self.ceiling = ceiling
@@ -52,12 +81,23 @@ extension MailStore {
         }
 
         init?(_ text: String) {
-            let parts = text.split(separator: " ").compactMap { Int64($0) }
-            guard parts.count == 3 else { return nil }
-            self.init(ceiling: parts[0], date: parts[1], mid: parts[2])
+            let fields = text.split(separator: " ")
+            guard fields.count == 3 || fields.count == 5 else { return nil }
+            let numbers = fields.prefix(4).compactMap { Int64($0) }
+            guard numbers.count == min(fields.count, 4) else { return nil }
+            self.init(ceiling: numbers[0], date: numbers[1], mid: numbers[2])
+            if fields.count == 5 {
+                attempts = Int(numbers[3])
+                retry = fields[4].split(separator: ",").map(String.init)
+            }
         }
 
-        var encoded: String { "\(ceiling) \(date) \(mid)" }
+        var position: BodyRepairCursor { BodyRepairCursor(ceiling: ceiling, date: date, mid: mid) }
+
+        var encoded: String {
+            let base = "\(ceiling) \(date) \(mid)"
+            return retry.isEmpty ? base : base + " \(attempts) " + retry.joined(separator: ",")
+        }
     }
 
     static func mojibakeSQL(_ column: String) -> String {
@@ -69,6 +109,8 @@ extension MailStore {
     // multipart/mixed joined with a rule, HTML fragments split around attachments joined with a rule, a charset
     // fallback, or an alternative for other readers listed as a file. A charset warning counts unless it only says
     // UTF-8 bytes were read as UTF-8, so the count of "charset:" must exceed the count of "; used utf-8".
+    // Bodies warned "body part stored as an attachment" belong to a later version, together with the parser change
+    // that reads such parts: the current parser still leaves them out, so downloading them again repairs nothing.
     static let bodyChoiceSQL = """
         (m.body_state = 2 AND b.mid IS NOT NULL AND (
             (trim(COALESCE(b.text, ''), ' \t\r\n') = '' AND trim(COALESCE(b.html, ''), ' \t\r\n') = '')
@@ -77,7 +119,6 @@ extension MailStore {
             OR (b.decode_warnings IS NOT NULL
                 AND (length(b.decode_warnings) - length(replace(b.decode_warnings, 'charset:', ''))) / 8
                     > (length(b.decode_warnings) - length(replace(b.decode_warnings, '; used utf-8', ''))) / 12)
-            OR instr(COALESCE(b.decode_warnings, ''), 'body part stored as an attachment') > 0
             OR EXISTS (SELECT 1 FROM attachments a WHERE a.mid = m.mid
                        AND lower(a.mime_type) IN (SELECT value FROM json_each(:alternatives)))))
         """
@@ -92,6 +133,9 @@ extension MailStore {
                 if state == "done" { return nil }
                 let cursor: String? = saved["cursor"]
                 resumed = cursor.flatMap { BodyRepairCursor($0) }
+            }
+            if let resumed, !resumed.retry.isEmpty {
+                return try Self.bodyRepairRetry(resumed, account: account, in: db)
             }
             var position: BodyRepairCursor
             if let resumed {
@@ -147,19 +191,54 @@ extension MailStore {
         }
     }
 
+    // Why: only the messages that failed are downloaded again, so a message Gmail keeps failing on cannot make the
+    // rest of its window download on every run
+    static func bodyRepairRetry(_ cursor: BodyRepairCursor, account: AccountID, in db: Database) throws -> BodyRepairBatch {
+        var stored: [String: Int] = [:]
+        for row in try Row.fetchAll(db, sql: """
+            SELECT gmail_message_id, body_state FROM messages
+            WHERE account_id = ? AND is_draft = 0 AND gmail_message_id IN (SELECT value FROM json_each(?))
+            """, arguments: [account.rawValue, SQLJSON.stringArray(cursor.retry)]) {
+            let id: String = row["gmail_message_id"]
+            let state: Int = row["body_state"]
+            stored[id] = state
+        }
+        var batch = BodyRepairBatch(cursor: cursor.position.encoded, reachedEnd: false, attempts: cursor.attempts)
+        for raw in cursor.retry {
+            guard let state = stored[raw] else { continue }
+            let id = GmailMessageID(raw)
+            batch.candidates.append(id)
+            if state == BodyState.stored.rawValue { batch.withStoredBody.insert(id) }
+        }
+        return batch
+    }
+
     public func completeBodyRepairBatch(_ batch: BodyRepairBatch, account: AccountID) throws {
+        try saveBodyRepair(state: batch.reachedEnd ? "done" : "running", cursor: batch.cursor, account: account)
+    }
+
+    public func retryBodyRepairBatch(_ batch: BodyRepairBatch, failed: [GmailMessageID], account: AccountID) throws {
+        guard !failed.isEmpty, var cursor = BodyRepairCursor(batch.cursor) else {
+            return try completeBodyRepairBatch(batch, account: account)
+        }
+        cursor.attempts = batch.attempts + 1
+        cursor.retry = failed.map(\.rawValue)
+        try saveBodyRepair(state: "running", cursor: cursor.encoded, account: account)
+    }
+
+    private func saveBodyRepair(state: String, cursor: String, account: AccountID) throws {
         try write(countsAsActivity: false) { db in
             try db.execute(sql: """
                 INSERT INTO maintenance_tasks (task, state, cursor, updated_at) VALUES (?, ?, ?, ?)
                 ON CONFLICT(task) DO UPDATE SET state = excluded.state, cursor = excluded.cursor, updated_at = excluded.updated_at
-                """, arguments: [Self.bodyRepairTask(account), batch.reachedEnd ? "done" : "running", batch.cursor,
-                                 nowMillis()])
+                """, arguments: [Self.bodyRepairTask(account), state, cursor, nowMillis()])
         }
     }
 
     // Stores what a fresh download of each message gives, through the ordinary upsert so the search index, snippet
-    // and thread summary follow. A message no longer stored is not added back, a body is never replaced by one with
-    // nothing in it, and a body that reads the same is not written. Returns how many messages read differently.
+    // and thread summary follow. A message no longer stored is not added back, a body that shows something is never
+    // replaced by one that shows nothing or by one missing a part the stored body had, and a body that reads the same
+    // is not written. Returns how many messages read differently.
     @discardableResult
     public func applyBodyRepair(_ messages: [MessageUpsert], account: AccountID) throws -> Int {
         var repaired = 0
@@ -177,7 +256,7 @@ extension MailStore {
         var repaired = 0
         for var message in messages {
             guard let row = try Row.fetchOne(db.cached("""
-                SELECT m.subject, m.from_name, b.mid AS body_mid, b.html, b.text, b.text_format
+                SELECT m.subject, m.from_name, b.mid AS body_mid, b.html, b.text, b.text_format, b.decode_warnings
                 FROM messages m LEFT JOIN message_bodies b ON b.mid = m.mid
                 WHERE m.account_id = ? AND m.gmail_message_id = ?
                 """), arguments: [account, message.gmailMessageID.rawValue]) else { continue }
@@ -190,7 +269,11 @@ extension MailStore {
                 let storedHTML: String? = row["html"]
                 let storedText: String? = row["text"]
                 let storedFormat = (row["text_format"] as String?) ?? BodyTextFormat.fixed.rawValue
-                if !hasContent(html: body.html, text: body.text), hasContent(html: storedHTML, text: storedText) {
+                let storedWarnings = (row["decode_warnings"] as String?) ?? ""
+                let losesPart = body.decodeWarnings.contains { $0.contains(Self.attachmentBackedWarning) }
+                    && !storedWarnings.contains(Self.attachmentBackedWarning)
+                if losesPart || (!showsSomething(html: body.html, text: body.text)
+                                 && showsSomething(html: storedHTML, text: storedText)) {
                     message.body = nil
                     message.attachments = nil
                 } else if (row["body_mid"] as Int64?) != nil, body.html == storedHTML, body.text == storedText,
@@ -206,9 +289,15 @@ extension MailStore {
         return (kept, repaired)
     }
 
-    static func hasContent(html: String?, text: String?) -> Bool {
+    // What the parser warns when it leaves out a body part Gmail stored as an attachment
+    static let attachmentBackedWarning = "body part stored as an attachment"
+
+    // Text with a visible character, or HTML that shows text or a picture
+    static func showsSomething(html: String?, text: String?) -> Bool {
         func filled(_ s: String?) -> Bool { s?.unicodeScalars.contains { !$0.properties.isWhitespace } ?? false }
-        return filled(html) || filled(text)
+        if filled(text) { return true }
+        guard let html, filled(html) else { return false }
+        return !htmlShowsNothing(html)
     }
 
     // A rough test for HTML that shows no text and no picture. A false match only costs one more download: the

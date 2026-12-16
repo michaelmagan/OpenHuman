@@ -13,16 +13,21 @@ extension AccountSyncer {
     func repairBodies() async throws -> Int {
         let cap = settings.bodyRepairsPerRun
         guard cap > 0 else { return 0 }
+        // Why: a run follows every write, so an active user would otherwise start a batch every few seconds
+        if let last = bodyRepairAt, clock.now.timeIntervalSince(last) < settings.bodyRepairInterval.timeInterval {
+            return 0
+        }
         do {
             guard let batch = try store.bodyRepairBatch(account: account, scanLimit: Self.bodyRepairScan,
                                                             candidateLimit: cap) else { return 0 }
             var refreshed = 0
+            var failed: [GmailMessageID] = []
             if !batch.candidates.isEmpty {
+                bodyRepairAt = clock.now
                 let results = try await api.getMessages(ids: batch.candidates.map(\.rawValue), format: .full,
                                                         metadataHeaders: [], priority: .sync)
                 var upserts: [MessageUpsert] = []
                 var gone: [GmailMessageID] = []
-                var retryLater = false
                 for item in results {
                     switch item.result {
                     case .success(let message):
@@ -35,7 +40,7 @@ extension AccountSyncer {
                     case .failure(.notFound):
                         gone.append(GmailMessageID(item.id))
                     case .failure(let error):
-                        if Self.retriesLater(error) { retryLater = true }
+                        if Self.retriesLater(error) { failed.append(GmailMessageID(item.id)) }
                     }
                 }
                 if !upserts.isEmpty {
@@ -45,11 +50,17 @@ extension AccountSyncer {
                     let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
                     _ = try store.deleteMessages(gone, account: account, historyID: tombstone)
                 }
-                // The same window is read again next run; messages already refreshed no longer match
-                if retryLater { return refreshed }
+            }
+            if refreshed > 0 { log.info("account \(account.rawValue): body repair rewrote \(refreshed) message(s)") }
+            // Why: the pass moves on either way; only the failed messages are tried again, and only a few times
+            if !failed.isEmpty {
+                if batch.attempts + 1 < max(settings.failedItemAttempts, 1) {
+                    try store.retryBodyRepairBatch(batch, failed: failed, account: account)
+                    return refreshed
+                }
+                log.notice("account \(account.rawValue): body repair gave up on \(failed.count) message(s)")
             }
             try store.completeBodyRepairBatch(batch, account: account)
-            if refreshed > 0 { log.info("account \(account.rawValue): body repair rewrote \(refreshed) message(s)") }
             return refreshed
         } catch GmailError.cancelled {
             throw GmailError.cancelled
