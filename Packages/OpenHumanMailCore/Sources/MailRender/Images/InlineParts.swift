@@ -31,6 +31,20 @@ public enum InlineParts {
         return x == y || x.lowercased() == y.lowercased()
     }
 
+    // Every Content-ID a `cid:` URL in the HTML points at, normalized and lowercased. Stray "cid:" text only adds
+    // an ID, so a caller that keeps referenced parts errs toward keeping one
+    public static func referencedContentIDs(inHTML html: String) -> Set<String> {
+        var ids = Set<String>()
+        var from = html.startIndex
+        while let hit = html.range(of: "cid:", options: .caseInsensitive, range: from..<html.endIndex) {
+            let end = html[hit.upperBound...].firstIndex { "\"'<> )\t\r\n".contains($0) } ?? html.endIndex
+            let raw = String(html[hit.upperBound..<end]).replacingOccurrences(of: "&amp;", with: "&")
+            if let id = contentID(fromString: "cid:" + raw) { ids.insert(id.lowercased()) }
+            from = end
+        }
+        return ids
+    }
+
     public static func urlString(forContentID contentID: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "-._~@!$&'()*+,;=")

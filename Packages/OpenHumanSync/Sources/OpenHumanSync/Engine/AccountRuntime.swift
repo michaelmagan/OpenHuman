@@ -17,6 +17,8 @@ struct RuntimeEnvironment: Sendable {
     let jitter: Duration
     let metrics: @Sendable (String) -> SyncMetricsCollector?
     let runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)?
+    // Drafts open in this process's composers: a due scheduled send waits while its draft is open
+    var openDrafts: OpenDraftRegistry = .shared
 }
 
 struct RefreshOutcome: Sendable {
@@ -381,6 +383,7 @@ actor AccountRuntime {
                                     jitter: env.jitter, emit: env.emit,
                                     pokeDrainer: { [weak self] in await self?.pokeDrainer() },
                                     isReachable: { reachability.isReachable }, labelsFreshness: LabelsFreshness())
+        let openDrafts = env.openDrafts
         var runners: [any ScheduleRunner] = []
         for kind in [ScheduleKind.reminder, .snooze, .sendLater] where schedulerKinds.contains(kind) {
             if let replacement = env.runnerOverride?(kind, context) {
@@ -390,7 +393,7 @@ actor AccountRuntime {
             switch kind {
             case .reminder: runners.append(ReminderRunner(context))
             case .snooze: runners.append(SnoozeRunner(context))
-            case .sendLater: runners.append(SendLaterRunner(context))
+            case .sendLater: runners.append(SendLaterRunner(context, isDraftBeingEdited: { openDrafts.isOpen($0) }))
             }
         }
         let store = env.store
@@ -421,6 +424,13 @@ actor AccountRuntime {
             for kind in schedulerKinds {
                 watchers.append(Self.watch(store.observeSetting(EnginePolicy.settingKey(kind), scope: .global)) { [weak self] in
                     await self?.pokeScheduler()
+                })
+            }
+            if schedulerKinds.contains(.sendLater) {
+                // A scheduled send held while its composer was open goes out once the composer closes
+                let closes = env.openDrafts.closes()
+                watchers.append(Task { [weak self] in
+                    for await _ in closes { await self?.pokeScheduler() }
                 })
             }
         }

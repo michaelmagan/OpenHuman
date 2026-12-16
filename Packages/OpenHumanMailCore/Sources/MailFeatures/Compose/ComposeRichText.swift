@@ -133,10 +133,11 @@ extension ComposeSession {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("OpenHumanMailPaste-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: folder) }
-        let file = folder.appendingPathComponent(String(localized: "Pasted image") + "." + fileExtension)
+        let picture = PastedImage.prepared(data, fileExtension: fileExtension)
+        let file = folder.appendingPathComponent(String(localized: "Pasted image") + "." + picture.fileExtension)
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: file)
+            try picture.data.write(to: file)
         } catch {
             notice = Notice(.error, String(localized: "Couldn't add the image."))
             return nil

@@ -224,6 +224,9 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored var preparation: Task<Void, Never>?
     @ObservationIgnored var fromResolution: Task<Void, Never>?
     @ObservationIgnored var expectsDraftGone = false { didSet { if expectsDraftGone != oldValue { refreshOpenClaim() } } }
+    // Why: closing pokes the send-later scheduler, so the claim stays until the close's last save is stored and a
+    // held scheduled send goes out with the final text rather than the copy before it
+    @ObservationIgnored var savingOnClose = false { didSet { if savingOnClose != oldValue { refreshOpenClaim() } } }
     // The draft this window has marked open in `services.openDrafts`, so a scheduled send waits while it is edited here
     @ObservationIgnored private var claimedDraft: DraftKey?
     // The stored draft went away while a save was running; the save decides what happens next
@@ -322,15 +325,26 @@ public final class ComposeSession: Identifiable {
         let ownText = ComposeSerializer.plainText(shown, signature: signature)
         return DraftFields(from: from.address, to: to.tokens, cc: cc.tokens, bcc: bcc.tokens, subject: subject,
                            bodyHTML: own + quotedHTML, bodyText: QuoteSplit.joinText(own: ownText, quote: quotedText),
-                           attachments: outgoingAttachments)
+                           attachments: Self.shownParts(attachments,
+                                                        shown: InlineParts.referencedContentIDs(inHTML: own + quotedHTML)))
     }
 
+    // Why: an inline part the HTML does not show still travels in multipart/related, and mail apps show it as an
+    // attachment, so a picture deleted from the draft (a Gmail-side one included) would still reach the recipient
     public var outgoingAttachments: [DraftAttachmentInfo] {
-        let shown = Set(document.inlineImageIDs)
+        var shown = Set(document.inlineImageIDs.map { InlineParts.normalize($0).lowercased() })
+        shown.formUnion(InlineParts.referencedContentIDs(inHTML: quotedHTML))
+        if let signature { shown.formUnion(InlineParts.referencedContentIDs(inHTML: signature.html)) }
+        return Self.shownParts(attachments, shown: shown)
+    }
+
+    // Keeps each file and, per shown Content-ID, the first inline part, so every cid: resolves to exactly one part
+    static func shownParts(_ attachments: [DraftAttachmentInfo], shown: Set<String>) -> [DraftAttachmentInfo] {
+        var kept = Set<String>()
         return attachments.filter { attachment in
-            guard attachment.isInline, attachment.sourceAttachmentID == nil, attachment.localPath != nil,
-                  let contentID = attachment.contentID else { return true }
-            return shown.contains(contentID)
+            guard attachment.isInline, let contentID = attachment.contentID else { return true }
+            let id = InlineParts.normalize(contentID).lowercased()
+            return shown.contains(id) && kept.insert(id).inserted
         }
     }
 
@@ -850,7 +864,7 @@ public final class ComposeSession: Identifiable {
     }
 
     private func refreshOpenClaim() {
-        let wanted = isOpen && !expectsDraftGone ? draftKey : nil
+        let wanted = (isOpen || savingOnClose) && !expectsDraftGone ? draftKey : nil
         guard wanted != claimedDraft else { return }
         if let claimedDraft { services.openDrafts.closed(claimedDraft) }
         claimedDraft = wanted

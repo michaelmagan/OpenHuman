@@ -40,6 +40,7 @@ public actor MailEngine {
 
     var jitterOverride: Duration?
     var runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)?
+    var openDraftsOverride: OpenDraftRegistry?
 
     public init(store: MailStore, gmailFactory: GmailClientFactory?, tokenStore: TokenStore?,
                 oauthClient: OAuthClientConfig?, configuration: EngineConfiguration,
@@ -201,7 +202,8 @@ public actor MailEngine {
                                   pollInterval: configuration.pollInterval, syncSettings: settings,
                                   downloadBodies: window.downloadBodiesKey,
                                   jitter: jitterOverride ?? ScheduleJitter.delay(for: store.writerID),
-                                  metrics: metrics, runnerOverride: runnerOverride)
+                                  metrics: metrics, runnerOverride: runnerOverride,
+                                  openDrafts: openDraftsOverride ?? .shared)
     }
 
     func ownershipChanged(_ account: AccountID, isOwner: Bool) async {
@@ -438,9 +440,11 @@ public actor MailEngine {
     }
 
     func setTestSeams(jitter: Duration? = nil,
-                      runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)? = nil) {
+                      runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)? = nil,
+                      openDrafts: OpenDraftRegistry? = nil) {
         jitterOverride = jitter
         self.runnerOverride = runnerOverride
+        openDraftsOverride = openDrafts
     }
 
     func runtime(for account: AccountID) -> AccountRuntime? { runtimes[account] }
