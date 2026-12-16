@@ -4,8 +4,8 @@ import ImageIO
 import UniformTypeIdentifiers
 
 // Why: a pasted photo arrives as a full-size bitmap, and saving it as PNG made one paste 15-30 MB, over the send limit
-// with base64; photos become JPEG and every picture is capped in pixels, while screenshots and pictures with
-// transparency stay PNG
+// with base64; photos become JPEG and every picture is capped in pixels, while screenshots (JPEG blurs their text),
+// other few-colour pictures and pictures with transparency stay PNG
 public enum PastedImage {
     public static let maximumPixelSide = min(2 * Int(InlineImageSizing.maximumSide), 3_000)
     public static let photoPixelCount = 1_000_000
@@ -37,7 +37,7 @@ public enum PastedImage {
             kCGImageSourceThumbnailMaxPixelSize: min(longest, maximumPixelSide),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return original }
-        let photo = width * height > photoPixelCount && isOpaque(image)
+        let photo = width * height > photoPixelCount && isOpaque(image) && !looksDrawn(image)
         guard let encoded = photo ? jpeg(image) : png(image) else { return original }
         if !scales, encoded.count >= data.count { return original }
         return Prepared(data: encoded, fileExtension: photo ? "jpg" : "png")
@@ -59,6 +59,36 @@ public enum PastedImage {
         let bytes = pixels.bindMemory(to: UInt8.self, capacity: width * height * 4)
         for index in stride(from: 3, to: width * height * 4, by: 4) where bytes[index] != 255 { return false }
         return true
+    }
+
+    static let sampleSide = 64
+    static let drawnColourLimit = 256
+    static let drawnRepeatShare = 0.5
+    // RGB bytes of an RGBX pixel read as a little-endian word; the skipped byte is undefined
+    static let colourMask: UInt32 = 0x00FF_FFFF
+
+    // A screenshot, chart or diagram: few exact colours, or large flat areas where neighbouring samples repeat
+    // exactly. Samples a nearest-neighbour 64 by 64 grid, so the colours are the picture's own, not blends
+    static func looksDrawn(_ image: CGImage) -> Bool {
+        let side = sampleSide
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let pixels = context.data else { return false }
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        let words = pixels.bindMemory(to: UInt32.self, capacity: side * side)
+        var colours = Set<UInt32>()
+        var repeats = 0
+        for row in 0..<side {
+            for column in 0..<side {
+                let colour = words[row * side + column] & Self.colourMask
+                colours.insert(colour)
+                if column > 0, colour == words[row * side + column - 1] & Self.colourMask { repeats += 1 }
+            }
+        }
+        let share = Double(repeats) / Double(side * (side - 1))
+        return colours.count <= drawnColourLimit || share >= drawnRepeatShare
     }
 
     static func jpeg(_ image: CGImage) -> Data? {

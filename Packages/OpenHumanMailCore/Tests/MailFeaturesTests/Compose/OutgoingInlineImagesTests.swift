@@ -146,15 +146,24 @@ import UniformTypeIdentifiers
         #expect(width == PastedImage.maximumPixelSide && height == PastedImage.maximumPixelSide * 3 / 4)
     }
 
-    // A synthetic opaque bitmap saved as TIFF, the type a copied photo arrives as
+    // A synthetic photo-like bitmap saved as TIFF, the type a copied photo arrives as: deterministic noise at an
+    // eighth of the size, scaled up smoothly so neighbouring pixels differ
     static func photo(width: Int, height: Int) -> Data {
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let (smallWidth, smallHeight) = (width / 8, height / 8)
+        let noise = CGContext(data: nil, width: smallWidth, height: smallHeight, bitsPerComponent: 8,
+                              bytesPerRow: smallWidth * 4, space: space,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let bytes = noise.data!.bindMemory(to: UInt8.self, capacity: smallWidth * smallHeight * 4)
+        var seed: UInt32 = 0x9E37_79B9
+        for index in 0..<(smallWidth * smallHeight * 4) {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            bytes[index] = UInt8(truncatingIfNeeded: seed >> 24)
+        }
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
-        context.setFillColor(CGColor(red: 0.1, green: 0.4, blue: 0.7, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setFillColor(CGColor(red: 0.8, green: 0.8, blue: 0.2, alpha: 1))
-        context.fill(CGRect(x: width / 3, y: height / 3, width: width / 3, height: height / 3))
+                                space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.interpolationQuality = .high
+        context.draw(noise.makeImage()!, in: CGRect(x: 0, y: 0, width: width, height: height))
         let out = NSMutableData()
         let destination = CGImageDestinationCreateWithData(out as CFMutableData, UTType.tiff.identifier as CFString, 1,
                                                            nil)!

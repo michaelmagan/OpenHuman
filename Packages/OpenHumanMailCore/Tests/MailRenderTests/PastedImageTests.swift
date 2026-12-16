@@ -5,29 +5,55 @@ import Testing
 import UniformTypeIdentifiers
 @testable import MailRender
 
-// Synthetic bitmaps drawn here: two flat colours and a band, opaque or with a transparent corner
+// Synthetic bitmaps drawn here: a photo-like picture of smooth noise, and a text-like screenshot of flat colours
 enum SyntheticBitmap {
-    static func data(width: Int, height: Int, alpha: Bool, type: UTType) -> Data {
+    // Deterministic noise at an eighth of the size, scaled up smoothly: every pixel differs from its neighbours,
+    // as in a photo. `alphaChannel` saves it with an alpha channel; `transparentCorner` also clears a corner
+    static func photo(width: Int, height: Int, type: UTType, alphaChannel: Bool = false,
+                      transparentCorner: Bool = false) -> Data {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let info = alpha ? CGImageAlphaInfo.premultipliedLast : CGImageAlphaInfo.noneSkipLast
+        let (smallWidth, smallHeight) = (max(width / 8, 1), max(height / 8, 1))
+        let noise = CGContext(data: nil, width: smallWidth, height: smallHeight, bitsPerComponent: 8,
+                              bytesPerRow: smallWidth * 4, space: space,
+                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let bytes = noise.data!.bindMemory(to: UInt8.self, capacity: smallWidth * smallHeight * 4)
+        var seed: UInt32 = 0x2545_F491
+        for index in 0..<(smallWidth * smallHeight * 4) {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            bytes[index] = UInt8(truncatingIfNeeded: seed >> 24)
+        }
+        let info = alphaChannel || transparentCorner ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: space, bitmapInfo: info.rawValue)!
-        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
-        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        context.setFillColor(CGColor(red: 0.9, green: 0.6, blue: 0.1, alpha: 1))
-        context.fill(CGRect(x: width / 4, y: height / 4, width: width / 2, height: height / 3))
-        if alpha { context.clear(CGRect(x: 0, y: 0, width: width / 5, height: height / 5)) }
+        context.interpolationQuality = .high
+        context.draw(noise.makeImage()!, in: CGRect(x: 0, y: 0, width: width, height: height))
+        if transparentCorner { context.clear(CGRect(x: 0, y: 0, width: width / 5, height: height / 5)) }
         return encode(context.makeImage()!, type: type)
     }
 
-    // An opaque picture saved with an alpha channel, the way a bitmap turned into PNG often is
-    static func opaqueWithAlphaChannel(width: Int, height: Int) -> Data {
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    // White page, a coloured title bar and rows of dark "words": a few exact colours in large flat areas
+    static func screenshot(width: Int, height: Int, type: UTType) -> Data {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        context.setFillColor(CGColor(red: 0.3, green: 0.7, blue: 0.4, alpha: 1))
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: width, height: height))
-        return encode(context.makeImage()!, type: .png)
+        context.setFillColor(CGColor(red: 0.1, green: 0.3, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: height - 60, width: width, height: 60))
+        context.setFillColor(CGColor(red: 0.15, green: 0.15, blue: 0.15, alpha: 1))
+        var line = 0
+        for y in stride(from: height - 100, to: 40, by: -24) {
+            var x = 40
+            var word = line
+            while x < width - 80 {
+                let length = 20 + (word * 37) % 70
+                context.fill(CGRect(x: x, y: y, width: length, height: 12))
+                x += length + 10
+                word += 1
+            }
+            line += 1
+        }
+        return encode(context.makeImage()!, type: type)
     }
 
     static func encode(_ image: CGImage, type: UTType) -> Data {
@@ -54,7 +80,7 @@ struct PastedImageTests {
     }
 
     @Test func aLargeOpaquePhotoBecomesAJPEGNoLargerThanTheCap() throws {
-        let tiff = SyntheticBitmap.data(width: 4_000, height: 3_000, alpha: false, type: .tiff)
+        let tiff = SyntheticBitmap.photo(width: 4_000, height: 3_000, type: .tiff)
         let prepared = PastedImage.prepared(tiff, fileExtension: "tiff")
         #expect(prepared.fileExtension == "jpg")
         let info = try #require(SyntheticBitmap.info(prepared.data))
@@ -64,16 +90,36 @@ struct PastedImageTests {
         #expect(prepared.data.count < 3_000_000)
     }
 
-    @Test func anOpaquePictureSavedWithAnAlphaChannelIsStillAPhoto() throws {
-        let png = SyntheticBitmap.opaqueWithAlphaChannel(width: 1_600, height: 1_200)
+    @Test func anOpaquePhotoSavedWithAnAlphaChannelIsStillAPhoto() throws {
+        let png = SyntheticBitmap.photo(width: 1_600, height: 1_200, type: .png, alphaChannel: true)
         let prepared = PastedImage.prepared(png, fileExtension: "png")
         #expect(prepared.fileExtension == "jpg")
         let info = try #require(SyntheticBitmap.info(prepared.data))
         #expect(info.type == UTType.jpeg.identifier && info.width == 1_600 && info.height == 1_200)
     }
 
+    @Test func aLargeTextLikeScreenshotStaysPNG() throws {
+        let tiff = SyntheticBitmap.screenshot(width: 2_000, height: 1_500, type: .tiff)
+        let prepared = PastedImage.prepared(tiff, fileExtension: "tiff")
+        #expect(prepared.fileExtension == "png", "JPEG would blur its text")
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.type == UTType.png.identifier && info.width == 2_000 && info.height == 1_500)
+
+        let png = SyntheticBitmap.screenshot(width: 2_000, height: 1_500, type: .png)
+        #expect(PastedImage.prepared(png, fileExtension: "png").fileExtension == "png")
+    }
+
+    @Test func aScreenshotOverTheCapIsScaledButStaysPNG() throws {
+        let png = SyntheticBitmap.screenshot(width: 4_000, height: 2_000, type: .png)
+        let prepared = PastedImage.prepared(png, fileExtension: "png")
+        #expect(prepared.fileExtension == "png")
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.type == UTType.png.identifier)
+        #expect(info.width == PastedImage.maximumPixelSide && info.height == PastedImage.maximumPixelSide / 2)
+    }
+
     @Test func aPictureWithTransparencyStaysPNGAndIsOnlyScaled() throws {
-        let png = SyntheticBitmap.data(width: 4_000, height: 2_000, alpha: true, type: .png)
+        let png = SyntheticBitmap.photo(width: 3_200, height: 1_600, type: .png, transparentCorner: true)
         let prepared = PastedImage.prepared(png, fileExtension: "png")
         #expect(prepared.fileExtension == "png")
         let info = try #require(SyntheticBitmap.info(prepared.data))
@@ -82,19 +128,19 @@ struct PastedImageTests {
     }
 
     @Test func aSmallScreenshotKeepsItsBytes() {
-        let png = SyntheticBitmap.data(width: 800, height: 600, alpha: false, type: .png)
+        let png = SyntheticBitmap.screenshot(width: 800, height: 600, type: .png)
         #expect(PastedImage.prepared(png, fileExtension: "png") == .init(data: png, fileExtension: "png"))
     }
 
     @Test func aJPEGWithinTheCapKeepsItsBytes() {
-        let jpeg = SyntheticBitmap.data(width: 2_000, height: 1_500, alpha: false, type: .jpeg)
+        let jpeg = SyntheticBitmap.photo(width: 2_000, height: 1_500, type: .jpeg)
         #expect(PastedImage.prepared(jpeg, fileExtension: "jpg") == .init(data: jpeg, fileExtension: "jpg"))
     }
 
     @Test func bytesThatAreNoPictureOrMoveAreLeftAlone() {
         let junk = Data([0x89, 0x50, 0x4E, 0x47])
         #expect(PastedImage.prepared(junk, fileExtension: "png") == .init(data: junk, fileExtension: "png"))
-        let gif = SyntheticBitmap.data(width: 1_600, height: 1_200, alpha: false, type: .gif)
+        let gif = SyntheticBitmap.screenshot(width: 1_600, height: 1_200, type: .gif)
         #expect(PastedImage.prepared(gif, fileExtension: "gif") == .init(data: gif, fileExtension: "gif"))
     }
 }
