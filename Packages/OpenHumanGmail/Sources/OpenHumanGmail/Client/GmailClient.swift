@@ -28,6 +28,8 @@ public final class GmailClient: GmailAPI {
     init(accountEmail: String, tokens: AccessTokenProvider, transport: HTTPTransport, config: GmailClientConfig,
          clock: any OHClock, metrics: GmailMetricsSink?, limiter: QuotaLimiter, jitter: @escaping @Sendable () -> Double) {
         self.accountEmail = accountEmail
+        var config = config
+        config.retryBackground = Self.boundedForSendDraft(config.retryBackground)
         self.config = config
         executor = RequestExecutor(transport: transport, tokens: tokens, limiter: limiter, clock: clock, config: config,
                                    metrics: metrics, jitter: jitter)
@@ -191,14 +193,37 @@ public final class GmailClient: GmailAPI {
 
     public static let sendDraftTimeout: Duration = .seconds(180)
 
-    // The longest one sendDraft call can run, waits for the quota limiter aside: every try the background policy
+    // Why: a send another process may still be running is not requeued for a fixed lease; one sendDraft call never
+    // runs longer than this, whatever retry policy the client was configured with
+    public static let sendDraftDurationLimit: TimeInterval = 9_000
+
+    // The longest one sendDraft call can run under `policy`, waits for the quota limiter aside: every try the policy
     // allows plus a token refresh, each cut off at the transport's hard cap, with the longest wait between tries
-    public static var sendDraftMaxDuration: TimeInterval {
-        let policy = RetryPolicy.background
-        let tries = Double(policy.maxAttempts + 1)
-        let perTry = sendDraftTimeout.timeInterval * Double(URLSessionTransport.totalTimeoutFactor)
+    public static func sendDraftMaxDuration(policy: RetryPolicy) -> TimeInterval {
+        let tries = Double(max(policy.maxAttempts, 0) + 1)
         let between = max(policy.maxRetryAfter, policy.maxDelay).timeInterval
-        return tries * perTry + (tries - 1) * between
+        return tries * sendDraftTryLimit + max(tries - 1, 0) * between
+    }
+
+    // The longest one sendDraft call of this client can run, under the retry policy it uses for it
+    public var sendDraftMaxDuration: TimeInterval { Self.sendDraftMaxDuration(policy: config.retryBackground) }
+
+    static var sendDraftTryLimit: TimeInterval {
+        sendDraftTimeout.timeInterval * Double(URLSessionTransport.totalTimeoutFactor)
+    }
+
+    // The background policy, cut down only as far as needed for a sendDraft call to end within the limit
+    public static func boundedForSendDraft(_ policy: RetryPolicy) -> RetryPolicy {
+        var bounded = policy
+        while sendDraftMaxDuration(policy: bounded) > sendDraftDurationLimit, bounded.maxAttempts > 1 {
+            bounded.maxAttempts -= 1
+        }
+        if sendDraftMaxDuration(policy: bounded) > sendDraftDurationLimit {
+            let room = Duration.seconds(max(0, sendDraftDurationLimit - 2 * sendDraftTryLimit))
+            bounded.maxRetryAfter = min(bounded.maxRetryAfter, room)
+            bounded.maxDelay = min(bounded.maxDelay, room)
+        }
+        return bounded
     }
 
     public func listHistory(startHistoryID: HistoryID, pageToken: String?, types: [HistoryType], labelID: String?,

@@ -217,7 +217,7 @@ extension MailStore {
     // copy arrives with the next sync
     public static let sentUnrecorded = "sent_unrecorded"
     // How long an in-flight send whose claimer cannot be seen is left alone after its last write. It must outlast one
-    // drafts.send call with all of its retries (GmailClient.sendDraftMaxDuration).
+    // drafts.send call with all of its retries (GmailClient.sendDraftDurationLimit).
     public static let sendCallLease: TimeInterval = 3 * 3_600
 
     // A send_draft row whose draft is neither sent nor discarded: it holds what that send may have delivered

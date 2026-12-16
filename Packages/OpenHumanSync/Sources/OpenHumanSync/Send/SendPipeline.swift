@@ -23,7 +23,7 @@ struct SendPipeline: Sendable {
 
     // Why: Gmail can still list a draft for a while after a send it did not answer; the next look waits this long.
     // It only orders looks after a drafts.send that has returned. A send another process may still be running is
-    // never requeued while it can be in flight (MailStore.sendCallLease outlasts GmailClient.sendDraftMaxDuration).
+    // never requeued while it can be in flight (MailStore.sendCallLease outlasts GmailClient.sendDraftDurationLimit).
     static let settleMargin: TimeInterval = 60
     static let settleDelay: TimeInterval = GmailClient.sendDraftTimeout.timeInterval + settleMargin
     // A stored copy older than this is rebuilt before sending, so its Date header is the time it was sent
@@ -488,7 +488,11 @@ struct SendPipeline: Sendable {
         if progress.earlierVersionMayHaveGone,
            !Self.isCurrentVersion(stub, draft: draft, progress: progress) {
             context.log.notice("draft \(draft.id.rawValue): an earlier version went out as \(stub.id); keeping the edits")
-            return .init(.fail(code: "earlier_version_sent", message: MailStore.earlierVersionSentError))
+            // Why: after a drafts.send of its own whose answer was lost, the copy found may be this send's, under an
+            // id Gmail gave it; the user is not told the changes were not sent, or they might send them twice
+            let text = progress.issuedAt == nil ? MailStore.earlierVersionSentError
+                : MailStore.thisOrEarlierVersionSentError
+            return .init(.fail(code: "earlier_version_sent", message: text))
         }
         return await delivered(op, stub, draft: draft, message: message, removedDraftMessages: removedDraftMessages,
                                report: &report)

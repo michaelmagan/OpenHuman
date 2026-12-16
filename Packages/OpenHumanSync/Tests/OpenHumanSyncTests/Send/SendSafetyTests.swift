@@ -419,10 +419,25 @@ import Testing
     }
 
     // A 429 with the longest Retry-After, or a call cut off at the transport's hard cap, still ends inside the lease
-    @Test func theRequeueLeaseOutlastsTheLongestDraftsSendCall() {
+    @Test func theRequeueLeaseOutlastsTheLongestDraftsSendCall() throws {
         let cap = GmailClient.sendDraftTimeout.timeInterval * 4
-        #expect(GmailClient.sendDraftMaxDuration >= 7 * cap + 6 * 300)
-        #expect(MailStore.sendCallLease >= GmailClient.sendDraftMaxDuration + SendPipeline.settleMargin)
+        #expect(GmailClient.sendDraftMaxDuration(policy: .background) >= 7 * cap + 6 * 300)
+        #expect(MailStore.sendCallLease >= GmailClient.sendDraftDurationLimit + SendPipeline.settleMargin)
+        let standard = GmailClient.boundedForSendDraft(.background)
+        #expect(standard.maxAttempts == RetryPolicy.background.maxAttempts
+                && standard.maxRetryAfter == RetryPolicy.background.maxRetryAfter, "the default policy is not cut down")
+
+        // A configured policy that could outrun the lease is cut down to fit it
+        let long = RetryPolicy(maxAttempts: 20, baseDelay: .seconds(1), maxDelay: .seconds(64), maxRetryAfter: .seconds(3_600))
+        #expect(GmailClient.sendDraftMaxDuration(policy: long) > GmailClient.sendDraftDurationLimit)
+        let bounded = GmailClient.boundedForSendDraft(long)
+        #expect(GmailClient.sendDraftMaxDuration(policy: bounded) <= GmailClient.sendDraftDurationLimit)
+        #expect(bounded.maxAttempts >= 1)
+        let client = GmailClient(accountEmail: "me@example.com", tokens: StaticTokenProvider(),
+                                 transport: FakeGmailTransport(FakeGmail(clock: sendClock(), startDate: mailStart)),
+                                 config: GmailClientConfig(retryBackground: long, userAgent: "OpenHumanMail/test"),
+                                 clock: sendClock(), metrics: nil)
+        #expect(client.sendDraftMaxDuration <= GmailClient.sendDraftDurationLimit)
     }
 
     // MARK: Rebuilding for a fresh Date
@@ -651,11 +666,14 @@ import Testing
         #expect(await h.gmail.callCount(.sendDraft) == sends + 1, "nothing was sent after the copy turned up")
         #expect(try await h.sentOnGmail().count == 1)
         let kept = try h.draft(id)
-        #expect(kept.state == .failed && kept.lastError == MailStore.earlierVersionSentError)
+        // This send's own try may have gone out, so the user is not told the changes were not sent
+        #expect(kept.state == .failed && kept.lastError == MailStore.thisOrEarlierVersionSentError)
         #expect(kept.content.bodyHTML == edited.bodyHTML)
         let gmailDraft = try #require(kept.gmailDraftID)
         #expect(try await h.gmailDraftIDs().contains(gmailDraft.rawValue), "the edited version stays in Gmail Drafts")
         #expect(events.sent.isEmpty)
+        try await h.syncer.refreshDrafts()
+        #expect(try h.draft(id).state == .failed, "the drafts sweep keeps the text")
     }
 
     @Test func sendAgainAfterTheSentCopyWentMissingCreatesTheDraftAgainAndSendsOnce() async throws {
