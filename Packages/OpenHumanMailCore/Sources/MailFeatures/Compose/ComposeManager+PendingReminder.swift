@@ -7,12 +7,16 @@ public struct PendingSendReminder: Codable, Sendable, Hashable {
     public var thread: ThreadKey?
     public var dueAt: Date
     public var kind: ReminderKind
+    /// Set when the intent waits for a scheduled send: the reminder starts only once that send goes out, never before
+    /// this time. Nil for a send that is already on its way.
+    public var sendAt: Date?
 
-    public init(draft: DraftKey, thread: ThreadKey?, dueAt: Date, kind: ReminderKind) {
+    public init(draft: DraftKey, thread: ThreadKey?, dueAt: Date, kind: ReminderKind, sendAt: Date? = nil) {
         self.draft = draft
         self.thread = thread
         self.dueAt = dueAt
         self.kind = kind
+        self.sendAt = sendAt
     }
 }
 
@@ -54,24 +58,67 @@ extension ComposeManager {
         guard canSend else { return }
         updatePendingSendReminders { [weak self] list in
             guard let self else { return list }
-            for intent in list where !self.sendReminderDrafts.contains(intent.draft) { self.track(self.follow(intent)) }
+            for intent in list where !self.sendReminderDrafts.contains(intent.draft) {
+                let follower = self.follow(intent)
+                // Why: a scheduled send can be days away, so settling must not wait for its follower
+                if intent.sendAt == nil { self.track(follower) }
+            }
             return list
         }
     }
 
+    /// Keeps a "remind me" chosen before scheduling until the scheduled send goes out, so the reminder starts at the send
+    /// and is anchored on the sent message. Cancelling the schedule drops it.
+    func setPendingReminderOnSchedule(_ session: ComposeSession) {
+        guard let reminder = session.pendingReminder else { return }
+        session.pendingReminder = nil
+        guard let key = session.draftKey, environment.actions.threadActions != nil else {
+            environment.notices.post(String(localized: "Scheduled. Set its reminder once it has gone out: find it in Sent and press ⇧H."),
+                                     style: .info, duration: NoticeCenter.infoDuration)
+            return
+        }
+        let sendAt = scheduledTime(of: key) ?? session.sendAt ?? timing.now()
+        let intent = PendingSendReminder(draft: key, thread: session.thread ?? session.draftThread, dueAt: reminder.dueAt,
+                                         kind: reminder.kind, sendAt: sendAt)
+        sendReminderDrafts.insert(key)
+        updatePendingSendReminders { list in list.filter { $0.draft != key } + [intent] }
+        _ = follow(intent)
+    }
+
+    private func scheduledTime(of key: DraftKey) -> Date? {
+        for message in sending.reversed() where message.draft == key {
+            if case .scheduled(let at) = message.state { return at }
+        }
+        return nil
+    }
+
     private func follow(_ intent: PendingSendReminder) -> Task<Void, Never> {
         let stream = environment.data.draft(intent.draft)
+        let waitsForSchedule = intent.sendAt != nil
         return Task { [weak self] in
+            var sendAt = intent.sendAt
             do {
                 for try await row in stream {
                     guard let self else { return }
                     switch row?.status {
                     case nil, .sent?:
-                        await self.applySendReminder(intent)
+                        if waitsForSchedule {
+                            // Why: a later schedule of the same draft replaces this intent and follows it itself
+                            guard await self.isPending(intent) else { return }
+                            var sent = intent
+                            sent.sendAt = sendAt
+                            await self.applySendReminder(sent)
+                        } else {
+                            await self.applySendReminder(intent)
+                        }
                         return
                     case .sending?:
                         continue
+                    case .scheduled? where waitsForSchedule:
+                        if let at = row?.sendAt { sendAt = at }
+                        continue
                     case .editing?, .failed?, .scheduled?, .discarded?:
+                        if waitsForSchedule, !(await self.isPending(intent)) { return }
                         self.forgetSendReminder(intent.draft)
                         return
                     }
@@ -89,8 +136,15 @@ extension ComposeManager {
                                      style: .error)
             return
         }
-        await actions.remind(thread, at: max(intent.dueAt, timing.now().addingTimeInterval(60)), kind: intent.kind,
-                             host: environment.router)?.value
+        let earliest = max(timing.now(), intent.sendAt ?? .distantPast).addingTimeInterval(60)
+        await actions.remind(thread, at: max(intent.dueAt, earliest), kind: intent.kind, host: environment.router)?.value
+    }
+
+    private func isPending(_ intent: PendingSendReminder) async -> Bool {
+        await sendReminderUpdate?.value
+        guard let settings = environment.settings else { return true }
+        let list = (try? await settings.get(ComposeSettings.pendingSendReminders)) ?? []
+        return list.contains(intent)
     }
 
     @discardableResult

@@ -76,6 +76,8 @@ import Testing
         try await f.store.set(AppSettings.autoRemindExternal, true)
         let (thread, before) = try await sendReply(f, to: "someone@else.example")
         await f.posted("Sent.", "Reminder set for")
+        // Why: the toast is posted before the reminder is written, so wait for the stored reminder itself
+        await eventuallyAsync { let now = await reminder(f, thread); return now?.kind == .ifNoReply && now != before }
         let stored = try #require(await reminder(f, thread))
         #expect(stored.kind == .ifNoReply)
         #expect(stored.dueAt > fixedNow && stored != before)

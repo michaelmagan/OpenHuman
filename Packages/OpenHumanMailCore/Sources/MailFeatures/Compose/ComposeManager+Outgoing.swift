@@ -119,15 +119,4 @@ extension ComposeManager {
         }
         await actions.remind(thread, at: reminder.dueAt, kind: reminder.kind, host: environment.router)?.value
     }
-
-    func setPendingReminderOnSchedule(_ session: ComposeSession) {
-        guard let reminder = session.pendingReminder else { return }
-        session.pendingReminder = nil
-        guard let thread = session.thread ?? session.draftThread, let actions = environment.actions.threadActions else {
-            environment.notices.post(String(localized: "Scheduled. Set its reminder once it has gone out: find it in Sent and press ⇧H."),
-                                     style: .info, duration: NoticeCenter.infoDuration)
-            return
-        }
-        actions.remind(thread, at: reminder.dueAt, kind: reminder.kind, host: environment.router)
-    }
 }
