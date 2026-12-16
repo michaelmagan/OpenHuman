@@ -40,15 +40,15 @@ extension CalendarSidebarModel {
                                    limit: Int = 8) -> [String] {
         let words = query.lowercased().split(whereSeparator: { $0.isWhitespace || $0 == "/" }).map(String.init)
         guard !words.isEmpty else { return [] }
-        let found = identifiers.filter { id in
-            let haystack = id.lowercased().replacingOccurrences(of: "_", with: " ")
-            return words.allSatisfy { haystack.contains($0) }
-        }
         let typed = words.joined(separator: " ")
-        return Array(found.sorted { a, b in
-            let one = zoneCity(a).lowercased().hasPrefix(typed), two = zoneCity(b).lowercased().hasPrefix(typed)
-            return one != two ? one : a < b
-        }.prefix(limit))
+        let matched = identifiers.compactMap { id -> (id: String, startsWithCity: Bool)? in
+            let haystack = id.lowercased().replacingOccurrences(of: "_", with: " ")
+            guard words.allSatisfy({ haystack.contains($0) }) else { return nil }
+            return (id, zoneCity(id).lowercased().hasPrefix(typed))
+        }
+        return matched.sorted { a, b in
+            a.startsWithCity != b.startsWithCity ? a.startsWithCity : a.id < b.id
+        }.prefix(limit).map(\.id)
     }
 
     public func availabilityOptions() async -> CalendarAvailability.Options {

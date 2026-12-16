@@ -27,6 +27,16 @@ extension DefaultAIFeatures {
         {
             return result
         }
+        guard let key else { return try await classifyUncached(input, with: classifier, key: nil) }
+        // Why: the flight shares the cache key's identity, so it inherits the classifier's own version semantics
+        return try await classifierFlights.run(key.digest) {
+            try await self.classifyUncached(input, with: classifier, key: key)
+        }.value
+    }
+
+    private func classifyUncached(
+        _ input: ClassificationInput, with classifier: any AIClassificationProvider, key: AICacheKey?
+    ) async throws -> TriageResult {
         let raw: TriageResult
         do {
             raw = try await classifier.classify(input)
@@ -76,19 +86,45 @@ extension DefaultAIFeatures {
                                     text: String(decoding: data, as: UTF8.self))
                 return result
             }
-            let ((result, flagged), outcome, raw) = try await structuredAnswer(
-                prepared, engine: engine, untrustedTokens: used
-            ) {
-                try OutputGuard.triage(from: $0, nonce: nonce, providerID: engine.provider.id)
+            guard let key else {
+                return try await answerTriage(prepared, engine: engine, untrustedTokens: used, key: nil).value
             }
-            let suspicious = flagged || OutputGuard.echoesPrompt(raw, nonce: nonce)
-            let final = suspicious
-                ? TriageResult(category: result.category, priority: result.priority, reason: "", providerID: result.providerID)
-                : result
-            if !suspicious, let key, let data = try? JSONEncoder().encode(final) {
-                await cache.put(key, cachedResult(.json(data), engine: engine, model: outcome.model), ttl: engine.ttl(nil))
+            let request = prepared
+            let (shared, joined) = try await triageFlights.run(key.digest) {
+                try await self.answerTriage(request, engine: engine, untrustedTokens: used, key: key)
             }
-            return final
+            if joined {
+                await record(prepared, engine: engine, untrustedTokens: used, usage: nil, outcome: .cached)
+                await traceCacheHit(prepared, engine: engine, task: .classify, hit: shared.entry,
+                                    text: Self.jsonText(shared.entry))
+            }
+            return shared.value
         }
+    }
+
+    private func answerTriage(_ prepared: PreparedRequest, engine: Engine, untrustedTokens used: Int, key: AICacheKey?)
+        async throws -> SharedAIResult<TriageResult>
+    {
+        let nonce = prepared.request.nonce
+        let ((result, flagged), outcome, raw) = try await structuredAnswer(
+            prepared, engine: engine, untrustedTokens: used
+        ) {
+            try OutputGuard.triage(from: $0, nonce: nonce, providerID: engine.provider.id)
+        }
+        let suspicious = flagged || OutputGuard.echoesPrompt(raw, nonce: nonce)
+        let final = suspicious
+            ? TriageResult(category: result.category, priority: result.priority, reason: "", providerID: result.providerID)
+            : result
+        let data = (try? JSONEncoder().encode(final)) ?? Data()
+        let entry = cachedResult(.json(data), engine: engine, model: outcome.model)
+        if !suspicious, let key, !data.isEmpty {
+            await cache.put(key, entry, ttl: engine.ttl(nil))
+        }
+        return SharedAIResult(value: final, entry: entry)
+    }
+
+    static func jsonText(_ entry: CachedAIResult) -> String? {
+        guard case .json(let data) = entry.payload else { return nil }
+        return String(decoding: data, as: UTF8.self)
     }
 }

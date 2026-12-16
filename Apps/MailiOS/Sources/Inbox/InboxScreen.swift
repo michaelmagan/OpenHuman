@@ -28,7 +28,7 @@ struct InboxScreen: View {
                         LocationHeader(title: title) { phone.goToFirstTab() }
                     }
                     if let list = phone.list {
-                        rows(list)
+                        InboxRowList(phone: phone, list: list, reduceMotion: reduceMotion)
                     }
                 }
             }
@@ -48,9 +48,14 @@ struct InboxScreen: View {
         .task { phone.triage.install(on: phone) }
         .onChange(of: phone.isUnified) { _, _ in phone.endSelecting() }
     }
+}
 
-    @ViewBuilder
-    private func rows(_ list: ThreadListModel) -> some View {
+private struct InboxRowList: View {
+    let phone: PhoneMail
+    let list: ThreadListModel
+    let reduceMotion: Bool
+
+    var body: some View {
         let selecting = phone.triage.isSelecting
         Color.clear
             .frame(height: 0)
@@ -72,6 +77,7 @@ struct InboxScreen: View {
                             ThreadRowView(row: row, chips: list.chips(for: row), location: list.location,
                                           formatting: phone.formatting, isSelecting: selecting,
                                           isChecked: selecting && list.isChecked(row.id))
+                                .equatable()
                         }
                         .transition(reduceMotion ? AnyTransition.opacity
                                     : .asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))

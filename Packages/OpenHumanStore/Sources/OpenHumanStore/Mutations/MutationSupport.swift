@@ -24,13 +24,13 @@ enum Targets {
         let unique = Array(Set(tids)).sorted()
         guard !unique.isEmpty else { return [] }
         var byThread: [Int64: [(target: OpTarget, trash: Bool, spam: Bool)]] = [:]
-        for chunk in stride(from: 0, to: unique.count, by: 500).map({ Array(unique[$0..<min($0 + 500, unique.count)]) }) {
-            let marks = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
-            for r in try Row.fetchAll(db, sql: """
+        for start in stride(from: 0, to: unique.count, by: 500) {
+            let chunk = unique[start..<min(start + 500, unique.count)]
+            for r in try Row.fetchAll(db.cached("""
                 SELECT mid, tid, gmail_message_id, label_ids, in_trash, in_spam FROM messages
-                WHERE account_id = ? AND tid IN (\(marks)) AND is_draft = 0
+                WHERE account_id = ? AND tid IN (SELECT value FROM json_each(?)) AND is_draft = 0
                 ORDER BY tid, internal_date, mid
-                """, arguments: StatementArguments([account] + chunk)) {
+                """), arguments: [account, SQLJSON.int64Array(chunk)]) {
                 let t = OpTarget(mid: r["mid"], tid: r["tid"], gmailID: r["gmail_message_id"], labels: Labels.split(r["label_ids"]))
                 byThread[t.tid, default: []].append((t, r["in_trash"], r["in_spam"]))
             }
@@ -62,18 +62,19 @@ enum OpWriter {
     static func insert(account: Int64, payload: OperationPayload, origin: OperationOrigin, coalesceKey: String?,
                        dependsOn: Int64? = nil, notBefore: Int64 = 0, in db: Database) throws -> Int64 {
         let now = nowMillis()
-        try db.execute(sql: """
+        try db.cached("""
             INSERT INTO pending_operations (account_id, kind, payload_json, status, not_before, depends_on, coalesce_key,
                                             origin, created_at, updated_at)
             VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)
-            """, arguments: [account, OperationPayloadCodec.kind(of: payload).rawValue, OperationPayloadCodec.encode(payload),
+            """).execute(arguments: [account, OperationPayloadCodec.kind(of: payload).rawValue, OperationPayloadCodec.encode(payload),
                              notBefore, dependsOn, coalesceKey, origin.rawValue, now, now])
         return db.lastInsertedRowID
     }
 
     static func link(_ op: Int64, mids: some Sequence<Int64>, in db: Database) throws {
+        let stmt = try db.cached("INSERT OR IGNORE INTO pending_op_messages (mid, op_id) VALUES (?, ?)")
         for mid in mids {
-            try db.execute(sql: "INSERT OR IGNORE INTO pending_op_messages (mid, op_id) VALUES (?, ?)", arguments: [mid, op])
+            try stmt.execute(arguments: [mid, op])
         }
     }
 
@@ -161,8 +162,9 @@ extension MailStore {
     }
 
     static func boost(tids: some Sequence<Int64>, at millis: Int64, in db: Database) throws {
+        let stmt = try db.cached("UPDATE threads SET sort_boost_at = ? WHERE tid = ?")
         for tid in tids {
-            try db.execute(sql: "UPDATE threads SET sort_boost_at = ? WHERE tid = ?", arguments: [millis, tid])
+            try stmt.execute(arguments: [millis, tid])
         }
     }
 

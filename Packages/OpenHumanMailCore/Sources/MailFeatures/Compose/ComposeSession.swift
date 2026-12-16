@@ -122,7 +122,24 @@ public final class ComposeSession: Identifiable {
     public private(set) var fromReason: FromReason
     public var isFromPickerOpen = false
     public var includesSignature = true { didSet { if includesSignature != oldValue { edited() } } }
-    public private(set) var document = RichTextDocument()
+    // The body as last read from the editor. Typing only marks it out of date (`pendingBodyEditor`); every read of
+    // `document` first brings it up to date, so saving, sending and AI always see the latest text and pictures
+    private var storedDocument = RichTextDocument()
+    public private(set) var document: RichTextDocument {
+        get {
+            syncBody()
+            return storedDocument
+        }
+        set {
+            dropPendingBody()
+            storedDocument = newValue
+            refreshBodyEmptiness(from: nil)
+        }
+    }
+    // Changes only when the body turns empty or not, so views can follow typing without reading the body
+    public private(set) var isBodyEmpty = true
+    // Bumped when the editor's content height changes, so a view that grows with its text measures again
+    public private(set) var bodyLayoutRevision = 0
     public private(set) var documentRevision = 0
     public private(set) var quotedHTML = ""
     public private(set) var quotedText = ""
@@ -181,7 +198,15 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored var preSendChecked = false
     @ObservationIgnored var unresolvedPlaceholders: [String] = []
     @ObservationIgnored var snippetPhrases: [String] = []
-    @ObservationIgnored public private(set) var hasUserEdits = false
+    @ObservationIgnored private var userEdited = false
+    public var hasUserEdits: Bool {
+        syncBody()
+        return userEdited
+    }
+    // The editor whose typing is not yet in `storedDocument`. Held strongly so no keystroke is lost if the view goes
+    // away first; cleared on every sync
+    @ObservationIgnored private var pendingBodyEditor: (any ComposeTextEditing)?
+    @ObservationIgnored private var bodySyncTask: Task<Void, Never>?
     @ObservationIgnored var fromChosenByUser = false
     @ObservationIgnored private var dirty = false
     @ObservationIgnored private var isSaving = false
@@ -231,6 +256,7 @@ public final class ComposeSession: Identifiable {
     }
 
     isolated deinit {
+        bodySyncTask?.cancel()
         saveTask?.cancel()
         observeTask?.cancel()
         snippetTask?.cancel()
@@ -349,11 +375,60 @@ public final class ComposeSession: Identifiable {
     }
 
     public func updateBody(_ new: RichTextDocument) {
-        guard new != document else { return }
-        document = new
+        dropPendingBody()
+        guard new != storedDocument else { return }
+        storedDocument = new
+        refreshBodyEmptiness(from: editor)
         if let suggestion = suggestionInBody, !ReplySuggestions.same(plainText, suggestion) { suggestionInBody = nil }
         instantReply?.bodyDidChange()
         edited()
+    }
+
+    /// The editor's text changed. Nothing is converted here: the body is read from `editor` when something needs it,
+    /// or shortly after typing pauses.
+    public func bodyEdited(in editor: any ComposeTextEditing) {
+        pendingBodyEditor = editor
+        refreshBodyEmptiness(from: editor)
+        instantReply?.bodyDidChange()
+        scheduleBodySync()
+    }
+
+    /// The editor shows `document` again after loading it.
+    public func editorReloaded(_ editor: any ComposeTextEditing) {
+        refreshBodyEmptiness(from: editor)
+    }
+
+    /// Brings `document` up to date with what was typed. Cheap when nothing is pending.
+    public func syncBody() {
+        guard let editor = pendingBodyEditor else { return }
+        dropPendingBody()
+        guard let new = editor.editorDocument, new != storedDocument else { return }
+        storedDocument = new
+        if let suggestion = suggestionInBody, !ReplySuggestions.same(plainText, suggestion) { suggestionInBody = nil }
+        edited()
+    }
+
+    public func bodyLayoutChanged() { bodyLayoutRevision += 1 }
+
+    private func dropPendingBody() {
+        pendingBodyEditor = nil
+        bodySyncTask?.cancel()
+        bodySyncTask = nil
+    }
+
+    private func scheduleBodySync() {
+        bodySyncTask?.cancel()
+        let delay = services.timing.bodySyncDelay
+        bodySyncTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.syncBody()
+        }
+    }
+
+    private func refreshBodyEmptiness(from editor: (any ComposeTextEditing)?) {
+        let empty = editor?.editorIsEmpty ?? ComposeSerializer.plainText(storedDocument, signature: nil).isEmpty
+        if empty != isBodyEmpty { isBodyEmpty = empty }
     }
 
     public func chooseFrom(_ identity: FromIdentity) {
@@ -591,7 +666,7 @@ public final class ComposeSession: Identifiable {
 
     func edited() {
         guard !loading else { return }
-        hasUserEdits = true
+        userEdited = true
         dirty = true
         if notice?.kind == .warning { notice = nil }
         scheduleSave()
@@ -624,6 +699,7 @@ public final class ComposeSession: Identifiable {
     }
 
     public func settle() async {
+        syncBody()
         await preparation?.value
         await fromResolution?.value
         if let saveTask { await saveTask.value }
@@ -633,8 +709,9 @@ public final class ComposeSession: Identifiable {
     private func performSave(force: Bool, afterConflict: Bool = false) async -> Bool {
         guard canPersist, let commands = services.commands else { return false }
         await preparation?.value
+        syncBody()
         if draftKey != nil, !dirty { return true }
-        if draftKey == nil, !hasUserEdits, mode == .new, !force { return true }
+        if draftKey == nil, !userEdited, mode == .new, !force { return true }
         let fields = assembledFields()
         dirty = false
         saveState = .saving
@@ -657,6 +734,8 @@ public final class ComposeSession: Identifiable {
                 services.recovery.save(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: document,
                                                            quotedText: quotedText, includeSignature: includesSignature))
             }
+            // Typing during the save counts as unsaved
+            syncBody()
             saveState = dirty ? .saving : .saved
             if dirty { scheduleSave() }
             return !dirty
@@ -774,6 +853,8 @@ public final class ComposeSession: Identifiable {
     }
 
     private func observed(_ row: DraftSummary?) {
+        // Typing not yet read from the editor still counts as unsaved, so a newer stored version never replaces it
+        syncBody()
         guard let row else {
             guard isOpen, !expectsDraftGone else { return }
             onDraftGone?(self, draftStatus)
@@ -833,7 +914,7 @@ public final class ComposeSession: Identifiable {
                 version = fresh.version
                 apply(row: fresh)
             }
-            hasUserEdits = true
+            userEdited = true
             dirty = true
             await save()
             return
@@ -901,6 +982,7 @@ public final class ComposeSession: Identifiable {
             guard isOpen else { return }
             startObserving(created.key)
             services.draftOpened(created.key)
+            syncBody()
             if dirty { scheduleSave() }
         } catch {
             isPreparing = false

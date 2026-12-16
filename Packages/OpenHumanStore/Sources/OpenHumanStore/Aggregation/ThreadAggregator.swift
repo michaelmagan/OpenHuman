@@ -43,37 +43,133 @@ enum ThreadAggregator {
         var isActive: Bool { state != .sent && state != .discarded }
     }
 
+    private struct BatchData {
+        var messages: [Int64: [Message]]
+        var drafts: [Int64: [Draft]]
+        var snoozes: [Int64: ScheduleDerivation.Snooze]
+        var reminders: [Int64: Int64]
+        var attachmentCounts: [Int64: Int]
+        var threadLabels: [Int64: [(rid: Int64, sortAt: Int64, unread: Bool)]]
+        var pendingNames: [Int64: [String]]
+        var texts: [Int64: ImportanceText.Text]
+    }
+
+    private static let fullThreadUpdateSQL = """
+        UPDATE threads SET subject = ?, snippet = ?, participants_display = ?, participants_json = ?,
+            message_count = ?, unread_count = ?, draft_count = ?, attachment_count = ?,
+            is_starred = ?, is_important = ?, in_inbox = ?, is_trashed = ?, is_spam = ?,
+            user_label_rids = ?, last_message_at = ?, history_id = ?, sort_boost_at = ?,
+            split_rid = ?, importance = ?, importance_reason_rid = ?, split_chip_rids = ?,
+            snoozed_until = ?, reminder_at = ?, scheduled_send_at = ?, updated_at = ?
+        WHERE tid = ?
+        """
+
     static func refresh(tids: Set<Int64>, in db: Database) throws {
+        guard !tids.isEmpty else { return }
+        let sortedTids = tids.sorted()
+        let encoder = StoreJSON.encoder
+        let decoder = JSONDecoder()
         var contexts: [Int64: AggregationContext] = [:]
-        for tid in tids.sorted() {
+
+        func contextFor(_ account: Int64) throws -> AggregationContext {
+            if let cached = contexts[account] { return cached }
+            let loaded = try AggregationContext.load(account: account, decoder: decoder, in: db)
+            contexts[account] = loaded
+            return loaded
+        }
+
+        if sortedTids.count == 1, let tid = sortedTids.first {
             guard let existing = try Row.fetchOne(db.cached("SELECT * FROM threads WHERE tid = ?"), arguments: [tid])
-            else { continue }
-            let account: Int64 = existing["account_id"]
-            let context: AggregationContext
-            if let cached = contexts[account] {
-                context = cached
-            } else {
-                context = try AggregationContext.load(account: account, in: db)
-                contexts[account] = context
+            else { return }
+            let context = try contextFor(existing["account_id"])
+            try refresh(tid: tid, existing: existing, context: context, batch: nil,
+                        encoder: encoder, decoder: decoder, in: db)
+            return
+        }
+
+        for start in stride(from: 0, to: sortedTids.count, by: 500) {
+            let chunk = Array(sortedTids[start..<min(start + 500, sortedTids.count)])
+            let tidsJSON = SQLJSON.int64Array(chunk)
+            var existingByTid: [Int64: Row] = [:]
+            existingByTid.reserveCapacity(chunk.count)
+            for row in try Row.fetchAll(db.cached("""
+                SELECT * FROM threads WHERE tid IN (SELECT value FROM json_each(?))
+                """), arguments: [tidsJSON]) {
+                existingByTid[row["tid"]] = row
             }
-            try refresh(tid: tid, existing: existing, context: context, in: db)
+            let present = chunk.filter { existingByTid[$0] != nil }
+            guard !present.isEmpty else { continue }
+            let presentJSON = present.count == chunk.count ? tidsJSON : SQLJSON.int64Array(present)
+
+            var accountByTid: [Int64: Int64] = [:]
+            accountByTid.reserveCapacity(present.count)
+            for tid in present {
+                let account: Int64 = existingByTid[tid]!["account_id"]
+                accountByTid[tid] = account
+                _ = try contextFor(account)
+            }
+
+            let messagesByTid = try loadMessagesByThread(tids: present, in: db)
+            let draftsByTid = try loadDraftsByThread(tidsJSON: presentJSON, decoder: decoder, in: db)
+            let snoozesByTid = try loadSnoozesByThread(tidsJSON: presentJSON, in: db)
+            let remindersByTid = try loadRemindersByThread(tidsJSON: presentJSON, in: db)
+            let attachmentCounts = try loadAttachmentCountsByThread(tidsJSON: presentJSON, in: db)
+            let threadLabelsByTid = try loadThreadLabelsByThread(tidsJSON: presentJSON, in: db)
+
+            var pendingNames: [Int64: [String]] = [:]
+            var midsByPendingAccount: [Int64: [Int64]] = [:]
+            var textTids: [Int64] = []
+            for tid in present {
+                guard let account = accountByTid[tid], let context = contexts[account] else { continue }
+                if context.hasPendingAddNames, let msgs = messagesByTid[tid], !msgs.isEmpty {
+                    midsByPendingAccount[account, default: []].append(contentsOf: msgs.map(\.mid))
+                }
+                if context.readsText {
+                    textTids.append(tid)
+                }
+            }
+            for (account, mids) in midsByPendingAccount {
+                guard let context = contexts[account] else { continue }
+                let loaded = try LabelOverlay.pendingNames(mids: mids, account: account,
+                                                           knownNames: context.keyByName, decoder: decoder, in: db)
+                for (mid, names) in loaded { pendingNames[mid] = names }
+            }
+            let texts = textTids.isEmpty ? [:] : try ImportanceText.load(tids: textTids, in: db)
+
+            let batch = BatchData(messages: messagesByTid, drafts: draftsByTid, snoozes: snoozesByTid,
+                                  reminders: remindersByTid, attachmentCounts: attachmentCounts,
+                                  threadLabels: threadLabelsByTid, pendingNames: pendingNames, texts: texts)
+            for tid in present {
+                guard let existing = existingByTid[tid], let account = accountByTid[tid],
+                      let context = contexts[account] else { continue }
+                try refresh(tid: tid, existing: existing, context: context, batch: batch,
+                            encoder: encoder, decoder: decoder, in: db)
+            }
         }
     }
 
-    static func myAddresses(account: Int64, in db: Database) throws -> Set<String> {
-        guard let row = try Row.fetchOne(db, sql: "SELECT email, send_as_json FROM accounts WHERE account_id = ?",
+    static func myAddresses(account: Int64, decoder: JSONDecoder? = nil, in db: Database) throws -> Set<String> {
+        guard let row = try Row.fetchOne(db.cached("SELECT email, send_as_json FROM accounts WHERE account_id = ?"),
                                          arguments: [account]) else { return [] }
         var set: Set<String> = [(row["email"] as String).lowercased()]
         if let data = (row["send_as_json"] as String).data(using: .utf8),
-           let ids = try? JSONDecoder().decode([WireSendAs].self, from: data) {
+           let ids = try? (decoder ?? JSONDecoder()).decode([WireSendAs].self, from: data) {
             for id in ids { set.insert(id.email.lowercased()) }
         }
         return set
     }
 
-    private static func refresh(tid: Int64, existing: Row, context: AggregationContext, in db: Database) throws {
-        let messages = try loadMessages(tid: tid, in: db)
-        let drafts = try loadDrafts(tid: tid, in: db)
+    private static func refresh(tid: Int64, existing: Row, context: AggregationContext, batch: BatchData?,
+                                encoder: JSONEncoder, decoder: JSONDecoder, in db: Database) throws {
+        let messages: [Message]
+        let drafts: [Draft]
+        if let batch {
+            messages = batch.messages[tid] ?? []
+            drafts = batch.drafts[tid] ?? []
+        } else {
+            messages = try loadMessages(tid: tid, in: db)
+            drafts = try loadDrafts(tid: tid, decoder: decoder, in: db)
+        }
         let activeDrafts = drafts.filter(\.isActive)
         if messages.isEmpty && activeDrafts.isEmpty {
             try db.cached("DELETE FROM thread_labels WHERE tid = ?").execute(arguments: [tid])
@@ -104,10 +200,21 @@ enum ThreadAggregator {
         }
         let visibleUnread = visible.contains(where: \.countsUnread)
 
-        let previousSnooze = try loadSnooze(tid: tid, in: db)
-        let pending = !context.hasPendingAddNames ? [:]
-            : try LabelOverlay.pendingNames(mids: messages.map(\.mid), account: context.account,
-                                            knownNames: context.keyByName, in: db)
+        let previousSnooze: ScheduleDerivation.Snooze?
+        if let batch {
+            previousSnooze = batch.snoozes[tid]
+        } else {
+            previousSnooze = try loadSnooze(tid: tid, in: db)
+        }
+        let pending: [Int64: [String]]
+        if !context.hasPendingAddNames {
+            pending = [:]
+        } else if let batch {
+            pending = batch.pendingNames
+        } else {
+            pending = try LabelOverlay.pendingNames(mids: messages.map(\.mid), account: context.account,
+                                                    knownNames: context.keyByName, decoder: decoder, in: db)
+        }
         let snoozeInput = messages.map {
             ScheduleDerivation.MessageLabels(visible: $0.visible,
                                              names: context.names(of: $0.labels) + (pending[$0.mid] ?? []))
@@ -143,25 +250,49 @@ enum ThreadAggregator {
             log.error("send-later derivation failed for thread \(tid) (\(storeLogCode(error))); its drafts are left unchanged")
         }
 
+        var remindersChanged = false
         do {
             let labelInput = messages.filter { !$0.isDraft }.map {
                 ScheduleDerivation.MessageLabels(visible: true, names: context.names(of: $0.labels) + (pending[$0.mid] ?? []))
             }
-            try ReminderCache.apply(ScheduleDerivation.deriveReminder(labelInput), tid: tid, account: context.account,
-                                    gmailThreadID: gmailThreadID, messages: messages, in: db)
+            let derived = ScheduleDerivation.deriveReminder(labelInput)
+            // Why: with no reminder label and no active row (the batch read them), there is nothing to bring in line
+            if derived != nil || batch == nil || batch?.reminders[tid] != nil {
+                remindersChanged = try ReminderCache.apply(derived, tid: tid, account: context.account,
+                                                           gmailThreadID: gmailThreadID, messages: messages, in: db)
+            }
         } catch {
             log.error("reminder derivation failed for thread \(tid) (\(storeLogCode(error))); its reminder cache is left unchanged")
         }
 
-        let reminderAt = try Int64.fetchOne(db.cached("""
-            SELECT due_at FROM reminders WHERE tid = ? AND state = 'active' ORDER BY due_at LIMIT 1
-            """), arguments: [tid])
+        // Why: a batch read the reminders before this thread's label-derived row was brought in line, so a thread
+        // whose row may have changed is read again
+        let reminderAt: Int64?
+        if let batch, !remindersChanged {
+            reminderAt = batch.reminders[tid]
+        } else {
+            reminderAt = try Int64.fetchOne(db.cached("""
+                SELECT due_at FROM reminders WHERE tid = ? AND state = 'active' ORDER BY due_at LIMIT 1
+                """), arguments: [tid])
+        }
 
-        let placement = inInbox
-            ? ImportanceEvaluator.place(try placementFacts(visible: visible, tid: tid, gmailThreadID: gmailThreadID,
-                                                           context: context, in: db),
-                                        context: context)
-            : Placement()
+        let placement: Placement
+        if inInbox {
+            let facts: SplitFacts
+            if let batch {
+                var splitMessages = visible.map { splitFacts($0, context: context) }
+                if context.readsText && !splitMessages.isEmpty {
+                    for i in splitMessages.indices { splitMessages[i].text = batch.texts[splitMessages[i].mid] }
+                }
+                facts = SplitFacts(messages: splitMessages, gmailThreadID: gmailThreadID)
+            } else {
+                facts = try placementFacts(visible: visible, tid: tid, gmailThreadID: gmailThreadID,
+                                           context: context, in: db)
+            }
+            placement = ImportanceEvaluator.place(facts, context: context)
+        } else {
+            placement = Placement()
+        }
         let splitRid = placement.splitRid
 
         var boost: Int64? = existing["sort_boost_at"]
@@ -176,12 +307,18 @@ enum ThreadAggregator {
         }
         if let b = boost, !inInbox || lastMessageAt > b { boost = nil }
 
-        var attachmentCounts: [Int64: Int] = [:]
-        if !messages.isEmpty {
+        let attachmentCounts: [Int64: Int]
+        if let batch {
+            attachmentCounts = batch.attachmentCounts
+        } else if !messages.isEmpty {
+            var loaded: [Int64: Int] = [:]
             for r in try Row.fetchAll(db.cached("""
                 SELECT a.mid, count(*) AS n FROM attachments a JOIN messages m ON m.mid = a.mid
                 WHERE m.tid = ? AND a.is_inline = 0 GROUP BY a.mid
-                """), arguments: [tid]) { attachmentCounts[r["mid"]] = r["n"] }
+                """), arguments: [tid]) { loaded[r["mid"]] = r["n"] }
+            attachmentCounts = loaded
+        } else {
+            attachmentCounts = [:]
         }
 
         var userRids = Set<Int64>()
@@ -195,7 +332,7 @@ enum ThreadAggregator {
         let (display, json) = Participants.render(scope.map {
             Participants.Sender(name: $0.fromName, email: $0.fromEmail, isFromMe: $0.isFromMe, isUnread: $0.countsUnread,
                                 toJSON: $0.toJSON, ccJSON: $0.ccJSON)
-        }, me: context.me)
+        }, me: context.me, encoder: encoder, decoder: decoder)
         let subject = (nonDraft.first ?? basis.first)?.subject ?? activeDrafts.first?.subject ?? ""
         let snoozedUntil = snooze?.wakeAt
 
@@ -231,19 +368,29 @@ enum ThreadAggregator {
             if (existing[col] as DatabaseValue) != v { changed.append((col, v)) }
         }
         if !changed.isEmpty {
-            let sets = changed.map { "\($0.0) = ?" }.joined(separator: ", ")
-            var args = StatementArguments(changed.map(\.1))
-            args += [now, tid]
-            try db.execute(sql: "UPDATE threads SET \(sets), updated_at = ? WHERE tid = ?", arguments: args)
+            if changed.count >= 6 {
+                var args: [DatabaseValue] = []
+                args.reserveCapacity(new.count + 2)
+                for (_, value) in new { args.append(value?.databaseValue ?? .null) }
+                args.append(now.databaseValue)
+                args.append(tid.databaseValue)
+                try db.cached(Self.fullThreadUpdateSQL).execute(arguments: StatementArguments(args))
+            } else {
+                let sets = changed.map { "\($0.0) = ?" }.joined(separator: ", ")
+                var args = StatementArguments(changed.map(\.1))
+                args += [now, tid]
+                try db.execute(sql: "UPDATE threads SET \(sets), updated_at = ? WHERE tid = ?", arguments: args)
+            }
         }
 
         if snoozeDerived && snooze != previousSnooze {
             try writeSnooze(snooze, tid: tid, account: context.account, gmailThreadID: gmailThreadID, in: db)
         }
         for update in draftUpdates {
-            try db.execute(sql: "UPDATE drafts SET state = ?, send_at = ?, last_error = ?, updated_at = ? WHERE draft_uuid = ?",
-                           arguments: [update.value.state.rawValue, update.value.sendAt, update.value.lastError, now,
-                                       update.uuid])
+            try db.cached("""
+                UPDATE drafts SET state = ?, send_at = ?, last_error = ?, updated_at = ? WHERE draft_uuid = ?
+                """).execute(arguments: [update.value.state.rawValue, update.value.sendAt, update.value.lastError, now,
+                                         update.uuid])
         }
 
         let sortBase = max(lastMessageAt, boost ?? 0)
@@ -279,7 +426,7 @@ enum ThreadAggregator {
             if let snooze { put("oh:snoozed", snooze.wakeAt ?? 0, visibleUnread) }
             if let scheduledSendAt { put("oh:scheduled", scheduledSendAt, visibleUnread) }
             if let reminderAt { put("oh:reminders", reminderAt, visibleUnread) }
-            if let waitingSince = WaitingRule.waitingSince(tid: tid, visible: visible, context: context) {
+            if let waitingSince = WaitingRule.waitingSince(tid: tid, visible: visible, context: context, decoder: decoder) {
                 put("oh:waiting", waitingSince, false)
             }
         }
@@ -287,26 +434,32 @@ enum ThreadAggregator {
             for rid in context.inboxSplitRids(placement) { desired[rid] = (inboxSortAt, visibleUnread) }
         }
 
+        let currentLabels: [(rid: Int64, sortAt: Int64, unread: Bool)]
+        if let batch {
+            currentLabels = batch.threadLabels[tid] ?? []
+        } else {
+            currentLabels = try Row.fetchAll(db.cached("SELECT label_rid, sort_at, unread FROM thread_labels WHERE tid = ?"),
+                                             arguments: [tid]).map { ($0["label_rid"], $0["sort_at"], $0["unread"]) }
+        }
         var present = Set<Int64>()
-        for r in try Row.fetchAll(db, sql: "SELECT label_rid, sort_at, unread FROM thread_labels WHERE tid = ?",
-                                  arguments: [tid]) {
-            let rid: Int64 = r["label_rid"]
-            let sortAt: Int64 = r["sort_at"]
-            let unread: Bool = r["unread"]
+        for existingLabel in currentLabels {
+            let rid = existingLabel.rid
+            let sortAt = existingLabel.sortAt
+            let unread = existingLabel.unread
             if let want = desired[rid], want.sortAt == sortAt, !present.contains(rid) {
                 if want.unread != unread {
-                    try db.execute(sql: "UPDATE thread_labels SET unread = ? WHERE label_rid = ? AND sort_at = ? AND tid = ?",
-                                   arguments: [want.unread, rid, sortAt, tid])
+                    try db.cached("UPDATE thread_labels SET unread = ? WHERE label_rid = ? AND sort_at = ? AND tid = ?")
+                        .execute(arguments: [want.unread, rid, sortAt, tid])
                 }
                 present.insert(rid)
             } else {
-                try db.execute(sql: "DELETE FROM thread_labels WHERE label_rid = ? AND sort_at = ? AND tid = ?",
-                               arguments: [rid, sortAt, tid])
+                try db.cached("DELETE FROM thread_labels WHERE label_rid = ? AND sort_at = ? AND tid = ?")
+                    .execute(arguments: [rid, sortAt, tid])
             }
         }
         for (rid, want) in desired where !present.contains(rid) {
-            try db.execute(sql: "INSERT INTO thread_labels (label_rid, sort_at, tid, unread) VALUES (?, ?, ?, ?)",
-                           arguments: [rid, want.sortAt, tid, want.unread])
+            try db.cached("INSERT INTO thread_labels (label_rid, sort_at, tid, unread) VALUES (?, ?, ?, ?)")
+                .execute(arguments: [rid, want.sortAt, tid, want.unread])
         }
     }
 
@@ -326,40 +479,122 @@ enum ThreadAggregator {
                    label_ids, is_draft, in_trash, in_spam, is_unread, is_from_me, history_id, has_attachments,
                    has_calendar_invite, list_id
             FROM messages WHERE tid = ? ORDER BY internal_date ASC, mid ASC
-            """), arguments: [tid]).map { r in
-            Message(mid: r["mid"], gmailID: r["gmail_message_id"], internalDate: r["internal_date"], subject: r["subject"],
-                    snippet: r["snippet"], fromName: r["from_name"], fromEmail: r["from_email"], toJSON: r["to_json"],
-                    ccJSON: r["cc_json"], labels: Labels.split(r["label_ids"]), isDraft: r["is_draft"],
-                    inTrash: r["in_trash"], inSpam: r["in_spam"], isUnread: r["is_unread"], isFromMe: r["is_from_me"],
-                    historyID: r["history_id"], hasAttachments: r["has_attachments"],
-                    hasCalendarInvite: r["has_calendar_invite"], listID: r["list_id"])
-        }
+            """), arguments: [tid]).map(message(from:))
     }
 
-    private static func loadDrafts(tid: Int64, in db: Database) throws -> [Draft] {
+    static func loadMessagesByThread(tids: [Int64], in db: Database) throws -> [Int64: [Message]] {
+        guard !tids.isEmpty else { return [:] }
+        var seen = Set<Int64>()
+        let unique = tids.filter { seen.insert($0).inserted }
+        var byThread: [Int64: [Message]] = [:]
+        for start in stride(from: 0, to: unique.count, by: 500) {
+            let chunk = unique[start..<min(start + 500, unique.count)]
+            for r in try Row.fetchAll(db.cached("""
+                SELECT mid, gmail_message_id, internal_date, subject, snippet, from_name, from_email, to_json, cc_json,
+                       label_ids, is_draft, in_trash, in_spam, is_unread, is_from_me, history_id, has_attachments,
+                       has_calendar_invite, list_id, tid
+                FROM messages WHERE tid IN (SELECT value FROM json_each(?)) ORDER BY tid ASC, internal_date ASC, mid ASC
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                byThread[r["tid"] as Int64, default: []].append(message(from: r))
+            }
+        }
+        return byThread
+    }
+
+    private static func message(from r: Row) -> Message {
+        Message(mid: r["mid"], gmailID: r["gmail_message_id"], internalDate: r["internal_date"], subject: r["subject"],
+                snippet: r["snippet"], fromName: r["from_name"], fromEmail: r["from_email"], toJSON: r["to_json"],
+                ccJSON: r["cc_json"], labels: Labels.split(r["label_ids"]), isDraft: r["is_draft"],
+                inTrash: r["in_trash"], inSpam: r["in_spam"], isUnread: r["is_unread"], isFromMe: r["is_from_me"],
+                historyID: r["history_id"], hasAttachments: r["has_attachments"],
+                hasCalendarInvite: r["has_calendar_invite"], listID: r["list_id"])
+    }
+
+    private static func loadDrafts(tid: Int64, decoder: JSONDecoder, in db: Database) throws -> [Draft] {
         try Row.fetchAll(db.cached("""
             SELECT draft_uuid, state, send_at, last_error, local_version, synced_version, extra_headers_json,
                    gmail_message_id, subject
             FROM drafts WHERE tid = ? ORDER BY created_at, draft_uuid
-            """), arguments: [tid]).map { r in
-            let state = DraftState(rawValue: r["state"]) ?? .editing
-            let local: Int = r["local_version"], synced: Int = r["synced_version"]
-            let headers: String = r["extra_headers_json"]
-            return Draft(uuid: r["draft_uuid"], state: state, sendAt: r["send_at"], lastError: r["last_error"],
-                         isDirty: local > synced,
-                         sendAtHeader: state == .sent || state == .discarded ? nil
-                            : DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: DraftRowCodec.decodeHeaders(headers)),
-                         gmailMessageID: r["gmail_message_id"], subject: r["subject"])
+            """), arguments: [tid]).map { draft(from: $0, decoder: decoder) }
+    }
+
+    private static func loadDraftsByThread(tidsJSON: String, decoder: JSONDecoder, in db: Database) throws -> [Int64: [Draft]] {
+        var byThread: [Int64: [Draft]] = [:]
+        for r in try Row.fetchAll(db.cached("""
+            SELECT tid, draft_uuid, state, send_at, last_error, local_version, synced_version, extra_headers_json,
+                   gmail_message_id, subject
+            FROM drafts WHERE tid IN (SELECT value FROM json_each(?)) ORDER BY tid, created_at, draft_uuid
+            """), arguments: [tidsJSON]) {
+            byThread[r["tid"] as Int64, default: []].append(draft(from: r, decoder: decoder))
         }
+        return byThread
+    }
+
+    private static func draft(from r: Row, decoder: JSONDecoder) -> Draft {
+        let state = DraftState(rawValue: r["state"]) ?? .editing
+        let local: Int = r["local_version"], synced: Int = r["synced_version"]
+        let headers: String = r["extra_headers_json"]
+        return Draft(uuid: r["draft_uuid"], state: state, sendAt: r["send_at"], lastError: r["last_error"],
+                     isDirty: local > synced,
+                     sendAtHeader: state == .sent || state == .discarded ? nil
+                        : DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: DraftRowCodec.decodeHeaders(headers, decoder: decoder)),
+                     gmailMessageID: r["gmail_message_id"], subject: r["subject"])
     }
 
     private static func loadSnooze(tid: Int64, in db: Database) throws -> ScheduleDerivation.Snooze? {
-        try Row.fetchOne(db, sql: "SELECT wake_at, label_name, stamp_label_count, status FROM snoozes WHERE tid = ?",
-                         arguments: [tid]).map { r in
-            ScheduleDerivation.Snooze(status: ScheduleDerivation.Snooze.Status(rawValue: r["status"]) ?? .malformed,
-                                      wakeAt: r["wake_at"], labelName: r["label_name"],
-                                      stampLabelCount: r["stamp_label_count"])
+        try Row.fetchOne(db.cached("SELECT wake_at, label_name, stamp_label_count, status FROM snoozes WHERE tid = ?"),
+                         arguments: [tid]).map(snooze(from:))
+    }
+
+    private static func loadSnoozesByThread(tidsJSON: String, in db: Database) throws -> [Int64: ScheduleDerivation.Snooze] {
+        var byThread: [Int64: ScheduleDerivation.Snooze] = [:]
+        for r in try Row.fetchAll(db.cached("""
+            SELECT tid, wake_at, label_name, stamp_label_count, status FROM snoozes
+            WHERE tid IN (SELECT value FROM json_each(?))
+            """), arguments: [tidsJSON]) {
+            byThread[r["tid"]] = snooze(from: r)
         }
+        return byThread
+    }
+
+    private static func snooze(from r: Row) -> ScheduleDerivation.Snooze {
+        ScheduleDerivation.Snooze(status: ScheduleDerivation.Snooze.Status(rawValue: r["status"]) ?? .malformed,
+                                  wakeAt: r["wake_at"], labelName: r["label_name"],
+                                  stampLabelCount: r["stamp_label_count"])
+    }
+
+    private static func loadRemindersByThread(tidsJSON: String, in db: Database) throws -> [Int64: Int64] {
+        var byThread: [Int64: Int64] = [:]
+        for r in try Row.fetchAll(db.cached("""
+            SELECT tid, due_at FROM reminders WHERE tid IN (SELECT value FROM json_each(?)) AND state = 'active'
+            """), arguments: [tidsJSON]) {
+            let tid: Int64 = r["tid"]
+            let dueAt: Int64 = r["due_at"]
+            if let existing = byThread[tid] { byThread[tid] = min(existing, dueAt) } else { byThread[tid] = dueAt }
+        }
+        return byThread
+    }
+
+    private static func loadAttachmentCountsByThread(tidsJSON: String, in db: Database) throws -> [Int64: Int] {
+        var counts: [Int64: Int] = [:]
+        for r in try Row.fetchAll(db.cached("""
+            SELECT a.mid, count(*) AS n FROM attachments a JOIN messages m ON m.mid = a.mid
+            WHERE m.tid IN (SELECT value FROM json_each(?)) AND a.is_inline = 0 GROUP BY a.mid
+            """), arguments: [tidsJSON]) {
+            counts[r["mid"]] = r["n"]
+        }
+        return counts
+    }
+
+    private static func loadThreadLabelsByThread(tidsJSON: String, in db: Database) throws
+        -> [Int64: [(rid: Int64, sortAt: Int64, unread: Bool)]] {
+        var byThread: [Int64: [(rid: Int64, sortAt: Int64, unread: Bool)]] = [:]
+        for r in try Row.fetchAll(db.cached("""
+            SELECT tid, label_rid, sort_at, unread FROM thread_labels WHERE tid IN (SELECT value FROM json_each(?))
+            """), arguments: [tidsJSON]) {
+            byThread[r["tid"] as Int64, default: []].append((r["label_rid"], r["sort_at"], r["unread"]))
+        }
+        return byThread
     }
 
     private static func writeSnooze(_ snooze: ScheduleDerivation.Snooze?, tid: Int64, account: Int64,

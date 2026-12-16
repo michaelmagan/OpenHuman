@@ -53,10 +53,19 @@ typealias KeycapTooltipTiming = ShortcutTipTiming
 @MainActor
 final class KeycapTooltipView: NSView {
     var theme: ThemeTokens {
-        didSet { needsDisplay = true }
+        didSet {
+            guard theme != oldValue else { return }
+            rebuildStyleCache()
+            needsDisplay = true
+        }
     }
     private(set) var content: KeycapTooltipContent?
     private(set) var pillFrame: NSRect = .zero
+    private var titleAttributes: [NSAttributedString.Key: Any] = [:]
+    private var keycapAttributes: [NSAttributedString.Key: Any] = [:]
+    private var hintAttributes: [NSAttributedString.Key: Any] = [:]
+    private var toastFill: NSColor = .windowBackgroundColor
+    private var keycapFill: NSColor = .controlBackgroundColor
     var shadowRoom: CGFloat { MessageCardView.margin(for: theme.shadow2) }
 
     static let gap: CGFloat = 6
@@ -65,6 +74,7 @@ final class KeycapTooltipView: NSView {
     init(theme: ThemeTokens) {
         self.theme = theme
         super.init(frame: .zero)
+        rebuildStyleCache()
         translatesAutoresizingMaskIntoConstraints = true
         isHidden = true
         setAccessibilityElement(false)
@@ -73,16 +83,14 @@ final class KeycapTooltipView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    private var titleAttributes: [NSAttributedString.Key: Any] {
-        [.font: theme.typeLabel.font, .foregroundColor: theme.component.toast.text.nsColor]
-    }
-
-    private var keycapAttributes: [NSAttributedString.Key: Any] {
-        [.font: theme.typeKeycap.font, .foregroundColor: theme.component.toast.keycapText.nsColor]
-    }
-
-    private var hintAttributes: [NSAttributedString.Key: Any] {
-        [.font: theme.typeLabel.font, .foregroundColor: theme.component.toast.textSecondary.nsColor]
+    private func rebuildStyleCache() {
+        let labelFont = theme.typeLabel.font
+        let toast = theme.component.toast
+        titleAttributes = [.font: labelFont, .foregroundColor: toast.text.nsColor]
+        keycapAttributes = [.font: theme.typeKeycap.font, .foregroundColor: toast.keycapText.nsColor]
+        hintAttributes = [.font: labelFont, .foregroundColor: toast.textSecondary.nsColor]
+        toastFill = toast.bg.nsColor
+        keycapFill = toast.keycapBg.nsColor
     }
 
     private var paddingX: CGFloat { theme.space3 }
@@ -134,7 +142,7 @@ final class KeycapTooltipView: NSView {
         guard let content else { return }
         let pill = bounds.insetBy(dx: shadowRoom, dy: shadowRoom)
         let path = NSBezierPath(roundedRect: pill, xRadius: theme.radiusMD, yRadius: theme.radiusMD)
-        let fill = theme.component.toast.bg.nsColor
+        let fill = toastFill
         for layer in theme.shadow2.layers {
             NSGraphicsContext.saveGraphicsState()
             let cast = NSShadow()
@@ -168,7 +176,7 @@ final class KeycapTooltipView: NSView {
             if index > 0 { x += Self.sequenceGap }
             let width = keycapWidth(cap)
             let rect = NSRect(x: x, y: rowMidY - capHeight / 2, width: width, height: capHeight)
-            theme.component.toast.keycapBg.nsColor.setFill()
+            keycapFill.setFill()
             NSBezierPath(roundedRect: rect, xRadius: keycap.radius, yRadius: keycap.radius).fill()
             let text = NSAttributedString(string: cap, attributes: keycapAttributes)
             let size = text.size()
@@ -239,6 +247,10 @@ final class KeycapTooltipPresenter {
         task?.cancel()
         task = nil
         anchor = nil
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
         guard !view.isHidden else { return }
         view.hide()
         hiddenAt = .now

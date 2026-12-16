@@ -45,6 +45,42 @@ import Testing
         #expect(noBody.body == nil && noBody.attachments == nil && noBody.headers != nil)
     }
 
+    @Test(arguments: ["abcdef", "a😀b", "a👨‍👩‍👧‍👦b", "ae\u{0301}b", "a\r\nb", "😀b", "e\u{0301}b", "🇺🇸🇺🇸", ""])
+    func utf8PrefixKeepsWholeGraphemeClusters(_ text: String) {
+        for maxBytes in -1...(text.utf8.count + 1) {
+            let expected = previousUTF8Prefix(text, maxBytes: maxBytes)
+            let actual = GmailMapper.utf8Prefix(text, maxBytes: maxBytes)
+            #expect(actual.utf8.elementsEqual(expected.utf8), "limit \(maxBytes) bytes")
+        }
+    }
+
+    @Test func utf8PrefixMatchesReferenceAtLargeCap() {
+        let chunk = "Hello café 👨‍👩‍👧‍👦 e\u{0301}\r\n"
+        let large = String(repeating: chunk, count: 1_200)
+        #expect(large.utf8.count > GmailMapper.searchTextCap)
+        for delta in [-3, -1, 0, 1, 3] {
+            let limit = GmailMapper.searchTextCap + delta
+            #expect(GmailMapper.utf8Prefix(large, maxBytes: limit) == previousUTF8Prefix(large, maxBytes: limit))
+        }
+    }
+
+    @Test func textAsHTMLFastPathAndEscaping() {
+        #expect(GmailMapper.textAsHTML("Plain ASCII text 123") == "Plain ASCII text 123")
+        #expect(GmailMapper.textAsHTML("a & b < c > \"d\"\r\ne\nf\rg") == "a &amp; b &lt; c &gt; &quot;d&quot;<br>e<br>fg")
+    }
+
+    private func previousUTF8Prefix(_ text: String, maxBytes: Int) -> String {
+        guard text.utf8.count > maxBytes else { return text }
+        var out = "", used = 0
+        for ch in text {
+            let n = String(ch).utf8.count
+            if used + n > maxBytes { break }
+            out.append(ch)
+            used += n
+        }
+        return out
+    }
+
     @Test func minimalIsLabelsOnlyAndRequiredFieldsAreChecked() throws {
         #expect(try GmailMapper.messageUpsert(message(payload: nil), includeBody: true).headers == nil)
         var broken = message(payload: nil)

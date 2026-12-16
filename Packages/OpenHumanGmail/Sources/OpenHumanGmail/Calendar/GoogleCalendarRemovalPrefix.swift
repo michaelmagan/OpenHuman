@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum GoogleOriginalStart: Sendable, Hashable {
     case date(String)
@@ -204,24 +205,43 @@ public struct GoogleRemovalPrefix: Sendable, Equatable {
         return Self(recurrence: result, isEmpty: !before)
     }
 
+    private struct FormatterKey: Hashable {
+        let pattern: String
+        let timeZoneID: String
+        let secondsFromGMT: Int
+        let strict: Bool
+    }
+
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let gregorianCalendar = Calendar(identifier: .gregorian)
+    private static let formatters = Mutex<[FormatterKey: DateFormatter]>([:])
+
+    private static func withFormatter<R: Sendable>(pattern: String, zone: TimeZone, strict: Bool, _ body: (DateFormatter) -> R) -> R {
+        let key = FormatterKey(pattern: pattern, timeZoneID: zone.identifier,
+                               secondsFromGMT: zone.secondsFromGMT(), strict: strict)
+        return formatters.withLock { cache in
+            if let existing = cache[key] { return body(existing) }
+            if cache.count >= 16 { cache.removeAll(keepingCapacity: true) }
+            let f = DateFormatter()
+            f.locale = posixLocale
+            f.calendar = gregorianCalendar
+            f.timeZone = zone
+            f.dateFormat = pattern
+            if strict { f.isLenient = false }
+            cache[key] = f
+            return body(f)
+        }
+    }
+
     static func parse(_ text: String, pattern: String, zone: TimeZone) -> Date? {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.timeZone = zone
-        f.dateFormat = pattern
-        f.isLenient = false
-        guard let date = f.date(from: text), f.string(from: date) == text else { return nil }
-        return date
+        withFormatter(pattern: pattern, zone: zone, strict: true) { f in
+            guard let date = f.date(from: text), f.string(from: date) == text else { return nil }
+            return date
+        }
     }
 
     static func format(_ date: Date, pattern: String, zone: TimeZone) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.calendar = Calendar(identifier: .gregorian)
-        f.timeZone = zone
-        f.dateFormat = pattern
-        return f.string(from: date)
+        withFormatter(pattern: pattern, zone: zone, strict: false) { $0.string(from: date) }
     }
 
     static func uniqueWallTime(_ date: Date, zone: TimeZone) -> Bool {

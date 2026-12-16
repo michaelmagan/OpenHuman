@@ -176,10 +176,7 @@ public struct GoogleCalendarClient: Sendable {
             if let pageToken { query.append(URLQueryItem(name: "pageToken", value: pageToken)) }
             let response = try await send("GET", url(["calendars", calendarID, "events"], query: query))
             let page: WireEventList = try decode(response.body, "events.list")
-            let meta = (try? JSONDecoder().decode(WireEventMetaList.self, from: response.body)) ?? WireEventMetaList()
-            let metas = meta.items ?? []
-            for (index, item) in (page.items ?? []).enumerated() {
-                let info = index < metas.count && metas[index].id == item.id ? metas[index] : WireEventMeta()
+            for item in page.items ?? [] {
                 if item.status == "cancelled" {
                     if let id = item.id, !id.isEmpty {
                         removed.append(id)
@@ -192,13 +189,13 @@ public struct GoogleCalendarClient: Sendable {
                     skipped += 1
                     continue
                 }
-                events.append(GoogleSyncedEvent(event: event, etag: info.etag, updated: info.updated.flatMap(RFC3339.date),
-                                                recurringEventID: info.recurringEventId,
-                                                isTransparent: info.transparency == "transparent",
-                                                selfDeclined: info.declined(by: calendarID)))
+                events.append(GoogleSyncedEvent(event: event, etag: item.etag, updated: item.updated.flatMap(RFC3339.date),
+                                                recurringEventID: item.recurringEventId,
+                                                isTransparent: item.transparency == "transparent",
+                                                selfDeclined: item.declined(by: calendarID)))
             }
             guard let next = page.nextPageToken, !next.isEmpty, next != pageToken else {
-                token = meta.nextSyncToken.flatMap { $0.isEmpty ? nil : $0 }
+                token = page.nextSyncToken.flatMap { $0.isEmpty ? nil : $0 }
                 complete = true
                 break
             }
@@ -223,22 +220,18 @@ public struct GoogleCalendarClient: Sendable {
         query.append(URLQueryItem(name: "maxResults", value: "50"))
         let response = try await send("GET", url(["calendars", calendarID, "events"], query: query))
         let page: WireEventList = try decode(response.body, "events.list")
-        let identities: WireInviteIdentityList = try decode(response.body, "events.list")
-        var byID: [String: WireInviteIdentityList.Item] = [:]
-        for item in identities.items ?? [] {
-            if let id = item.id { byID[id] = item }
-        }
-        let candidates = (page.items ?? []).compactMap { $0.event(defaultZone: timeZone, calendarID: calendarID, selfAddress: calendarID) }
-            .map { event in
-                let identity = byID[event.id]
-                let original = identity?.originalStartTime.flatMap { time in
-                    time.dateTime.flatMap(RFC3339.date) ?? time.date.flatMap { RFC3339.day($0, in: timeZone) }
-                }
-                return GoogleInviteCandidate(event: event, iCalUID: identity?.iCalUID,
-                                             organizerEmail: identity?.organizer?.email?.lowercased(),
-                                             originalStart: original,
-                                             isSeries: identity?.recurrence?.isEmpty == false && event.recurringEventID == nil)
+        let candidates: [GoogleInviteCandidate] = (page.items ?? []).compactMap { item in
+            guard let event = item.event(defaultZone: timeZone, calendarID: calendarID, selfAddress: calendarID) else {
+                return nil
             }
+            let original = item.originalStartTime.flatMap { time in
+                time.dateTime.flatMap(RFC3339.date) ?? time.date.flatMap { RFC3339.day($0, in: timeZone) }
+            }
+            return GoogleInviteCandidate(event: event, iCalUID: item.iCalUID,
+                                         organizerEmail: item.organizer?.email?.lowercased(),
+                                         originalStart: original,
+                                         isSeries: item.recurrence?.isEmpty == false && event.recurringEventID == nil)
+        }
         let kind = iCalUID == nil ? ", by time" : singleEvents ? "" : ", series"
         Log(.gmail).notice("calendar events.list (invitation\(kind)): \(candidates.count) event(s)")
         return candidates.sorted { $0.event.start != $1.event.start ? $0.event.start < $1.event.start : $0.event.id < $1.event.id }
@@ -260,7 +253,7 @@ public struct GoogleCalendarClient: Sendable {
         Log(.gmail).notice("calendar event created (attendees \(event.attendees.count), meet \(addMeet), "
                            + "sendUpdates \(sendUpdates.rawValue))")
         // Why: after a 2xx the event exists, so an unreadable answer is not reported as a failure
-        let wire = (try? JSONDecoder().decode(WireEvent.self, from: response.body)) ?? WireEvent()
+        let wire = (try? JSONCodecs.decode(WireEvent.self, from: response.body)) ?? WireEvent()
         if let created = wire.event(defaultZone: zone, calendarID: calendarID) { return created }
         Log(.gmail).notice("calendar event created; its answer could not be read in full")
         return GoogleCalendarEvent(id: wire.id ?? "", title: event.title, start: event.start, end: event.end,
@@ -293,16 +286,8 @@ public struct GoogleCalendarClient: Sendable {
     static func timeFields(start: Date, end: Date, isAllDay: Bool, zone: TimeZone,
                            forPatch: Bool) -> (start: [String: Any], end: [String: Any]) {
         if isAllDay {
-            func day(_ date: Date) -> String {
-                let formatter = DateFormatter()
-                formatter.locale = Locale(identifier: "en_US_POSIX")
-                formatter.calendar = Calendar(identifier: .gregorian)
-                formatter.timeZone = zone
-                formatter.dateFormat = "yyyy-MM-dd"
-                return formatter.string(from: date)
-            }
-            var first: [String: Any] = ["date": day(start)]
-            var last: [String: Any] = ["date": day(end)]
+            var first: [String: Any] = ["date": GoogleRemovalPrefix.format(start, pattern: "yyyy-MM-dd", zone: zone)]
+            var last: [String: Any] = ["date": GoogleRemovalPrefix.format(end, pattern: "yyyy-MM-dd", zone: zone)]
             if forPatch { first["dateTime"] = NSNull(); last["dateTime"] = NSNull() }
             return (first, last)
         }
@@ -348,7 +333,7 @@ public struct GoogleCalendarClient: Sendable {
         let response = try await send("PATCH", url(["calendars", calendarID, "events", id], query: query),
                                       body: try json(body), isWrite: true)
         Log(.gmail).notice("calendar event moved (sendUpdates \(sendUpdates.rawValue))")
-        let wire = try? JSONDecoder().decode(WireEvent.self, from: response.body)
+        let wire = try? JSONCodecs.decode(WireEvent.self, from: response.body)
         return wire?.event(defaultZone: zone, calendarID: calendarID)
     }
 
@@ -387,7 +372,7 @@ public struct GoogleCalendarClient: Sendable {
                                     body: try json(body), isWrite: true, extraHeaders: headers)
         Log(.gmail).notice("calendar invitation answered (sendUpdates \(sendUpdates.rawValue)"
                            + (answerAs == nil ? ")" : ", as an alias)"))
-        let wire = try? JSONDecoder().decode(WireEvent.self, from: answer.body)
+        let wire = try? JSONCodecs.decode(WireEvent.self, from: answer.body)
         return wire?.event(defaultZone: timeZone, calendarID: calendarID, selfAddress: answerAs ?? calendarID)
     }
 
@@ -410,13 +395,13 @@ public struct GoogleCalendarClient: Sendable {
                                       body: try json(body), isWrite: true,
                                       extraHeaders: [CalendarGuardTransport.editRuleHeader: CalendarGuardTransport.editRuleValue])
         Log(.gmail).notice("calendar event patched (fields \(body.count), sendUpdates \(sendUpdates.rawValue))")
-        let wire = try? JSONDecoder().decode(WireEvent.self, from: response.body)
+        let wire = try? JSONCodecs.decode(WireEvent.self, from: response.body)
         return wire?.event(defaultZone: timeZone, calendarID: calendarID, selfAddress: calendarID)
     }
 
     public func readEvent(id: String) async throws -> GoogleCalendarEvent? {
         let read = try await send("GET", url(["calendars", calendarID, "events", id]))
-        let wire = try? JSONDecoder().decode(WireEvent.self, from: read.body)
+        let wire = try? JSONCodecs.decode(WireEvent.self, from: read.body)
         return wire?.event(defaultZone: timeZone, calendarID: calendarID, selfAddress: calendarID)
     }
 
@@ -501,7 +486,7 @@ public struct GoogleCalendarClient: Sendable {
     }
 
     func decode<T: Decodable>(_ body: Data, _ what: String) throws -> T {
-        do { return try JSONDecoder().decode(T.self, from: body) } catch { throw GoogleCalendarError.decoding(what) }
+        do { return try JSONCodecs.decode(T.self, from: body) } catch { throw GoogleCalendarError.decoding(what) }
     }
 
     func send(_ method: String, _ url: URL, body: Data? = nil, isWrite: Bool = false,
@@ -584,9 +569,10 @@ public struct GoogleCalendarClient: Sendable {
     }
 
     static func code(_ value: String) -> String? {
-        guard !value.isEmpty, value.count <= 64,
-              value.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) || $0 == "_" }),
-              value.allSatisfy(\.isASCII) else { return nil }
+        guard !value.isEmpty, value.utf8.count <= 64,
+              value.utf8.allSatisfy({ b in
+                  (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+              }) else { return nil }
         return value
     }
 

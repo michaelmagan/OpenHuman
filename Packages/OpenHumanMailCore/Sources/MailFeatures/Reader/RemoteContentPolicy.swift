@@ -12,15 +12,12 @@ public enum RemoteContentPolicy {
 
     public static func decision(policy: RemoteImagePolicy, allowedSenders: [String], sender: String?,
                                 loadOnce: Bool) -> (RemoteImageRules.Decision, Source?) {
-        switch RemoteImageRules.decision(policy: policy, allowedSenders: allowedSenders, sender: sender, loadOnce: loadOnce) {
-        case .block:
-            return (.block, nil)
-        case .load:
-            if loadOnce { return (.load, .once) }
-            if policy == .allow { return (.load, .policy) }
-            let entry = sender.flatMap { s in allowedSenders.first { RemoteImageRules.isAllowed(sender: s, allowedSenders: [$0]) } }
-            return (.load, entry.map(Source.allowlist) ?? .policy)
+        if loadOnce { return (.load, .once) }
+        if policy == .allow { return (.load, .policy) }
+        if let sender, let entry = RemoteImageRules.matchingEntry(forSender: sender, in: allowedSenders) {
+            return (.load, .allowlist(entry))
         }
+        return (.block, nil)
     }
 
     // Why: store the exact address, never the domain, since nothing verifies who sent the message

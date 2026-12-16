@@ -99,11 +99,11 @@ import Testing
         try store.insertDraft(account: c.accounts[0], review: "pending")
         let result = try plans(store) { db in _ = try MailStore.mailboxCounts(account: c.accounts[0], in: db) }
         expectIndexed(result)
-        #expect(result.count >= 5)
+        #expect(result.count == 2)
         let drafts = try #require(result.first { $0.sql.contains("FROM drafts") })
-        #expect(drafts.plan.contains("INDEX"), "\(drafts.plan)")
+        #expect(drafts.plan.contains("drafts_by_account"), "\(drafts.plan)")
         let ops = try #require(result.first { $0.sql.contains("FROM pending_operations") })
-        #expect(ops.plan.contains("INDEX"), "\(ops.plan)")
+        #expect(ops.plan.contains("pending_ops_ready"), "\(ops.plan)")
     }
 
     @Test func syncStatusAndLabelListsAreIndexed() throws {

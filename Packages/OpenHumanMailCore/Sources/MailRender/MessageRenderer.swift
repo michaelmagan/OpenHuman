@@ -51,6 +51,8 @@ public struct RenderCacheKey: Sendable, Hashable {
     public let appearance: ThemeAppearance
     public let emailColors: EmailColors
     public let context: RenderContext
+    public let limits: RenderLimits
+    public let trackerHosts: Set<String>
 
     public var stableName: String {
         let override = context.colorOverride?.rawValue ?? "none"
@@ -66,11 +68,18 @@ public struct RenderCacheKey: Sendable, Hashable {
 }
 
 public struct MessageRenderer: Sendable {
-    public var theme: ThemeTokens
+    public var theme: ThemeTokens {
+        didSet { if theme != oldValue { refreshThemeFingerprint() } }
+    }
     public var options: SanitizerOptions
-    public var appearance: ThemeAppearance
+    public var appearance: ThemeAppearance {
+        didSet { if appearance != oldValue { refreshThemeFingerprint() } }
+    }
     public var emailColors: EmailColors
-    public var underlineLinks: Bool
+    public var underlineLinks: Bool {
+        didSet { if underlineLinks != oldValue { refreshThemeFingerprint() } }
+    }
+    public private(set) var themeFingerprint: UInt64
 
     public init(theme: ThemeTokens = .light, options: SanitizerOptions = SanitizerOptions(),
                 appearance: ThemeAppearance = .light, emailColors: EmailColors? = nil, underlineLinks: Bool = false) {
@@ -79,6 +88,7 @@ public struct MessageRenderer: Sendable {
         self.appearance = appearance
         self.emailColors = emailColors ?? theme.readerEmailColors
         self.underlineLinks = underlineLinks
+        self.themeFingerprint = Self.fingerprint(theme: theme, appearance: appearance, underlineLinks: underlineLinks)
     }
 
     public init(theme: ResolvedTheme, options: SanitizerOptions = SanitizerOptions()) {
@@ -91,7 +101,7 @@ public struct MessageRenderer: Sendable {
     }
 
     public func render(_ content: MessageContent, context: RenderContext) -> RenderedBody {
-        if let html = content.html, !html.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let html = content.html, hasNonWhitespaceContent(html) {
             var options = self.options
             options.allowRemoteImages = context.allowRemoteImages
             options.mode = .reader
@@ -112,7 +122,7 @@ public struct MessageRenderer: Sendable {
                 suspiciousLinks: sanitized.suspiciousLinks, inlineContentIDs: sanitized.inlineContentIDs,
                 trackerDomains: sanitized.trackerDomains, isTruncated: sanitized.isTruncated))
         }
-        if let text = content.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if let text = content.text, hasNonWhitespaceContent(text) {
             return .plain(PlainTextDocument.parse(text, format: context.textFormat, maxBytes: options.limits.maxInputBytes))
         }
         return .empty
@@ -121,15 +131,29 @@ public struct MessageRenderer: Sendable {
     public func cacheKey(for message: MessageKey, context: RenderContext) -> RenderCacheKey {
         RenderCacheKey(message: message, sanitizerVersion: HTMLSanitizer.version * 1000 + TrackerList.version,
                        themeFingerprint: themeFingerprint, appearance: appearance, emailColors: emailColors,
-                       context: context)
+                       context: context, limits: options.limits, trackerHosts: options.trackerHosts)
     }
 
-    public var themeFingerprint: UInt64 {
-        Self.fnv1a(ReaderCSS.stylesheet(tokens: theme, colorScheme: appearance == .dark ? .dark : .light,
-                                        underlineLinks: underlineLinks) + ReaderDocument.structureCSS(theme: theme))
+    private mutating func refreshThemeFingerprint() {
+        themeFingerprint = Self.fingerprint(theme: theme, appearance: appearance, underlineLinks: underlineLinks)
+    }
+
+    static func fingerprint(theme: ThemeTokens, appearance: ThemeAppearance, underlineLinks: Bool) -> UInt64 {
+        fnv1a(ReaderCSS.stylesheet(tokens: theme, colorScheme: appearance == .dark ? .dark : .light,
+                                   underlineLinks: underlineLinks) + ReaderDocument.structureCSS(theme: theme))
     }
 
     static func fnv1a(_ s: String) -> UInt64 {
+        if let hash = s.utf8.withContiguousStorageIfAvailable({ bytes in
+            var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+            for byte in bytes {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01B3
+            }
+            return hash
+        }) {
+            return hash
+        }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in s.utf8 {
             hash ^= UInt64(byte)

@@ -2,7 +2,7 @@ import MailFeatures
 import MailModel
 import SwiftUI
 
-struct ThreadRowView: View {
+struct ThreadRowView: View, Equatable {
     let row: ThreadRow
     let chips: [ThreadRowChip]
     let location: MailLocation
@@ -14,6 +14,15 @@ struct ThreadRowView: View {
     var accountName: String?
     @ScaledMetric(relativeTo: .body) private var dotSize: CGFloat = 9
     @Environment(\.touch) private var theme
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControlEnabled
+
+    nonisolated static func == (lhs: ThreadRowView, rhs: ThreadRowView) -> Bool {
+        lhs.row == rhs.row && lhs.chips == rhs.chips && lhs.location == rhs.location
+            && lhs.isSelecting == rhs.isSelecting && lhs.isChecked == rhs.isChecked && lhs.accountName == rhs.accountName
+            && lhs.formatting.calendar == rhs.formatting.calendar
+            && lhs.formatting.locale == rhs.formatting.locale
+    }
 
     var body: some View {
         let now = Date()
@@ -94,8 +103,8 @@ struct ThreadRowView: View {
                 .padding(.leading, theme.gutter + theme.tokens.space1)
         }
         .contentShape(Rectangle())
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityText(now: now))
+        .modifier(RowAccessibilityModifier(enabled: voiceOverEnabled || switchControlEnabled,
+                                           text: { accessibilityText(now: now) }))
     }
 
     private var scheduledBadge: Bool { row.scheduledSendAt != nil && location != .system(.scheduled) }
@@ -148,7 +157,8 @@ struct ChipRow: View {
 
     var body: some View {
         HStack(spacing: theme.tokens.space2) {
-            ForEach(Array(chips.enumerated()), id: \.offset) { _, chip in
+            ForEach(chips.indices, id: \.self) { index in
+                let chip = chips[index]
                 let tint = tint(chip)
                 Text(chip.title)
                     .font(theme.chip)
@@ -170,6 +180,23 @@ struct ChipRow: View {
         case .label: theme.labelColor(chip.color)
         case .returned: theme.textLink
         case .gmailImportant, .category, .overflow: nil
+        }
+    }
+}
+
+private struct RowAccessibilityModifier: ViewModifier {
+    let enabled: Bool
+    /// Built only when VoiceOver or Switch Control reads the row, since composing the words costs a formatting pass
+    let text: () -> String
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(text())
+        } else {
+            content
+                .accessibilityElement(children: .combine)
         }
     }
 }

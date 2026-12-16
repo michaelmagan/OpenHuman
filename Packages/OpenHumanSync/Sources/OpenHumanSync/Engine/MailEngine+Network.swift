@@ -42,13 +42,21 @@ extension MailEngine {
     public func ensureBodies(thread: ThreadRowID) async throws {
         try EnginePolicy.checkNetwork(role: configuration.role, what: "ensureBodies")
         guard let detail = try store.threadDetail(thread) else { throw StoreError.notFound("thread \(thread.rawValue)") }
+        if let running = threadBodyFetches[thread] {
+            _ = try await running.value
+            return
+        }
+        guard detail.messages.contains(where: Self.needsBody) else { return }
         let account = detail.thread.ref.accountID
+        let fetcher = BodyFetcher(account: account, store: store, api: try client(for: account))
         let gate = runtimes[account]?.gate
         let clock = configuration.clock
         gate?.beginInteractive()
         defer { gate?.endInteractive(now: clock.now) }
-        _ = try await BodyFetcher(account: account, store: store, api: try client(for: account))
-            .ensureBodies(thread: thread, priority: .interactive)
+        let task = Task { try await fetcher.ensureBodies(thread: thread, priority: .interactive) }
+        threadBodyFetches[thread] = task
+        defer { threadBodyFetches[thread] = nil }
+        _ = try await task.value
     }
 
     public func ensureBody(message: MessageRowID) async throws {
@@ -63,12 +71,16 @@ extension MailEngine {
     @discardableResult
     public func ensureBody(account: AccountID, gmailMessageID: GmailMessageID) async throws -> Bool {
         try EnginePolicy.checkNetwork(role: configuration.role, what: "ensureBody")
+        let existing = try store.message(account: account, gmailMessageID: gmailMessageID)
+        if existing?.bodyState == .stored { return true }
+        let fetchKey = MessageBodyFetchKey(account: account, message: gmailMessageID)
+        if let running = messageBodyFetches[fetchKey] {
+            return try await running.value
+        }
+        let fetcher = BodyFetcher(account: account, store: store, api: try client(for: account))
         let gate = runtimes[account]?.gate
         let clock = configuration.clock
-        gate?.beginInteractive()
-        defer { gate?.endInteractive(now: clock.now) }
-        let fetcher = BodyFetcher(account: account, store: store, api: try client(for: account))
-        if let message = try store.message(account: account, gmailMessageID: gmailMessageID),
+        if let message = existing,
            let key = try store.messageKey(message.id) {
             let thread = key.ref.rowID
             func stored() throws -> Bool {
@@ -79,6 +91,8 @@ extension MailEngine {
                 if try stored() { return true }
             } else if message.isUnread, Self.needsBody(message), let detail = try store.threadDetail(thread),
                       detail.messages.filter({ $0.isUnread && !$0.isDraft && Self.needsBody($0) }).count >= 2 {
+                gate?.beginInteractive()
+                defer { gate?.endInteractive(now: clock.now) }
                 let task = Task { try await fetcher.ensureBodies(thread: thread, priority: .interactive) }
                 threadBodyFetches[thread] = task
                 defer { threadBodyFetches[thread] = nil }
@@ -86,7 +100,15 @@ extension MailEngine {
                 return try stored()
             }
         }
-        return try await fetcher.ensureBody(gmailMessageID, priority: .interactive)
+        if let running = messageBodyFetches[fetchKey] {
+            return try await running.value
+        }
+        gate?.beginInteractive()
+        defer { gate?.endInteractive(now: clock.now) }
+        let task = Task { try await fetcher.ensureBody(gmailMessageID, priority: .interactive) }
+        messageBodyFetches[fetchKey] = task
+        defer { messageBodyFetches[fetchKey] = nil }
+        return try await task.value
     }
 
     private static func needsBody(_ message: MessageItem) -> Bool {

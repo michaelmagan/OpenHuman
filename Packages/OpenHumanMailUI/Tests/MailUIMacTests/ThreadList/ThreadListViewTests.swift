@@ -290,6 +290,94 @@ struct ThreadListViewTests {
         #expect(controller.contextMenu(forRow: 0) == nil)
     }
 
+    @Test func aRightClickInADateGroupedListActsOnTheRowUnderThePointer() async throws {
+        let host = StubListHost(enabled: [.markDone])
+        let store = FakeMailStore(corpus: .make(threadCount: 60, now: now))
+        let model = ThreadListModel(data: store, location: .system(.inbox), account: AccountID(1), now: { now })
+        let controller = ThreadListViewController(theme: .light)
+        Self.hosts.append(host)
+        host.model = model
+        controller.host = host
+        let window = Self.window(controller.view)
+        defer { window.close() }
+        controller.showsDateGroups = true
+        controller.model = model
+        model.start()
+        let table = controller.tableView
+        try await until {
+            model.rows.count == min(60, ThreadListModel.initialLimit) && !model.groups.isEmpty
+                && table.numberOfRows == model.displayCount
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let headers = model.groups.headers
+        try #require(headers.count >= 2, "the fixture spans several date groups")
+
+        let cursor = model.cursor
+        for index in headers.indices {
+            #expect(controller.contextMenu(forRow: model.groups.displayIndex(ofHeader: index)) == nil, "\(headers[index].title)")
+        }
+        #expect(controller.contextMenu(forRow: -1) == nil)
+        #expect(model.cursor == cursor, "a header has no menu and moves nothing")
+
+        let targets = headers.map { model.rows[$0.row].id }
+        for target in targets {
+            let display = try #require(model.displayIndex(of: target))
+            #expect(model.header(atDisplay: display - 1) != nil, "the group's first row sits under its header")
+            let menu = try #require(controller.contextMenu(forRow: display))
+            #expect(model.cursor == target, "the right-clicked row becomes the cursor row")
+            let done = try #require(menu.items.firstIndex { $0.title.hasPrefix("Mark done") })
+            menu.performActionForItem(at: done)
+            #expect(model.index(of: target) == nil, "Mark done hid the right-clicked row")
+            #expect(table.numberOfRows == model.displayCount)
+        }
+        #expect(host.performed == Array(repeating: ActionID.markDone, count: targets.count))
+    }
+
+    @Test func aHeldSpinnerWakesOnceHoweverOftenTheStateChanges() async throws {
+        let host = StubListHost()
+        let store = FakeMailStore(corpus: .make(threadCount: 0, now: now))
+        let model = ThreadListModel(data: store, location: .system(.inbox), account: AccountID(1), now: { now })
+        // A long hold, so the state changes below all land inside it
+        var theme = ThemeTokens.light
+        theme.motionSpinnerMinVisible = 1000
+        let controller = ThreadListViewController(theme: theme)
+        Self.hosts.append(host)
+        host.model = model
+        controller.host = host
+        let window = Self.window(controller.view)
+        defer { window.close() }
+        controller.model = model
+        model.start()
+        let empty = try #require(Self.emptyView(in: controller.view))
+        // Any spinner from the first load has come and gone, so the hold below starts fresh
+        try await until { model.state == .loaded && controller.spinnerHoldTask == nil && empty.state?.style != .progress }
+
+        host.connectivity = .online(syncing: true, lastSyncAt: nil)
+        controller.placeholder = "refresh"
+        #expect(empty.state?.style == .progress, "an empty inbox shows the spinner while it fetches")
+        host.connectivity = .online(syncing: false, lastSyncAt: nil)
+        var holds: [Task<Void, Never>] = []
+        for flip in 0..<20 {
+            controller.placeholder = "refresh \(flip)"
+            holds.append(try #require(controller.spinnerHoldTask))
+            #expect(empty.state?.style == .progress, "the spinner stays for its minimum time")
+        }
+        #expect(holds.dropLast().allSatisfy { $0.isCancelled }, "each change replaces the pending wake-up")
+        #expect(holds.last?.isCancelled == false)
+
+        try await until { empty.state?.style != .progress }
+        #expect(empty.state?.style == .inboxClear)
+        #expect(controller.spinnerHoldTask == nil, "the one remaining wake-up ran and cleared itself")
+    }
+
+    static func emptyView(in view: NSView) -> ThreadListEmptyView? {
+        if let empty = view as? ThreadListEmptyView { return empty }
+        for subview in view.subviews {
+            if let empty = emptyView(in: subview) { return empty }
+        }
+        return nil
+    }
+
     @Test func multiSelectKeysClicksAndCheckedRows() async throws {
         let (controller, model, _, window) = try await Self.list(threads: 12)
         defer { window.close() }

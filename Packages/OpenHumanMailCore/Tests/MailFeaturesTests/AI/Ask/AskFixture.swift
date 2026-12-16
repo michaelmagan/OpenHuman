@@ -24,10 +24,12 @@ final class AskTestSource: MailDataSource, Sendable {
 
     private struct State {
         var searches: [Search] = []
+        var detailReads: [ThreadKey] = []
         var bodyReads: [MessageKey] = []
         var held: Set<MessageKey> = []
         var holdAll = false
         var holdDetails = false
+        var detailWaiters: [(ThreadKey, AsyncThrowingStream<ConversationDetail?, Error>.Continuation)] = []
         var completeness = SearchCompletenessInfo.complete
         var gmail: [ThreadKey] = []
         var gmailFails = false
@@ -42,12 +44,41 @@ final class AskTestSource: MailDataSource, Sendable {
     }
 
     var searches: [Search] { state.withLock { $0.searches } }
+    var detailReads: [ThreadKey] { state.withLock { $0.detailReads } }
     var bodyReads: [MessageKey] { state.withLock { $0.bodyReads } }
     var gmailCalls: [GmailCall] { state.withLock { $0.gmailCalls } }
+
+    func resetReads() {
+        state.withLock { s in
+            s.detailReads = []
+            s.bodyReads = []
+        }
+    }
 
     func hold(_ keys: Set<MessageKey>) { state.withLock { $0.held = keys } }
     func holdAllBodies() { state.withLock { $0.holdAll = true } }
     func holdDetails() { state.withLock { $0.holdDetails = true } }
+    func releaseDetails() {
+        let waiters = state.withLock { s -> [(ThreadKey, AsyncThrowingStream<ConversationDetail?, Error>.Continuation)] in
+            s.holdDetails = false
+            defer { s.detailWaiters = [] }
+            return s.detailWaiters
+        }
+        let store = self.store
+        for (key, continuation) in waiters {
+            Task {
+                do {
+                    for try await detail in store.threadDetail(key) {
+                        continuation.yield(detail)
+                        break
+                    }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+        }
+    }
     func olderMailMissing(searchedBack: Date?) {
         state.withLock { $0.completeness = SearchCompletenessInfo(reasons: [.olderMailNotLocal(searchedBack: searchedBack)]) }
     }
@@ -70,8 +101,14 @@ final class AskTestSource: MailDataSource, Sendable {
         try await store.threadPage(location, account: account, after: after, limit: limit)
     }
     func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> {
-        guard state.withLock({ $0.holdDetails }) else { return store.threadDetail(key) }
-        return AsyncThrowingStream { _ in }
+        let held = state.withLock { s -> Bool in
+            s.detailReads.append(key)
+            return s.holdDetails
+        }
+        guard held else { return store.threadDetail(key) }
+        return AsyncThrowingStream { continuation in
+            state.withLock { $0.detailWaiters.append((key, continuation)) }
+        }
     }
 
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> {
@@ -133,7 +170,7 @@ final class AskTestSource: MailDataSource, Sendable {
 
 @MainActor
 final class AskFixture {
-    static let work = AccountID(1)
+    nonisolated static let work = AccountID(1)
     static let personal = AccountID(2)
 
     let store: FakeMailStore

@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 struct BatchPartRequest: Sendable, Hashable {
     var contentID: String
@@ -22,13 +27,31 @@ enum BatchCodec {
     static func contentType(boundary: String) -> String { "multipart/mixed; boundary=\(boundary)" }
 
     static func body(parts: [BatchPartRequest], boundary: String) -> Data {
-        var out = Data()
+        let boundaryUTF8 = Array(boundary.utf8)
+        let prefix = [UInt8(ascii: "-"), UInt8(ascii: "-")] + boundaryUTF8 + [0x0D, 0x0A]
+        let partHeaderPrefix = Array("Content-Type: application/http\r\nContent-ID: <".utf8)
+        let partHeaderSuffix = Array(">\r\n\r\nGET ".utf8)
+        let httpTail = Array(" HTTP/1.1\r\n\r\n".utf8)
+        var estimated = prefix.count + 2
         for part in parts {
-            out.append(Data("--\(boundary)\r\n".utf8))
-            out.append(Data("Content-Type: application/http\r\nContent-ID: <\(part.contentID)>\r\n\r\n".utf8))
-            out.append(Data("GET \(part.target) HTTP/1.1\r\n\r\n".utf8))
+            estimated += prefix.count + partHeaderPrefix.count + part.contentID.utf8.count
+                + partHeaderSuffix.count + part.target.utf8.count + httpTail.count
         }
-        out.append(Data("--\(boundary)--\r\n".utf8))
+        var out = Data()
+        out.reserveCapacity(estimated)
+        for part in parts {
+            out.append(contentsOf: prefix)
+            out.append(contentsOf: partHeaderPrefix)
+            out.append(contentsOf: part.contentID.utf8)
+            out.append(contentsOf: partHeaderSuffix)
+            out.append(contentsOf: part.target.utf8)
+            out.append(contentsOf: httpTail)
+        }
+        let dashes: [UInt8] = [0x2D, 0x2D]
+        let closeTail: [UInt8] = [0x2D, 0x2D, 0x0D, 0x0A]
+        out.append(contentsOf: dashes)
+        out.append(contentsOf: boundaryUTF8)
+        out.append(contentsOf: closeTail)
         return out
     }
 
@@ -51,41 +74,80 @@ enum BatchCodec {
         return nil
     }
 
-    static func parse(contentType: String?, body: Data) -> [BatchPartResponse]? {
-        let bytes = [UInt8](body)
-        let boundary = contentType.flatMap(boundary(fromContentType:)) ?? sniffBoundary(bytes)
-        guard let boundary else { return nil }
-        let delimiter = Array("--\(boundary)".utf8)
-        let close = delimiter + [0x2D, 0x2D]
-
-        var ranges: [Range<Int>] = []
-        var partStart: Int?
-        var closed = false
-        var lineStart = 0
-        while lineStart < bytes.count {
-            var newline = lineStart
-            while newline < bytes.count, bytes[newline] != 0x0A { newline += 1 }
-            var end = newline
-            while end > lineStart, [0x0D, 0x20, 0x09].contains(bytes[end - 1]) { end -= 1 }
-            let line = bytes[lineStart..<end]
-            let isClose = line.elementsEqual(close)
-            if isClose || line.elementsEqual(delimiter) {
-                if let start = partStart { ranges.append(start..<lineStart) }
-                partStart = isClose ? nil : min(newline + 1, bytes.count)
-                if isClose { closed = true; break }
-            }
-            lineStart = newline + 1
+    @inline(__always)
+    private static func findNewline(in bytes: UnsafeBufferPointer<UInt8>, from start: Int, to end: Int) -> Int {
+        let len = end - start
+        guard len > 0, let base = bytes.baseAddress else { return end }
+        #if canImport(Darwin) || canImport(Glibc)
+        guard let hit = memchr(base.advanced(by: start), 0x0A, len) else { return end }
+        return UnsafeRawPointer(base).distance(to: UnsafeRawPointer(hit))
+        #else
+        var i = start
+        while i < end {
+            if bytes[i] == 0x0A { return i }
+            i += 1
         }
-        if let start = partStart, !closed { ranges.append(start..<bytes.count) }
-        guard !ranges.isEmpty || closed else { return nil }
-        return ranges.compactMap { parsePart(bytes, trimTerminator(bytes, $0)) }
+        return end
+        #endif
     }
 
-    private static func sniffBoundary(_ bytes: [UInt8]) -> String? {
+    static func parse(contentType: String?, body: Data) -> [BatchPartResponse]? {
+        body.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            let boundary = contentType.flatMap(boundary(fromContentType:)) ?? sniffBoundary(bytes)
+            guard let boundary else { return nil }
+            let delimiter = Array("--\(boundary)".utf8)
+            let delimCount = delimiter.count
+            let close = delimiter + [0x2D, 0x2D]
+            let closeCount = close.count
+
+            var ranges: [Range<Int>] = []
+            var partStart: Int?
+            var closed = false
+            var lineStart = 0
+            while lineStart < count {
+                let newline = findNewline(in: bytes, from: lineStart, to: count)
+                var end = newline
+                while end > lineStart {
+                    let prev = bytes[end - 1]
+                    if prev == 0x0D || prev == 0x20 || prev == 0x09 {
+                        end -= 1
+                    } else {
+                        break
+                    }
+                }
+                let lineLen = end - lineStart
+                if lineLen == delimCount || lineLen == closeCount,
+                   bytes[lineStart] == 0x2D, bytes[lineStart + 1] == 0x2D {
+                    let line = bytes[lineStart..<end]
+                    let isClose = lineLen == closeCount && line.elementsEqual(close)
+                    if isClose || (lineLen == delimCount && line.elementsEqual(delimiter)) {
+                        if let start = partStart { ranges.append(start..<lineStart) }
+                        partStart = isClose ? nil : min(newline + 1, count)
+                        if isClose { closed = true; break }
+                    }
+                }
+                lineStart = newline + 1
+            }
+            if let start = partStart, !closed { ranges.append(start..<count) }
+            guard !ranges.isEmpty || closed else { return nil }
+            var responses: [BatchPartResponse] = []
+            responses.reserveCapacity(ranges.count)
+            for range in ranges {
+                if let parsed = parsePart(bytes, trimTerminator(bytes, range)) {
+                    responses.append(parsed)
+                }
+            }
+            return responses
+        }
+    }
+
+    private static func sniffBoundary(_ bytes: UnsafeBufferPointer<UInt8>) -> String? {
+        let count = bytes.count
         var lineStart = 0
-        while lineStart < bytes.count {
-            var newline = lineStart
-            while newline < bytes.count, bytes[newline] != 0x0A { newline += 1 }
+        while lineStart < count {
+            let newline = findNewline(in: bytes, from: lineStart, to: count)
             let line = String(decoding: bytes[lineStart..<newline], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if line.hasPrefix("--"), line.count > 2 {
                 return line.hasSuffix("--") && line.count > 4 ? String(line.dropFirst(2).dropLast(2)) : String(line.dropFirst(2))
@@ -96,19 +158,18 @@ enum BatchCodec {
         return nil
     }
 
-    private static func trimTerminator(_ bytes: [UInt8], _ range: Range<Int>) -> Range<Int> {
+    private static func trimTerminator(_ bytes: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> Range<Int> {
         var end = range.upperBound
         if end > range.lowerBound, bytes[end - 1] == 0x0A { end -= 1 }
         if end > range.lowerBound, bytes[end - 1] == 0x0D { end -= 1 }
         return range.lowerBound..<end
     }
 
-    private static func head(_ bytes: [UInt8], _ range: Range<Int>) -> (lines: [String], rest: Range<Int>) {
+    private static func head(_ bytes: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> (lines: [String], rest: Range<Int>) {
         var lines: [String] = []
         var lineStart = range.lowerBound
         while lineStart < range.upperBound {
-            var newline = lineStart
-            while newline < range.upperBound, bytes[newline] != 0x0A { newline += 1 }
+            let newline = findNewline(in: bytes, from: lineStart, to: range.upperBound)
             var end = newline
             if end > lineStart, bytes[end - 1] == 0x0D { end -= 1 }
             if end == lineStart { return (lines, min(newline + 1, range.upperBound)..<range.upperBound) }
@@ -118,8 +179,9 @@ enum BatchCodec {
         return (lines, range.upperBound..<range.upperBound)
     }
 
-    private static func headers(_ lines: [String]) -> [String: String] {
+    private static func headers(_ lines: ArraySlice<String>) -> [String: String] {
         var out: [String: String] = [:]
+        out.reserveCapacity(lines.count)
         for line in lines {
             guard let colon = line.firstIndex(of: ":"), line.first != " ", line.first != "\t" else { continue }
             out[line[..<colon].lowercased()] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
@@ -127,13 +189,13 @@ enum BatchCodec {
         return out
     }
 
-    private static func parsePart(_ bytes: [UInt8], _ range: Range<Int>) -> BatchPartResponse? {
+    private static func parsePart(_ bytes: UnsafeBufferPointer<UInt8>, _ range: Range<Int>) -> BatchPartResponse? {
         var range = range
         while range.lowerBound < range.upperBound, bytes[range.lowerBound] == 0x0A || bytes[range.lowerBound] == 0x0D {
             range = (range.lowerBound + 1)..<range.upperBound
         }
         let outer = head(bytes, range)
-        let outerHeaders = headers(outer.lines)
+        let outerHeaders = headers(outer.lines[...])
         var inner = outer.rest
         while inner.lowerBound < inner.upperBound, bytes[inner.lowerBound] == 0x0A || bytes[inner.lowerBound] == 0x0D {
             inner = (inner.lowerBound + 1)..<inner.upperBound
@@ -142,13 +204,19 @@ enum BatchCodec {
         guard let statusLine = inside.lines.first else { return nil }
         let words = statusLine.split(separator: " ", omittingEmptySubsequences: true)
         guard words.count >= 2, words[0].hasPrefix("HTTP/"), let status = Int(words[1]) else { return nil }
-        let innerHeaders = headers(Array(inside.lines.dropFirst()))
+        let innerHeaders = headers(inside.lines.dropFirst())
         var body = inside.rest
         if let length = innerHeaders["content-length"].flatMap({ Int($0) }), length >= 0, length < body.count {
             body = body.lowerBound..<(body.lowerBound + length)
         }
+        let bodyData: Data
+        if body.isEmpty || bytes.baseAddress == nil {
+            bodyData = Data()
+        } else {
+            bodyData = Data(bytes: bytes.baseAddress!.advanced(by: body.lowerBound), count: body.count)
+        }
         return BatchPartResponse(contentID: outerHeaders["content-id"].map(normalize), status: status,
-                                 headers: innerHeaders, body: Data(bytes[body]))
+                                 headers: innerHeaders, body: bodyData)
     }
 
     static func normalize(_ contentID: String) -> String {

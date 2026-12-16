@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum WhenParserError: Error, Equatable, Sendable {
     case empty
@@ -78,10 +79,37 @@ public struct WhenParser: Sendable {
         }
     }
 
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let monthNames = [
+        "january", "february", "march", "april", "may", "june", "july", "august", "september",
+        "october", "november", "december",
+    ]
+    private static let weekdayNames: [(String, Int)] = [
+        ("sunday", 1), ("monday", 2), ("tuesday", 3), ("wednesday", 4),
+        ("thursday", 5), ("friday", 6), ("saturday", 7),
+    ]
+    private static let dayWords: Set<String> = ["today", "tonight", "tomorrow", "tmrw"]
+
+    private struct ISOFormatters {
+        let internet: ISO8601DateFormatter
+        let fractional: ISO8601DateFormatter
+
+        init() {
+            let a = ISO8601DateFormatter()
+            a.formatOptions = [.withInternetDateTime]
+            let b = ISO8601DateFormatter()
+            b.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.internet = a
+            self.fractional = b
+        }
+    }
+
+    private static let isoFormatters = Mutex(ISOFormatters())
+
     private var calendar: Calendar {
         var c = Calendar(identifier: .gregorian)
         c.timeZone = timeZone
-        c.locale = Locale(identifier: "en_US_POSIX")
+        c.locale = Self.posixLocale
         c.firstWeekday = 2
         return c
     }
@@ -89,7 +117,7 @@ public struct WhenParser: Sendable {
     public func parse(_ input: String, now: Date, relativeToNow: Bool = true) throws -> Date {
         let raw = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !raw.isEmpty else { throw WhenParserError.empty }
-        if let iso = parseISO(raw) { return iso }
+        if Self.mightBeISODate(raw), let iso = parseISO(raw) { return iso }
 
         var words = raw.lowercased().split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         while let first = words.first, first == "at" || first == "on" { words.removeFirst() }
@@ -231,11 +259,9 @@ public struct WhenParser: Sendable {
     }
 
     private static func month(_ word: String) -> Int? {
-        let names = ["january", "february", "march", "april", "may", "june", "july", "august", "september",
-                     "october", "november", "december"]
         let w = word.hasSuffix(".") ? String(word.dropLast()) : word
         if w == "sept" { return 9 }
-        for (i, name) in names.enumerated() where w == name || (w.count == 3 && name.hasPrefix(w)) { return i + 1 }
+        for (i, name) in monthNames.enumerated() where w == name || (w.count == 3 && name.hasPrefix(w)) { return i + 1 }
         return nil
     }
 
@@ -258,9 +284,7 @@ public struct WhenParser: Sendable {
     }
 
     private static func weekday(_ word: String) -> Int? {
-        let names: [(String, Int)] = [("sunday", 1), ("monday", 2), ("tuesday", 3), ("wednesday", 4),
-                                      ("thursday", 5), ("friday", 6), ("saturday", 7)]
-        for (name, n) in names {
+        for (name, n) in weekdayNames {
             if word == name || (word.count >= 3 && name.hasPrefix(word) && word.count <= name.count) { return n }
         }
         if word == "tues" { return 3 }
@@ -296,7 +320,6 @@ public struct WhenParser: Sendable {
 
     private static func dayPhraseLast(_ words: [String]) -> String? {
         guard let last = words.last else { return nil }
-        let dayWords: Set<String> = ["today", "tonight", "tomorrow", "tmrw"]
         guard dayWords.contains(last) || weekday(last) != nil else { return nil }
         let head = Array(words.dropLast())
         guard let first = head.first, !dayWords.contains(first), weekday(first) == nil, month(first) == nil,
@@ -355,12 +378,18 @@ public struct WhenParser: Sendable {
         return (hour, minute)
     }
 
+    /// A cheap check that lets typed phrases skip building a date formatter. Everything `parseISO`
+    /// accepts begins with the year (or a sign) and separates the date with a dash.
+    static func mightBeISODate(_ text: String) -> Bool {
+        guard let first = text.first, first.isNumber || first == "+" || first == "-" || first == "\u{2212}"
+        else { return false }
+        return text.unicodeScalars.contains { $0.properties.generalCategory == .dashPunctuation || $0 == "\u{2212}" }
+    }
+
     private func parseISO(_ text: String) -> Date? {
-        let full = ISO8601DateFormatter()
-        full.formatOptions = [.withInternetDateTime]
-        if let d = full.date(from: text) { return d }
-        full.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = full.date(from: text) { return d }
+        if let d = Self.isoFormatters.withLock({ $0.internet.date(from: text) ?? $0.fractional.date(from: text) }) {
+            return d
+        }
 
         let chars = Array(text)
         guard chars.count >= 10, chars[4] == "-", chars[7] == "-",

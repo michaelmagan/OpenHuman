@@ -28,6 +28,17 @@ public final class SelectionModel {
         anchor = origin
     }
 
+    func extend(to key: ThreadKey, from start: ThreadKey?, in list: ThreadListModel) {
+        let origin = anchor ?? start ?? key
+        guard let a = list.index(of: origin), let b = list.index(of: key) else {
+            checked.insert(key)
+            return
+        }
+        let range = list.rows[min(a, b)...max(a, b)]
+        checked.formUnion(range.lazy.map(\.id))
+        anchor = origin
+    }
+
     func restoreChecked(_ keys: [ThreadKey]) {
         checked = Set(keys)
         anchor = keys.last
@@ -47,6 +58,14 @@ public final class SelectionModel {
         extend(to: last, from: first, in: rows)
     }
 
+    func checkAll(in list: ThreadListModel) {
+        let rows = list.rows
+        guard let first = rows.first else { return }
+        clearChecked()
+        checked = Set(rows.lazy.map(\.id))
+        anchor = first.id
+    }
+
     public func checkFromHere(cursor: ThreadKey?, in rows: [ThreadKey]) {
         guard let cursor, rows.contains(cursor), !offersCheckBefore(in: rows) else { return checkAll(in: rows) }
         let dismissed = checkBeforeHintDismissed
@@ -55,15 +74,47 @@ public final class SelectionModel {
         if let last = rows.last { extend(to: last, from: cursor, in: rows) }
     }
 
+    func checkFromHere(cursor: ThreadKey?, in list: ThreadListModel) {
+        guard let cursor, let start = list.index(of: cursor), !offersCheckBefore(in: list) else {
+            return checkAll(in: list)
+        }
+        let suffix = list.rows[start...]
+        let dismissed = checkBeforeHintDismissed
+        clearChecked()
+        checkBeforeHintDismissed = dismissed
+        checked = Set(suffix.lazy.map(\.id))
+        anchor = cursor
+    }
+
     public func offersCheckBefore(in rows: [ThreadKey]) -> Bool {
         guard let start = rows.firstIndex(where: checked.contains), start > 0,
               checked.count == rows.count - start else { return false }
         return rows[start...].allSatisfy(checked.contains)
     }
 
+    func offersCheckBefore(in list: ThreadListModel) -> Bool {
+        guard !checked.isEmpty else { return false }
+        let rowCount = list.rows.count
+        guard checked.count < rowCount else { return false }
+        var first = rowCount
+        for key in checked {
+            guard let index = list.index(of: key) else { return false }
+            first = min(first, index)
+        }
+        // All checked rows are at or after first, so a matching count fills the suffix.
+        return first > 0 && rowCount - first == checked.count
+    }
+
     public func headerCheck(in rows: [ThreadKey]) -> SelectionHeaderCheck {
         guard !checked.isEmpty else { return .hidden }
         return !rows.isEmpty && rows.allSatisfy(checked.contains) ? .all : .some
+    }
+
+    func headerCheck(in list: ThreadListModel) -> SelectionHeaderCheck {
+        guard !checked.isEmpty else { return .hidden }
+        let rows = list.rows
+        guard !rows.isEmpty, checked.count >= rows.count else { return .some }
+        return rows.allSatisfy { checked.contains($0.id) } ? .all : .some
     }
 
     public func prune(keeping present: Set<ThreadKey>) {
@@ -76,5 +127,37 @@ public final class SelectionModel {
         let ordered = rows.filter(checked.contains)
         let missing = checked.subtracting(ordered).sorted { $0.rowID < $1.rowID }
         return ordered + missing
+    }
+
+    func targets(cursor: @autoclosure () -> ThreadKey?, in list: ThreadListModel?) -> [ThreadKey] {
+        guard !checked.isEmpty else { return cursor().map { [$0] } ?? [] }
+        guard let list else { return checked.sorted { $0.rowID < $1.rowID } }
+
+        let rows = list.rows
+        var ordered: [ThreadKey] = []
+        ordered.reserveCapacity(min(checked.count, rows.count))
+        if checked.count <= rows.count / 8 {
+            var indices: [Int] = []
+            indices.reserveCapacity(checked.count)
+            var missing: [ThreadKey] = []
+            for key in checked {
+                if let index = list.index(of: key) {
+                    indices.append(index)
+                } else {
+                    missing.append(key)
+                }
+            }
+            indices.sort()
+            ordered.append(contentsOf: indices.lazy.map { rows[$0].id })
+            ordered.append(contentsOf: missing.sorted { $0.rowID < $1.rowID })
+        } else {
+            for row in rows where checked.contains(row.id) {
+                ordered.append(row.id)
+            }
+            if ordered.count != checked.count {
+                ordered.append(contentsOf: checked.subtracting(ordered).sorted { $0.rowID < $1.rowID })
+            }
+        }
+        return ordered
     }
 }

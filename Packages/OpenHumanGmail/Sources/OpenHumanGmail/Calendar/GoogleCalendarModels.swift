@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct GoogleCalendarEvent: Sendable, Hashable {
     public let id: String
@@ -209,6 +210,7 @@ public enum GoogleSendUpdates: String, Sendable, Hashable, CaseIterable {
 struct WireEventList: Decodable {
     var items: [WireEvent]?
     var nextPageToken: String?
+    var nextSyncToken: String?
 }
 
 struct WireEvent: Decodable {
@@ -282,6 +284,7 @@ struct WireEvent: Decodable {
     var recurringEventId: String?
     var originalStartTime: Time?
     var etag: String?
+    var updated: String?
     var eventType: String?
     var guestsCanModify: Bool?
     var guestsCanInviteOthers: Bool?
@@ -291,6 +294,12 @@ struct WireEvent: Decodable {
     var transparency: String?
     var visibility: String?
     var colorId: String?
+
+    func declined(by calendarID: String) -> Bool {
+        let own = attendees?.first { $0.`self` == true }
+            ?? attendees?.first { $0.email?.lowercased() == calendarID.lowercased() }
+        return own?.responseStatus == "declined"
+    }
 
     func removalOwned(by calendarID: String, allowCreator: Bool) -> Bool {
         let owner = organizer ?? (allowCreator ? creator : nil)
@@ -424,29 +433,173 @@ struct WireFreeBusy: Decodable {
 }
 
 enum RFC3339 {
+    private struct FormatterKey: Hashable {
+        let timeZoneID: String
+        let secondsFromGMT: Int
+    }
+
+    private struct ISOState {
+        let internet: ISO8601DateFormatter
+        let fractional: ISO8601DateFormatter
+
+        init() {
+            let a = ISO8601DateFormatter()
+            a.formatOptions = [.withInternetDateTime]
+            let b = ISO8601DateFormatter()
+            b.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            self.internet = a
+            self.fractional = b
+        }
+    }
+
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let gregorianCalendar = Calendar(identifier: .gregorian)
+    private static let stringFormatters = Mutex<[FormatterKey: DateFormatter]>([:])
+    private static let isoFormatters = Mutex(ISOState())
+
     static func string(_ date: Date, in zone: TimeZone) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.calendar = Calendar(identifier: .gregorian)
-        formatter.timeZone = zone
-        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssxxx"
-        return formatter.string(from: date)
+        let key = FormatterKey(timeZoneID: zone.identifier, secondsFromGMT: zone.secondsFromGMT())
+        return stringFormatters.withLock { cache in
+            if let existing = cache[key] {
+                return existing.string(from: date)
+            }
+            if cache.count >= 8 { cache.removeAll(keepingCapacity: true) }
+            let formatter = DateFormatter()
+            formatter.locale = posixLocale
+            formatter.calendar = gregorianCalendar
+            formatter.timeZone = zone
+            formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ssxxx"
+            cache[key] = formatter
+            return formatter.string(from: date)
+        }
     }
 
     static func date(_ text: String) -> Date? {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime]
-        if let date = formatter.date(from: text) { return date }
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return formatter.date(from: text)
+        // Why: the fast path only answers for shapes it decodes exactly as the formatters do; anything else, including
+        // dates the formatters roll over (Feb 30, 24:00) or reject, goes to them so the result never differs
+        if let date = parseFast(text) { return date }
+        return isoFormatters.withLock { $0.internet.date(from: text) ?? $0.fractional.date(from: text) }
+    }
+
+    private static func parseFast(_ text: String) -> Date? {
+        var mutable = text
+        return mutable.withUTF8 { b -> Date? in
+            let count = b.count
+            // Minimum RFC3339 length: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
+            guard count >= 20, b[4] == 0x2D, b[7] == 0x2D, b[10] == 0x54, b[13] == 0x3A, b[16] == 0x3A else {
+                return nil
+            }
+
+            func digit(_ index: Int) -> Int? {
+                let c = b[index]
+                guard c >= 0x30 && c <= 0x39 else { return nil }
+                return Int(c - 0x30)
+            }
+            func twoDigits(_ start: Int) -> Int? {
+                guard let d0 = digit(start), let d1 = digit(start + 1) else { return nil }
+                return d0 * 10 + d1
+            }
+
+            guard let y0 = twoDigits(0), let y1 = twoDigits(2),
+                  let month = twoDigits(5), let day = twoDigits(8),
+                  let hour = twoDigits(11), let minute = twoDigits(14), let second = twoDigits(17) else {
+                return nil
+            }
+            let year = y0 * 100 + y1
+            // Why: years before 1600 follow the formatter's Julian calendar
+            guard year >= 1600, (1...12).contains(month), day >= 1, day <= daysInMonth(year: year, month: month),
+                  hour <= 23, minute <= 59, second <= 59 else {
+                return nil
+            }
+
+            var pos = 19
+            // Why: the fractional formatter keeps whole milliseconds and drops further digits
+            var milliseconds = 0
+            if pos < count, b[pos] == 0x2E { // '.'
+                pos += 1
+                let fracStart = pos
+                while pos < count, let d = digit(pos) {
+                    if pos - fracStart < 3 { milliseconds = milliseconds * 10 + d }
+                    pos += 1
+                }
+                var digits = pos - fracStart
+                // Why: past nine digits the formatter's own arithmetic overflows; its result is left to it
+                guard digits > 0, digits <= 9 else { return nil }
+                while digits < 3 {
+                    milliseconds *= 10
+                    digits += 1
+                }
+            }
+
+            guard pos < count else { return nil }
+            let offsetSeconds: Int
+            let tz = b[pos]
+            if tz == 0x5A || tz == 0x7A { // 'Z' or 'z'
+                guard pos + 1 == count else { return nil }
+                offsetSeconds = 0
+            } else if tz == 0x2B || tz == 0x2D { // '+' or '-'
+                guard pos + 6 == count, b[pos + 3] == 0x3A,
+                      let tzH = twoDigits(pos + 1), let tzM = twoDigits(pos + 4),
+                      tzH <= 23, tzM <= 59 else {
+                    return nil
+                }
+                let sign = tz == 0x2D ? -1 : 1
+                offsetSeconds = sign * (tzH * 3600 + tzM * 60)
+            } else {
+                return nil
+            }
+
+            let y = Int64(year - (month <= 2 ? 1 : 0))
+            let era = (y >= 0 ? y : y - 399) / 400
+            let yoe = y - era * 400
+            let m = Int64(month)
+            let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+            let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+            let days = era * 146_097 + doe - 719_468
+            let epoch = days * 86_400 + Int64(hour * 3600 + minute * 60 + second - offsetSeconds)
+            guard milliseconds > 0 else { return Date(timeIntervalSince1970: TimeInterval(epoch)) }
+            return Date(timeIntervalSince1970: TimeInterval(epoch) + Double(milliseconds) / 1000)
+        }
+    }
+
+    private static func daysInMonth(year: Int, month: Int) -> Int {
+        switch month {
+        case 1, 3, 5, 7, 8, 10, 12: return 31
+        case 4, 6, 9, 11: return 30
+        case 2: return (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) ? 29 : 28
+        default: return 0
+        }
     }
 
     static func day(_ text: String, in zone: TimeZone) -> Date? {
-        let parts = text.split(separator: "-")
-        guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]) else {
-            return nil
+        var mutable = text
+        let parts: (year: Int, month: Int, day: Int)? = mutable.withUTF8 { b in
+            guard b.count == 10, b[4] == 0x2D, b[7] == 0x2D else { return nil }
+            func num(_ s: Int, _ e: Int) -> Int? {
+                var v = 0
+                var i = s
+                while i < e {
+                    let c = b[i]
+                    guard c >= 0x30 && c <= 0x39 else { return nil }
+                    v = v * 10 + Int(c - 0x30)
+                    i += 1
+                }
+                return v
+            }
+            guard let y = num(0, 4), let m = num(5, 7), let d = num(8, 10) else { return nil }
+            return (y, m, d)
         }
-        var calendar = Calendar(identifier: .gregorian)
+        let year: Int, month: Int, day: Int
+        if let parts {
+            (year, month, day) = parts
+        } else {
+            let split = text.split(separator: "-")
+            guard split.count == 3, let y = Int(split[0]), let m = Int(split[1]), let d = Int(split[2]) else {
+                return nil
+            }
+            (year, month, day) = (y, m, d)
+        }
+        var calendar = gregorianCalendar
         calendar.timeZone = zone
         return calendar.date(from: DateComponents(year: year, month: month, day: day))
     }

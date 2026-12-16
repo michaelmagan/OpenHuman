@@ -19,6 +19,7 @@ public actor NLSentenceEmbeddingProvider: TextEmbeddingProvider {
     private let language: NLLanguage
     private var embedding: NLEmbedding?
     private var cachedSpace: EmbeddingSpace?
+    private nonisolated let admission = EmbeddingAdmission()
 
     public init(language: NLLanguage = .english) {
         self.language = language
@@ -46,7 +47,14 @@ public actor NLSentenceEmbeddingProvider: TextEmbeddingProvider {
 
     public func countTokens(_ text: String) async -> Int { TokenHeuristic.count(text) }
 
-    public func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+    /// Query embeddings go ahead of the remaining slices of a document batch; see `EmbeddingAdmission`.
+    public nonisolated func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+        try await admission.embed(texts, role: role) { slice in
+            try await self.embedSlice(slice)
+        }
+    }
+
+    private func embedSlice(_ texts: [String]) throws -> [[Float]] {
         guard let embedding = loaded() else { throw AIError.unavailable(.modelNotReady) }
         var vectors: [[Float]] = []
         vectors.reserveCapacity(texts.count)
@@ -81,6 +89,7 @@ public actor NLContextualEmbeddingProvider: TextEmbeddingProvider {
     private var embedding: NLContextualEmbedding?
     private var isLoaded = false
     private var cachedSpace: EmbeddingSpace?
+    private nonisolated let admission = EmbeddingAdmission()
 
     public init(language: NLLanguage = .english) {
         self.language = language
@@ -125,7 +134,14 @@ public actor NLContextualEmbeddingProvider: TextEmbeddingProvider {
 
     public func countTokens(_ text: String) async -> Int { TokenHeuristic.count(text) }
 
-    public func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+    /// Query embeddings go ahead of the remaining slices of a document batch; see `EmbeddingAdmission`.
+    public nonisolated func embed(_ texts: [String], role: EmbeddingRole) async throws -> [[Float]] {
+        try await admission.embed(texts, role: role) { slice in
+            try await self.embedSlice(slice)
+        }
+    }
+
+    private func embedSlice(_ texts: [String]) throws -> [[Float]] {
         let model = try ready()
         var vectors: [[Float]] = []
         vectors.reserveCapacity(texts.count)

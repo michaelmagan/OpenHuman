@@ -29,8 +29,11 @@ public final class URLSessionTransport: HTTPTransport {
             var urlRequest = URLRequest(url: request.url)
             urlRequest.httpMethod = request.method
             urlRequest.timeoutInterval = request.timeout.timeInterval
-            for (name, value) in request.headers where name.lowercased() != "user-agent" && name.lowercased() != "accept-encoding" {
-                urlRequest.setValue(value, forHTTPHeaderField: name)
+            for (name, value) in request.headers {
+                let lower = name.lowercased()
+                if lower != "user-agent" && lower != "accept-encoding" {
+                    urlRequest.setValue(value, forHTTPHeaderField: name)
+                }
             }
             urlRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             urlRequest.httpBody = request.body
@@ -65,6 +68,7 @@ public final class URLSessionTransport: HTTPTransport {
             let (data, response) = try await session.data(for: urlRequest)
             guard let http = response as? HTTPURLResponse else { throw TransportError.other("not an HTTP response") }
             var headers: [String: String] = [:]
+            headers.reserveCapacity(http.allHeaderFields.count)
             for (key, value) in http.allHeaderFields {
                 headers[String(describing: key).lowercased()] = String(describing: value)
             }

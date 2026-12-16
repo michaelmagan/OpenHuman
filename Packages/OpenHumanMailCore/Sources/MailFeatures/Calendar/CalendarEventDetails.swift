@@ -182,12 +182,24 @@ public struct CalendarEventDetails: Sendable, Hashable {
     static func summary(_ guests: [Guest]) -> String? {
         guard !guests.isEmpty else { return nil }
         let head = guests.count == 1 ? String(localized: "1 guest") : String(localized: "\(guests.count) guests")
-        func count(_ response: CalendarResponse) -> Int { guests.filter { $0.response == response }.count }
+        var accepted = 0
+        var tentative = 0
+        var declined = 0
+        var needsAction = 0
+        for guest in guests {
+            switch guest.response {
+            case .accepted?: accepted += 1
+            case .tentative?: tentative += 1
+            case .declined?: declined += 1
+            case .needsAction?: needsAction += 1
+            case nil: break
+            }
+        }
         var parts: [String] = []
-        if count(.accepted) > 0 { parts.append(String(localized: "\(count(.accepted)) yes")) }
-        if count(.tentative) > 0 { parts.append(String(localized: "\(count(.tentative)) maybe")) }
-        if count(.declined) > 0 { parts.append(String(localized: "\(count(.declined)) no")) }
-        if count(.needsAction) > 0 { parts.append(String(localized: "\(count(.needsAction)) not answered")) }
+        if accepted > 0 { parts.append(String(localized: "\(accepted) yes")) }
+        if tentative > 0 { parts.append(String(localized: "\(tentative) maybe")) }
+        if declined > 0 { parts.append(String(localized: "\(declined) no")) }
+        if needsAction > 0 { parts.append(String(localized: "\(needsAction) not answered")) }
         return parts.isEmpty ? head : "\(head) · \(parts.joined(separator: ", "))"
     }
 }

@@ -33,11 +33,13 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     private var loadingShown = false
     private var loadingTimer: Task<Void, Never>?
     private var loadingVisibleSince: Date?
+    private(set) var spinnerHoldTask: Task<Void, Never>?
     private var placeholdersVisibleSince: ContinuousClock.Instant?
     private var skeletonTimer: Task<Void, Never>?
     private var appliedPagingFailed = false
     private var routerHost: RouterThreadListHost?
     private var notificationTokens: [NSObjectProtocol] = []
+    private let listenerToken = NSObject()
     private var hover = ThreadListHover()
     var hoveredRow: Int? { hover.row }
     let tipPresenter: KeycapTooltipPresenter
@@ -83,7 +85,11 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     required init?(coder: NSCoder) { fatalError("not used") }
 
     isolated deinit {
+        model?.removeListener(listenerToken)
+        observation?.cancel()
         loadingTimer?.cancel()
+        spinnerHoldTask?.cancel()
+        skeletonTimer?.cancel()
         zoomObservation?.cancel()
         for token in notificationTokens { NotificationCenter.default.removeObserver(token) }
     }
@@ -122,8 +128,10 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         scrollView.backgroundColor = style.window
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification,
-                                               object: scrollView.contentView)
+        notificationTokens.append(NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scrolled() }
+        })
         notificationTokens.append(NotificationCenter.default.addObserver(
             forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil) { [weak self] _ in
             MainActor.assumeIsolated { self?.liveScrollBegan() }
@@ -218,10 +226,12 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     }
 
     private func bind(previous: ThreadListModel?) {
-        previous?.removeListener(self)
+        previous?.removeListener(listenerToken)
         observation?.cancel()
         observation = nil
         loadingTimer?.cancel()
+        spinnerHoldTask?.cancel()
+        spinnerHoldTask = nil
         loadingShown = false
         loadingVisibleSince = nil
         skeletonTimer?.cancel()
@@ -232,7 +242,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         if let model {
             if let selection = resolvedHost?.threadListSelection(for: model) { model.attach(selection: selection) }
             model.groupsByDate = showsDateGroups
-            model.addListener(self) { [weak self] event in self?.handle(event) }
+            model.addListener(listenerToken) { [weak self] event in self?.handle(event) }
             appliedLabels = model.labels
             appliedImpliesImportance = model.impliesImportance
             appliedChipRevision = model.chipRevision
@@ -380,9 +390,11 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     }
 
     private func reconfigure(_ indexes: IndexSet) {
+        guard !indexes.isEmpty else { return }
+        let now = Date()
         for index in indexes where index < rowCount {
             if let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ThreadRowView {
-                configure(cell, row: index)
+                configure(cell, row: index, now: now)
             } else if let header = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ThreadGroupHeaderView,
                       let title = model?.header(atDisplay: index)?.title {
                 header.configure(title: title)
@@ -509,7 +521,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     }
 
     private func thread(atDisplay display: Int) -> ThreadRow? {
-        guard let model, let row = model.rowIndex(atDisplay: display), row < model.rows.count else { return nil }
+        guard let model, display >= 0, let row = model.rowIndex(atDisplay: display), row < model.rows.count else { return nil }
         return model.rows[row]
     }
 
@@ -518,45 +530,51 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     private static func today() -> Int { Calendar.autoupdatingCurrent.ordinality(of: .day, in: .era, for: Date()) ?? 0 }
 
-    private func configure(_ cell: ThreadRowView, row display: Int) {
+    private func configure(_ cell: ThreadRowView, row display: Int, now: Date = Date()) {
         guard let model, let row = thread(atDisplay: display) else {
             cell.configurePlaceholder(showsSkeleton: showsSkeleton)
             return
         }
-        let now = Date()
         let chips = model.chips(for: row)
         let muted = model.isMuted(row)
         let reason = model.location == .system(.reminders) ? resolvedHost?.threadListFollowUpReason(for: row) : nil
         let texts = style.texts(for: row, chips: chips, format: format, location: model.location, muted: muted,
                                 followUpReason: reason)
-        let date = style.dateText(for: row, location: model.location, format: format, now: now, day: day, muted: muted)
+        let dateEntry = style.dateTextEntry(for: row, location: model.location, format: format, now: now, day: day, muted: muted)
         let indicators = Array(ThreadRowFormatting.indicators(for: row, location: model.location, now: now, muted: muted)
             .prefix(ThreadRowFormatting.maximumIndicators))
         let checked = model.isChecked(row.id)
         let key = row.id
-        cell.onAction = { [weak self] action in self?.performRowAction(action, key: key) }
-        cell.hoverActions = { [weak self] in self?.availableHoverActions() ?? [] }
-        cell.onActionHover = { [weak self] button, action, inside in self?.rowActionHover(button, action, inside: inside) }
+        let sameRow = cell.configuredRowID == key && cell.hoverActions != nil
+        if !sameRow {
+            cell.onAction = { [weak self] action in self?.performRowAction(action, key: key) }
+            cell.hoverActions = { [weak self] in self?.availableHoverActions() ?? [] }
+            cell.onActionHover = { [weak self] button, action, inside in self?.rowActionHover(button, action, inside: inside) }
+            cell.accessibilityContent = { [weak self] in
+                guard let self, let model = self.model, let current = model.row(for: key) else { return ("", []) }
+                var label = self.format.accessibilityLabel(current, chips: model.chips(for: current), location: model.location,
+                                                           now: Date(), muted: model.isMuted(current))
+                if model.isChecked(key) { label = String(localized: "Checked") + ", " + label }
+                if model.location == .system(.reminders),
+                   let reason = self.resolvedHost?.threadListFollowUpReason(for: current) {
+                    label += ", " + String(localized: "Follow-up: \(reason)")
+                }
+                return (label, self.customActions(for: current))
+            }
+        }
         cell.cursorRowShowsActions = Self.cursorRowShowsActions(in: model.location)
-        if chips.contains(where: { $0.kind == .gmailImportant }) {
-            cell.importanceTip = { [weak self] in self?.importanceTips[key] ?? ThreadRowFormatting.gmailImportantTip }
-            cell.onPointerEnter = { [weak self] in self?.loadImportanceTip(key) }
-        } else {
+        let hasGmailImportant = chips.contains { $0.kind == .gmailImportant }
+        if hasGmailImportant {
+            if !sameRow || cell.importanceTip == nil {
+                cell.importanceTip = { [weak self] in self?.importanceTips[key] ?? ThreadRowFormatting.gmailImportantTip }
+                cell.onPointerEnter = { [weak self] in self?.loadImportanceTip(key) }
+            }
+        } else if cell.importanceTip != nil || cell.onPointerEnter != nil {
             cell.importanceTip = nil
             cell.onPointerEnter = nil
         }
-        cell.configure(row, texts: texts, date: date, indicators: indicators, isChecked: checked, isMuted: muted)
-        cell.accessibilityContent = { [weak self, weak model] in
-            guard let self, let model, let current = model.row(for: key) else { return ("", []) }
-            var label = self.format.accessibilityLabel(current, chips: model.chips(for: current), location: model.location,
-                                                       now: Date(), muted: model.isMuted(current))
-            if model.isChecked(key) { label = String(localized: "Checked") + ", " + label }
-            if model.location == .system(.reminders),
-               let reason = self.resolvedHost?.threadListFollowUpReason(for: current) {
-                label += ", " + String(localized: "Follow-up: \(reason)")
-            }
-            return (label, self.customActions(for: current))
-        }
+        cell.configure(row, texts: texts, date: dateEntry.text, dateWidth: dateEntry.width, indicators: indicators,
+                       isChecked: checked, isMuted: muted)
     }
 
     // Fetched on hover, not per row, so scrolling never reads the store
@@ -670,8 +688,9 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
                                              .alwaysImportantDomain, .neverImportant, .notAPitch, .explainPlacement]
 
     func contextMenu(forRow row: Int) -> NSMenu? {
-        guard let model, row >= 0, row < model.rows.count, let host = resolvedHost else { return nil }
-        let key = model.rows[row].id
+        // `row` is a display row: date-group headers sit between conversations, so it is not a model index
+        guard let model, let thread = thread(atDisplay: row), let host = resolvedHost else { return nil }
+        let key = thread.id
         if model.isChecked(key) { model.setCursor(key) } else { model.click(key) }
         func items(_ ids: [ActionID]) -> [NSMenuItem] {
             ids.compactMap { id in
@@ -810,7 +829,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         ])
     }
 
-    @objc private func scrolled() {
+    private func scrolled() {
         tipPresenter.hide()
         reportVisibleRange(force: false)
         if !hover.isScrolling { refreshHover() }
@@ -945,10 +964,14 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
             let remaining = theme.motionSpinnerMinVisible / 1000 - Date().timeIntervalSince(since)
             if remaining > 0 {
                 state = emptyView.state
-                Task { [weak self] in
+                // One wake-up at the end of the window, however often the state changes before it
+                spinnerHoldTask?.cancel()
+                spinnerHoldTask = Task { [weak self] in
                     try? await Task.sleep(for: .seconds(remaining))
-                    self?.loadingVisibleSince = nil
-                    self?.updateEmptyState()
+                    guard !Task.isCancelled, let self else { return }
+                    self.spinnerHoldTask = nil
+                    self.loadingVisibleSince = nil
+                    self.updateEmptyState()
                 }
             } else {
                 loadingVisibleSince = nil
@@ -989,10 +1012,11 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
             clip.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, top * style.rowHeight))))
             scrollView.reflectScrolledClipView(clip)
         }
+        let now = Date()
         for index in visibleRows() {
             if let cell = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ThreadRowView {
                 cell.style = style
-                configure(cell, row: index)
+                configure(cell, row: index, now: now)
             } else if let header = tableView.view(atColumn: 0, row: index, makeIfNecessary: false) as? ThreadGroupHeaderView {
                 header.style = style
             }

@@ -186,7 +186,9 @@ protocol SlotStorage: AnyObject {
     var isUsable: Bool { get }
     func ensureCapacity(_ slots: Int) throws
     func write(_ bytes: [UInt8], slot: Int) throws
+    func writeRun(_ pointer: UnsafeRawPointer, count: Int, startingAt slot: Int) throws
     func zero(slot: Int) throws
+    func zeroRun(startingAt slot: Int, count: Int) throws
     func sync() throws
     func pointer(slot: Int) -> UnsafeRawPointer
     func relabel(dimension: Int, spaceID: String) throws
@@ -196,6 +198,7 @@ protocol SlotStorage: AnyObject {
 final class MappedSlotFile: SlotStorage {
     static let headerSize = 64
     static let growth = 4 * 1024 * 1024
+    private static let zeroChunk = [UInt8](repeating: 0, count: 64 * 1024)
     let stride: Int
     private(set) var capacity = 0
     private let fd: Int32
@@ -215,14 +218,13 @@ final class MappedSlotFile: SlotStorage {
         }
         var header = [UInt8](repeating: 0, count: Self.headerSize)
         if existed {
-            let read = header.withUnsafeMutableBytes { pread(fd, $0.baseAddress, Self.headerSize, 0) }
+            let read = header.withUnsafeMutableBytes { Self.preadAll(fd: fd, buffer: $0.baseAddress!, count: Self.headerSize, offset: 0) }
             guard read == Self.headerSize, Self.header(dimension: dimension, stride: stride, spaceID: spaceID) == header else {
                 throw SidecarError.format("vectors header")
             }
         } else {
             header = Self.header(dimension: dimension, stride: stride, spaceID: spaceID)
-            let written = header.withUnsafeBytes { pwrite(fd, $0.baseAddress, Self.headerSize, 0) }
-            guard written == Self.headerSize else { throw SidecarError.io(errno) }
+            try header.withUnsafeBytes { try Self.pwriteAll(fd: fd, buffer: $0.baseAddress!, count: Self.headerSize, offset: 0) }
         }
         var info = stat()
         guard fstat(fd, &info) == 0 else { throw SidecarError.io(errno) }
@@ -269,13 +271,37 @@ final class MappedSlotFile: SlotStorage {
         guard !isClosed else { throw SidecarError.io(EBADF) }
         try ensureCapacity(slot + 1)
         let offset = off_t(Self.headerSize + slot * stride)
-        let written = bytes.withUnsafeBytes { pwrite(fd, $0.baseAddress, min(bytes.count, stride), offset) }
-        guard written == min(bytes.count, stride) else { throw SidecarError.io(errno) }
+        let byteCount = min(bytes.count, stride)
+        guard byteCount > 0 else { return }
+        try bytes.withUnsafeBytes { try Self.pwriteAll(fd: fd, buffer: $0.baseAddress!, count: byteCount, offset: offset) }
+    }
+
+    func writeRun(_ pointer: UnsafeRawPointer, count: Int, startingAt slot: Int) throws {
+        guard count > 0, slot >= 0 else { return }
+        guard !isClosed else { throw SidecarError.io(EBADF) }
+        try ensureCapacity(slot + count)
+        let offset = off_t(Self.headerSize + slot * stride)
+        try Self.pwriteAll(fd: fd, buffer: pointer, count: count * stride, offset: offset)
     }
 
     func zero(slot: Int) throws {
-        guard slot < capacity else { return }
-        try write([UInt8](repeating: 0, count: stride), slot: slot)
+        try zeroRun(startingAt: slot, count: 1)
+    }
+
+    func zeroRun(startingAt slot: Int, count: Int) throws {
+        guard count > 0, slot >= 0, slot < capacity else { return }
+        guard !isClosed else { throw SidecarError.io(EBADF) }
+        let clamped = min(count, capacity - slot)
+        var remaining = clamped * stride
+        var offset = off_t(Self.headerSize + slot * stride)
+        try Self.zeroChunk.withUnsafeBytes { zeros in
+            while remaining > 0 {
+                let chunk = min(remaining, zeros.count)
+                try Self.pwriteAll(fd: fd, buffer: zeros.baseAddress!, count: chunk, offset: offset)
+                remaining -= chunk
+                offset += off_t(chunk)
+            }
+        }
     }
 
     func sync() throws {
@@ -286,8 +312,37 @@ final class MappedSlotFile: SlotStorage {
     func relabel(dimension: Int, spaceID: String) throws {
         guard !isClosed else { throw SidecarError.io(EBADF) }
         let header = Self.header(dimension: dimension, stride: stride, spaceID: spaceID)
-        let written = header.withUnsafeBytes { pwrite(fd, $0.baseAddress, Self.headerSize, 0) }
-        guard written == Self.headerSize, fsync(fd) == 0 else { throw SidecarError.io(errno) }
+        try header.withUnsafeBytes { try Self.pwriteAll(fd: fd, buffer: $0.baseAddress!, count: Self.headerSize, offset: 0) }
+        guard fsync(fd) == 0 else { throw SidecarError.io(errno) }
+    }
+
+    private static func pwriteAll(fd: Int32, buffer: UnsafeRawPointer, count: Int, offset: off_t) throws {
+        var done = 0
+        while done < count {
+            let written = pwrite(fd, buffer.advanced(by: done), count - done, offset + off_t(done))
+            if written > 0 {
+                done += written
+            } else if written < 0 && errno == EINTR {
+                continue
+            } else {
+                throw SidecarError.io(written == 0 ? EIO : errno)
+            }
+        }
+    }
+
+    private static func preadAll(fd: Int32, buffer: UnsafeMutableRawPointer, count: Int, offset: off_t) -> Int {
+        var done = 0
+        while done < count {
+            let got = pread(fd, buffer.advanced(by: done), count - done, offset + off_t(done))
+            if got > 0 {
+                done += got
+            } else if got < 0 && errno == EINTR {
+                continue
+            } else {
+                return got < 0 ? -1 : done
+            }
+        }
+        return done
     }
 
     func pointer(slot: Int) -> UnsafeRawPointer {
@@ -350,12 +405,25 @@ final class MemorySlots: SlotStorage {
 
     func write(_ data: [UInt8], slot: Int) throws {
         try ensureCapacity(slot + 1)
-        data.withUnsafeBytes { bytes.advanced(by: slot * stride).copyMemory(from: $0.baseAddress!, byteCount: min(data.count, stride)) }
+        let byteCount = min(data.count, stride)
+        guard byteCount > 0 else { return }
+        data.withUnsafeBytes { bytes.advanced(by: slot * stride).copyMemory(from: $0.baseAddress!, byteCount: byteCount) }
+    }
+
+    func writeRun(_ pointer: UnsafeRawPointer, count: Int, startingAt slot: Int) throws {
+        guard count > 0, slot >= 0 else { return }
+        try ensureCapacity(slot + count)
+        bytes.advanced(by: slot * stride).copyMemory(from: pointer, byteCount: count * stride)
     }
 
     func zero(slot: Int) throws {
-        guard slot < capacity else { return }
-        bytes.advanced(by: slot * stride).initializeMemory(as: UInt8.self, repeating: 0, count: stride)
+        try zeroRun(startingAt: slot, count: 1)
+    }
+
+    func zeroRun(startingAt slot: Int, count: Int) throws {
+        guard count > 0, slot >= 0, slot < capacity else { return }
+        let clamped = min(count, capacity - slot)
+        bytes.advanced(by: slot * stride).initializeMemory(as: UInt8.self, repeating: 0, count: clamped * stride)
     }
 
     func sync() throws {}
@@ -369,19 +437,49 @@ enum Int8Quantizer {
 
     static func encode(_ vector: [Float], dimension: Int) -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: stride(dimension: dimension))
-        let (values, scale) = quantize(vector, dimension: dimension)
-        for index in 0..<dimension { bytes[index] = UInt8(bitPattern: values[index]) }
-        withUnsafeBytes(of: scale.bitPattern.littleEndian) { bytes.replaceSubrange(dimension..<dimension + 4, with: $0) }
+        bytes.withUnsafeMutableBytes { encode(vector, dimension: dimension, into: $0.baseAddress!) }
         return bytes
     }
 
-    static func quantize(_ vector: [Float], dimension: Int) -> (values: [Int8], scale: Float) {
+    static func encode(_ vector: [Float], dimension: Int, into destination: UnsafeMutableRawPointer) {
+        let totalBytes = stride(dimension: dimension)
+        let count = min(dimension, vector.count)
         var largest: Float = 0
-        for index in 0..<min(dimension, vector.count) where vector[index].isFinite { largest = max(largest, abs(vector[index])) }
+        vector.withUnsafeBufferPointer { source in
+            for index in 0..<count {
+                let value = source[index]
+                if value.isFinite { largest = max(largest, abs(value)) }
+            }
+            let quantized = destination.assumingMemoryBound(to: Int8.self)
+            if largest > 0 {
+                let scale = largest / 127
+                for index in 0..<count {
+                    let value = source[index]
+                    quantized[index] = value.isFinite ? Int8(max(-127, min(127, (value / scale).rounded()))) : 0
+                }
+                if count < dimension {
+                    destination.advanced(by: count).initializeMemory(as: UInt8.self, repeating: 0, count: dimension - count)
+                }
+                var bits = scale.bitPattern.littleEndian
+                withUnsafeBytes(of: &bits) { destination.advanced(by: dimension).copyMemory(from: $0.baseAddress!, byteCount: 4) }
+                let tail = totalBytes - (dimension + 4)
+                if tail > 0 {
+                    destination.advanced(by: dimension + 4).initializeMemory(as: UInt8.self, repeating: 0, count: tail)
+                }
+            } else {
+                destination.initializeMemory(as: UInt8.self, repeating: 0, count: totalBytes)
+            }
+        }
+    }
+
+    static func quantize(_ vector: [Float], dimension: Int) -> (values: [Int8], scale: Float) {
+        let count = min(dimension, vector.count)
+        var largest: Float = 0
+        for index in 0..<count where vector[index].isFinite { largest = max(largest, abs(vector[index])) }
         guard largest > 0 else { return ([Int8](repeating: 0, count: dimension), 0) }
         let scale = largest / 127
         var values = [Int8](repeating: 0, count: dimension)
-        for index in 0..<min(dimension, vector.count) where vector[index].isFinite {
+        for index in 0..<count where vector[index].isFinite {
             values[index] = Int8(max(-127, min(127, (vector[index] / scale).rounded())))
         }
         return (values, scale)
@@ -395,9 +493,27 @@ enum Int8Quantizer {
 
     @inline(__always)
     static func score(query: UnsafeBufferPointer<Int8>, queryScale: Float, slot: UnsafeRawPointer, dimension: Int) -> Float {
+        guard dimension > 0, query.count >= dimension, let qBase = query.baseAddress else { return 0 }
+        let qRaw = UnsafeRawPointer(qBase)
         let values = slot.assumingMemoryBound(to: Int8.self)
-        var sum: Int32 = 0
-        for index in 0..<dimension { sum &+= Int32(query[index]) &* Int32(values[index]) }
+        let chunks = dimension & ~15
+        var acc0 = SIMD8<Int32>.zero
+        var acc1 = SIMD8<Int32>.zero
+        var index = 0
+        while index < chunks {
+            let q0 = SIMD8<Int32>(truncatingIfNeeded: qRaw.loadUnaligned(fromByteOffset: index, as: SIMD8<Int8>.self))
+            let v0 = SIMD8<Int32>(truncatingIfNeeded: slot.loadUnaligned(fromByteOffset: index, as: SIMD8<Int8>.self))
+            acc0 &+= q0 &* v0
+            let q1 = SIMD8<Int32>(truncatingIfNeeded: qRaw.loadUnaligned(fromByteOffset: index + 8, as: SIMD8<Int8>.self))
+            let v1 = SIMD8<Int32>(truncatingIfNeeded: slot.loadUnaligned(fromByteOffset: index + 8, as: SIMD8<Int8>.self))
+            acc1 &+= q1 &* v1
+            index += 16
+        }
+        var sum: Int32 = (acc0 &+ acc1).wrappedSum()
+        while index < dimension {
+            sum &+= Int32(qBase[index]) &* Int32(values[index])
+            index += 1
+        }
         let scale = Float(bitPattern: UInt32(littleEndian: slot.loadUnaligned(fromByteOffset: dimension, as: UInt32.self)))
         return Float(sum) * queryScale * scale
     }

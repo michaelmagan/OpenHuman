@@ -1,7 +1,18 @@
 import Foundation
 
 enum ContentType {
+    private static let hexNibble: [UInt8] = {
+        var table = [UInt8](repeating: 0xFF, count: 256)
+        for b in UInt8(ascii: "0")...UInt8(ascii: "9") { table[Int(b)] = b - UInt8(ascii: "0") }
+        for b in UInt8(ascii: "A")...UInt8(ascii: "F") { table[Int(b)] = b - UInt8(ascii: "A") + 10 }
+        for b in UInt8(ascii: "a")...UInt8(ascii: "f") { table[Int(b)] = b - UInt8(ascii: "a") + 10 }
+        return table
+    }()
+
     static func parse(_ value: String) -> (type: String, params: [String: String]) {
+        if !value.contains(";") {
+            return (value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), [:])
+        }
         var pieces: [String] = []
         var current = ""
         var inQuote = false
@@ -30,6 +41,7 @@ enum ContentType {
     private static func unescape(_ s: String) -> String {
         guard s.contains("\\") else { return s }
         var out = ""
+        out.reserveCapacity(s.utf8.count)
         var escaped = false
         for c in s {
             if escaped { out.append(c); escaped = false } else if c == "\\" { escaped = true } else { out.append(c) }
@@ -39,6 +51,7 @@ enum ContentType {
 
     private static func resolve2231(_ raw: [(String, String)]) -> [String: String] {
         var plain: [String: String] = [:]
+        plain.reserveCapacity(raw.count)
         var segments: [String: [Int: (Bool, String)]] = [:]
         for (name, value) in raw {
             guard let star = name.firstIndex(of: "*") else {
@@ -72,18 +85,30 @@ enum ContentType {
     }
 
     static func percentDecode(_ s: String) -> Data {
+        let utf8 = s.utf8
         var out = Data()
-        let bytes = Array(s.utf8)
-        var i = 0
-        while i < bytes.count {
-            if bytes[i] == UInt8(ascii: "%"), i + 2 < bytes.count,
-               let v = UInt8(String(decoding: bytes[(i + 1)...(i + 2)], as: UTF8.self), radix: 16) {
-                out.append(v)
-                i += 3
-            } else {
-                out.append(bytes[i])
-                i += 1
+        out.reserveCapacity(utf8.count)
+        var i = utf8.startIndex
+        let end = utf8.endIndex
+        while i < end {
+            let b = utf8[i]
+            if b == UInt8(ascii: "%") {
+                let i1 = utf8.index(after: i)
+                if i1 < end {
+                    let i2 = utf8.index(after: i1)
+                    if i2 < end {
+                        let h = hexNibble[Int(utf8[i1])]
+                        let l = hexNibble[Int(utf8[i2])]
+                        if h != 0xFF && l != 0xFF {
+                            out.append((h << 4) | l)
+                            i = utf8.index(after: i2)
+                            continue
+                        }
+                    }
+                }
             }
+            out.append(b)
+            i = utf8.index(after: i)
         }
         return out
     }

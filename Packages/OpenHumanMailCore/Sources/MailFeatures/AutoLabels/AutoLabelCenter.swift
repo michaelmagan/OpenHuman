@@ -394,14 +394,23 @@ public final class AutoLabelCenter {
     }
 
     private func decideAndWrite(_ rows: [ThreadRow]) async {
-        guard isOn, let classifier else { return }
+        guard isOn, let classifier else {
+            for row in rows { forgetSeen(row) }
+            return
+        }
         await environment?.classification.load()
         let modelID = classifier.id.rawValue + "|" + (await classifier.modelVersion() ?? "unversioned")
         var decisions: [Decision] = []
-        for row in rows {
-            guard !Task.isCancelled, isOn else { break }
+        for (offset, row) in rows.enumerated() {
+            guard !Task.isCancelled, isOn else {
+                for undecided in rows[offset...] { forgetSeen(undecided) }
+                break
+            }
             let force = forced.remove(row.id) != nil
-            guard var decision = await decide(row, classifier: classifier, modelID: modelID) else { continue }
+            guard var decision = await decide(row, classifier: classifier, modelID: modelID) else {
+                if Task.isCancelled { forgetSeen(row) }
+                continue
+            }
             decidedAt[row.id] = row.lastMessageAt
             if force { decision.fresh = true }
             decisions.append(decision)
@@ -478,11 +487,26 @@ public final class AutoLabelCenter {
             }
             return made(verdict.verdict.resolve(category)?.title, .model, modelID, output: category?.title ?? "none")
         } catch {
+            if Self.isCancellation(error) {
+                forgetSeen(row)
+                return nil
+            }
             failed.insert(attempt)
             failures += 1
             if case AIError.unavailable(let reason) = error { markUnavailable(AIWording.reason(reason)) }
             return nil
         }
+    }
+
+    nonisolated static func isCancellation(_ error: any Error) -> Bool {
+        if error is CancellationError { return true }
+        if case AIError.cancelled = error { return true }
+        return Task.isCancelled
+    }
+
+    /// Lets a row that was queued but never decided be queued again by the next inbox update.
+    func forgetSeen(_ row: ThreadRow) {
+        if seen[row.id] == row.lastMessageAt { seen[row.id] = nil }
     }
 
     private var myAddresses: Set<String> { Set(accounts.values.flatMap(\.myAddresses)) }

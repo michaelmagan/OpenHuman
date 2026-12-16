@@ -108,6 +108,7 @@ public final class AllInboxesModel {
     }
 
     func apply(_ threadRows: [ThreadRow], for account: AccountID) {
+        if windows[account] == threadRows { return }
         windows[account] = threadRows
         rebuild()
     }
@@ -118,17 +119,19 @@ public final class AllInboxesModel {
     }
 
     private func rebuild() {
+        rebuildCount += 1
         let order = accounts.map(\.id)
-        let chips = Dictionary(accounts.map { ($0.id, $0.alias ?? $0.email) }, uniquingKeysWith: { first, _ in first })
-        chipNames = chips
+        let chips = chipNames
         inboxRows = Self.merge(windows, order: order).map {
             Row(thread: reads.locallyRead($0), account: chips[$0.id.account] ?? "")
         }
-        isLoading = Set(windows.keys).union(failedAccounts).count < accounts.count
+        let loading = Set(windows.keys).union(failedAccounts).count < accounts.count
+        if isLoading != loading { isLoading = loading }
         refreshRows()
     }
 
     @ObservationIgnored private var chipNames: [AccountID: String] = [:]
+    @ObservationIgnored private(set) var rebuildCount = 0
 
     private func refreshRows() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -12,7 +12,8 @@ enum Participants {
 
     private struct Person { var name: String?; var email: String; var isMe: Bool; var unread: Bool }
 
-    static func render(_ scope: [Sender], me: Set<String>) -> (display: String, json: String) {
+    static func render(_ scope: [Sender], me: Set<String>, encoder: JSONEncoder? = nil,
+                       decoder: JSONDecoder? = nil) -> (display: String, json: String) {
         func mine(_ m: Sender) -> Bool { m.isFromMe || (m.email.map { me.contains($0.lowercased()) } ?? false) }
         func clean(_ name: String?) -> String? {
             guard let t = name?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
@@ -38,7 +39,7 @@ enum Participants {
         var toMode = false
         if shown.isEmpty, authorWrote, let last = scope.last(where: { mine($0) && ($0.email?.isEmpty == false) }) {
             var recipients: [Person] = []
-            for r in WireAddress.decode(last.toJSON) + WireAddress.decode(last.ccJSON) where !r.e.isEmpty {
+            for r in WireAddress.decode(last.toJSON, decoder: decoder) + WireAddress.decode(last.ccJSON, decoder: decoder) where !r.e.isEmpty {
                 let key = r.e.lowercased()
                 if me.contains(key) || recipients.contains(where: { $0.email.lowercased() == key }) { continue }
                 recipients.append(Person(name: clean(r.n), email: r.e, isMe: false, unread: false))
@@ -69,7 +70,7 @@ enum Participants {
         if authorWrote, let myself { list.append(myself) }
         let wire = list.prefix(6).map { WirePerson(n: $0.name, e: $0.email, me: $0.isMe ? 1 : 0, u: $0.unread ? 1 : 0) }
         let json = wire.isEmpty ? "[]"
-            : (try? StoreJSON.encoder.encode(Array(wire))).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            : (try? (encoder ?? StoreJSON.encoder).encode(Array(wire))).flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
         return (display, json)
     }
 }

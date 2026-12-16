@@ -11,13 +11,18 @@ struct HistoryBatch: Sendable, Equatable {
     // Why: a message this batch adds is fetched whole, unless it is already stored; then only these carry its changes
     var addedLabelDeltas: [LabelDelta] = []
     var touchesDrafts = false
+    var draftTouchedMessageIDs: Set<String> = []
+    var addedHistoryIDs: [String: HistoryID] = [:]
     var unknownLabelIDs: Set<String> = []
     var deleteHistoryID: HistoryID?
 
     static func == (a: HistoryBatch, b: HistoryBatch) -> Bool {
         a.addedMessageIDs == b.addedMessageIDs && a.deletedMessageIDs == b.deletedMessageIDs
             && a.labelDeltas.map(DeltaKey.init) == b.labelDeltas.map(DeltaKey.init)
-            && a.addedLabelDeltas.map(DeltaKey.init) == b.addedLabelDeltas.map(DeltaKey.init) && a.touchesDrafts == b.touchesDrafts
+            && a.addedLabelDeltas.map(DeltaKey.init) == b.addedLabelDeltas.map(DeltaKey.init)
+            && a.touchesDrafts == b.touchesDrafts
+            && a.draftTouchedMessageIDs == b.draftTouchedMessageIDs
+            && a.addedHistoryIDs == b.addedHistoryIDs
             && a.unknownLabelIDs == b.unknownLabelIDs && a.deleteHistoryID == b.deleteHistoryID
     }
 
@@ -56,7 +61,8 @@ enum GmailMapper {
                                    labelIDs: (m.labelIds ?? []).map { GmailLabelID($0) },
                                    snippet: m.snippet ?? "", sizeEstimate: m.sizeEstimate ?? 0)
         guard let payload = m.payload else { return upsert }
-        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart)
+        let options = MIMEParseOptions(body: includeBody, attachmentData: false)
+        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart(includeBody: includeBody), options: options)
         upsert.headers = headers(parsed)
         if includeBody {
             let (body, attachments) = bodyUpsert(parsed)
@@ -101,10 +107,16 @@ enum GmailMapper {
 
     static func hasCalendarPart(_ parsed: ParsedMessage) -> Bool {
         if !parsed.calendarParts.isEmpty { return true }
-        return parsed.attachments.contains { a in
-            let mime = a.mimeType.lowercased()
-            return mime == "text/calendar" || mime == "application/ics" || a.filename.lowercased().hasSuffix(".ics")
+        return parsed.attachments.contains { isCalendarAttachment(mimeType: $0.mimeType, filename: $0.filename) }
+    }
+
+    private static func isCalendarAttachment(mimeType: String, filename: String) -> Bool {
+        if mimeType.caseInsensitiveCompare("text/calendar") == .orderedSame
+            || mimeType.caseInsensitiveCompare("application/ics") == .orderedSame {
+            return true
         }
+        return filename.utf8.count >= 4
+            && filename.suffix(4).caseInsensitiveCompare(".ics") == .orderedSame
     }
 
     static func labelDeltas(_ records: [GmailHistoryRecord], knownLabelIDs: Set<String>) -> HistoryBatch {
@@ -114,16 +126,42 @@ enum GmailMapper {
         var deltas: [LabelDelta] = []
         var maxDelete: UInt64?
         func note(_ message: GmailMessage, _ labels: [String]) {
-            let all = (message.labelIds ?? []) + labels
-            if all.contains("DRAFT") { batch.touchesDrafts = true }
-            for id in all where !knownLabelIDs.contains(id) { batch.unknownLabelIDs.insert(id) }
+            if let existing = message.labelIds {
+                for id in existing {
+                    if id == "DRAFT" {
+                        batch.touchesDrafts = true
+                        batch.draftTouchedMessageIDs.insert(message.id)
+                    }
+                    if !knownLabelIDs.contains(id) { batch.unknownLabelIDs.insert(id) }
+                }
+            }
+            for id in labels {
+                if id == "DRAFT" {
+                    batch.touchesDrafts = true
+                    batch.draftTouchedMessageIDs.insert(message.id)
+                }
+                if !knownLabelIDs.contains(id) { batch.unknownLabelIDs.insert(id) }
+            }
         }
-        let ordered = records.sorted { (UInt64($0.id) ?? 0) < (UInt64($1.id) ?? 0) }
-        for record in ordered {
+        var parsed: [(record: GmailHistoryRecord, id: UInt64)] = []
+        parsed.reserveCapacity(records.count)
+        var alreadySorted = true
+        var previousID: UInt64 = 0
+        for record in records {
             let h = UInt64(record.id) ?? 0
+            if !parsed.isEmpty, h < previousID { alreadySorted = false }
+            previousID = h
+            parsed.append((record, h))
+        }
+        if !alreadySorted { parsed.sort { $0.id < $1.id } }
+        for (record, h) in parsed {
+            let historyID = HistoryID(h)
             for ref in record.messagesAdded ?? [] {
                 note(ref.message, [])
-                if addedSet.insert(ref.message.id).inserted { added.append(ref.message.id) }
+                if addedSet.insert(ref.message.id).inserted {
+                    added.append(ref.message.id)
+                    batch.addedHistoryIDs[ref.message.id] = historyID
+                }
             }
             for ref in record.messagesDeleted ?? [] {
                 note(ref.message, [])
@@ -132,23 +170,29 @@ enum GmailMapper {
             }
             for change in record.labelsAdded ?? [] {
                 note(change.message, change.labelIds)
-                deltas.append(LabelDelta(gmailMessageID: GmailMessageID(change.message.id), historyID: HistoryID(h),
+                deltas.append(LabelDelta(gmailMessageID: GmailMessageID(change.message.id), historyID: historyID,
                                          added: change.labelIds.map { GmailLabelID($0) }, removed: [],
                                          fullSetIfKnown: snapshot(change.message)))
             }
             for change in record.labelsRemoved ?? [] {
                 note(change.message, change.labelIds)
-                deltas.append(LabelDelta(gmailMessageID: GmailMessageID(change.message.id), historyID: HistoryID(h),
+                deltas.append(LabelDelta(gmailMessageID: GmailMessageID(change.message.id), historyID: historyID,
                                          added: [], removed: change.labelIds.map { GmailLabelID($0) },
                                          fullSetIfKnown: snapshot(change.message)))
             }
         }
-        batch.addedMessageIDs = added.filter { !deletedSet.contains($0) }
-        batch.labelDeltas = deltas.filter {
-            !addedSet.contains($0.gmailMessageID.rawValue) && !deletedSet.contains($0.gmailMessageID.rawValue)
-        }
-        batch.addedLabelDeltas = deltas.filter {
-            addedSet.contains($0.gmailMessageID.rawValue) && !deletedSet.contains($0.gmailMessageID.rawValue)
+        batch.addedMessageIDs = deletedSet.isEmpty ? added : added.filter { !deletedSet.contains($0) }
+        if !deltas.isEmpty {
+            batch.labelDeltas.reserveCapacity(deltas.count)
+            for delta in deltas {
+                let rawID = delta.gmailMessageID.rawValue
+                if deletedSet.contains(rawID) { continue }
+                if addedSet.contains(rawID) {
+                    batch.addedLabelDeltas.append(delta)
+                } else {
+                    batch.labelDeltas.append(delta)
+                }
+            }
         }
         batch.deleteHistoryID = maxDelete.map { HistoryID($0) }
         return batch
@@ -158,12 +202,13 @@ enum GmailMapper {
         guard let m = d.message else { throw GmailMapperError.missingField("drafts/\(d.id).message") }
         guard let thread = m.threadId else { throw GmailMapperError.missingField("drafts/\(d.id).message.threadId") }
         guard let payload = m.payload else { throw GmailMapperError.missingField("drafts/\(d.id).message.payload") }
-        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart)
+        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart, options: .init(attachmentData: false))
         var extra: [String: String] = [:]
+        var seenLower: Set<String> = []
         for field in parsed.headers.fields {
             let lower = field.name.lowercased()
             guard lower.hasPrefix("x-openhuman-") || lower == "in-reply-to" || lower == "references" else { continue }
-            if extra.keys.contains(where: { $0.lowercased() == lower }) { continue }
+            guard seenLower.insert(lower).inserted else { continue }
             extra[field.name] = field.value.trimmingCharacters(in: .whitespaces)
         }
         var text = parsed.textBody
@@ -184,8 +229,85 @@ enum GmailMapper {
                                  gmailThreadID: GmailThreadID(thread), content: content, extraHeaders: extra)
     }
 
+    static func uploadedDraftEcho(gmailDraftID: GmailDraftID, message returned: GmailMessage, threadID: String,
+                                  labelIDs: [String], historyID: HistoryID?, draftMessage: DraftMessage,
+                                  rawSize: Int, appliedLabelAdd: Set<String>, appliedLabelRemove: Set<String>)
+        -> DraftEchoCache.Entry {
+        let outgoing = draftMessage.outgoing
+        var extra: [String: String] = [:]
+        var seenLower: Set<String> = []
+        if let inReplyTo = outgoing.inReplyTo {
+            extra["In-Reply-To"] = inReplyTo
+            seenLower.insert("in-reply-to")
+        }
+        if !outgoing.references.isEmpty {
+            extra["References"] = outgoing.references.joined(separator: " ")
+            seenLower.insert("references")
+        }
+        for field in outgoing.extraHeaders {
+            let lower = field.name.lowercased()
+            guard lower.hasPrefix("x-openhuman-") || lower == "in-reply-to" || lower == "references" else { continue }
+            guard seenLower.insert(lower).inserted else { continue }
+            extra[field.name] = field.value.trimmingCharacters(in: .whitespaces)
+        }
+        let draftAttachments = outgoing.attachments.map {
+            DraftAttachment(filename: $0.filename, mimeType: $0.mimeType, size: $0.data.count,
+                            contentID: $0.contentID, isInline: $0.isInline)
+        }
+        let content = DraftContent(from: outgoing.from, to: outgoing.to, cc: outgoing.cc, bcc: outgoing.bcc,
+                                   subject: outgoing.subject, bodyHTML: outgoing.htmlBody ?? "",
+                                   bodyText: outgoing.textBody, attachments: draftAttachments)
+        let gmailMessageID = GmailMessageID(returned.id)
+        let gmailThreadID = GmailThreadID(threadID)
+        let remoteDraft = RemoteDraftUpsert(gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
+                                            gmailThreadID: gmailThreadID, content: content, extraHeaders: extra)
+
+        let format = bodyTextFormat(outgoing.textFormat)
+        let text = outgoing.textBody ?? outgoing.htmlBody.map { HTMLText.extract($0) } ?? ""
+        let searchText = utf8Prefix(text, maxBytes: searchTextCap)
+        let hasInvite = outgoing.attachments.contains {
+            isCalendarAttachment(mimeType: $0.mimeType, filename: $0.filename)
+        }
+        let body = MessageBodyUpsert(html: outgoing.htmlBody, text: outgoing.textBody, hasCalendarInvite: hasInvite,
+                                     decodeWarnings: [], searchText: searchText,
+                                     textFormat: outgoing.textBody == nil ? .fixed : format)
+        let attachments = outgoing.attachments.enumerated().map { index, a in
+            AttachmentUpsert(partID: "\(index + 1)", gmailAttachmentID: nil, filename: a.filename, mimeType: a.mimeType,
+                             size: a.data.count, contentID: a.contentID, isInline: a.isInline)
+        }
+        let headers = MessageHeaderFields(subject: outgoing.subject, from: outgoing.from, to: outgoing.to,
+                                          cc: outgoing.cc, bcc: outgoing.bcc, replyTo: outgoing.replyTo,
+                                          date: outgoing.date, messageID: outgoing.messageID,
+                                          inReplyTo: outgoing.inReplyTo, references: outgoing.references,
+                                          listID: nil, listUnsubscribe: nil, listUnsubscribePost: nil)
+        let snippet = returned.snippet.flatMap { $0.isEmpty ? nil : $0 } ?? String(searchText.prefix(100))
+        let labels = labelIDs.contains("DRAFT") ? labelIDs : (["DRAFT"] + labelIDs)
+        var messageUpsert = MessageUpsert(
+            gmailMessageID: gmailMessageID, gmailThreadID: gmailThreadID,
+            historyID: historyID ?? returned.historyIDValue ?? HistoryID(0),
+            internalDate: returned.internalDateValue ?? outgoing.date,
+            labelIDs: labels.map { GmailLabelID($0) }, snippet: snippet,
+            sizeEstimate: returned.sizeEstimate ?? rawSize)
+        messageUpsert.headers = headers
+        messageUpsert.body = body
+        messageUpsert.attachments = attachments
+
+        let hasAgentMarker = extra.keys.contains { $0.caseInsensitiveCompare(DraftMessage.originHeader) == .orderedSame }
+            || draftMessage.markerLabels.contains(OHGmailLabels.agent)
+        return DraftEchoCache.Entry(gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
+                                    remoteDraft: remoteDraft, messageUpsert: messageUpsert,
+                                    appliedLabelAdd: appliedLabelAdd, appliedLabelRemove: appliedLabelRemove,
+                                    hasAgentMarker: hasAgentMarker)
+    }
+
     static func textAsHTML(_ text: String) -> String {
+        let needsEscape = text.utf8.contains { byte in
+            byte == UInt8(ascii: "&") || byte == UInt8(ascii: "<") || byte == UInt8(ascii: ">")
+                || byte == UInt8(ascii: "\"") || byte == UInt8(ascii: "\n") || byte == UInt8(ascii: "\r")
+        }
+        guard needsEscape else { return text }
         var out = ""
+        out.reserveCapacity(text.utf8.count + 16)
         for ch in text {
             switch ch {
             case "&": out += "&amp;"
@@ -201,15 +323,20 @@ enum GmailMapper {
     }
 
     static func utf8Prefix(_ text: String, maxBytes: Int) -> String {
-        guard text.utf8.count > maxBytes else { return text }
-        var out = "", used = 0
-        for ch in text {
-            let n = String(ch).utf8.count
-            if used + n > maxBytes { break }
-            out.append(ch)
-            used += n
+        guard maxBytes > 0 else { return "" }
+        let utf8 = text.utf8
+        guard utf8.count > maxBytes else { return text }
+        var boundary = utf8.index(utf8.startIndex, offsetBy: maxBytes)
+        while boundary > utf8.startIndex, (utf8[boundary] & 0xC0) == 0x80 {
+            utf8.formIndex(before: &boundary)
         }
-        return out
+        while boundary > utf8.startIndex {
+            if let exact = boundary.samePosition(in: text) {
+                return String(text[..<exact])
+            }
+            text.unicodeScalars.formIndex(before: &boundary)
+        }
+        return ""
     }
 
     private static func snapshot(_ message: GmailMessage) -> [GmailLabelID]? {
@@ -220,9 +347,14 @@ enum GmailMapper {
 
 extension GmailMessagePart {
     var mimePart: GmailPayloadPart {
-        GmailPayloadPart(partID: partId, mimeType: mimeType, filename: filename,
-                         headers: (headers ?? []).map { MIMEHeaderField(name: $0.name, value: $0.value) },
-                         attachmentID: body?.attachmentId, size: body?.size, data: body?.data,
-                         parts: (parts ?? []).map(\.mimePart))
+        mimePart(includeBody: true)
+    }
+
+    func mimePart(includeBody: Bool) -> GmailPayloadPart {
+        let body = includeBody ? self.body : nil
+        return GmailPayloadPart(partID: partId, mimeType: mimeType, filename: filename,
+                                headers: (headers ?? []).map { MIMEHeaderField(name: $0.name, value: $0.value) },
+                                attachmentID: body?.attachmentId, size: body?.size, data: body?.data,
+                                parts: includeBody ? (parts ?? []).map(\.mimePart) : [])
     }
 }

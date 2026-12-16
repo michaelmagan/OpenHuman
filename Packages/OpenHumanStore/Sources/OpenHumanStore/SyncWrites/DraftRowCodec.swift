@@ -22,8 +22,8 @@ enum DraftRowCodec {
         WireAddress.encode(list.map { WireAddress(n: $0.name, e: $0.email) })
     }
 
-    static func decodeAddresses(_ json: String) -> [EmailAddress] {
-        WireAddress.decode(json).map { EmailAddress(name: $0.n, email: $0.e) }
+    static func decodeAddresses(_ json: String, decoder: JSONDecoder? = nil) -> [EmailAddress] {
+        WireAddress.decode(json, decoder: decoder).map { EmailAddress(name: $0.n, email: $0.e) }
     }
 
     static func attachments(_ list: [DraftAttachment]) -> String {
@@ -35,8 +35,9 @@ enum DraftRowCodec {
         return encode(wire) ?? "[]"
     }
 
-    static func decodeAttachments(_ json: String) -> [DraftAttachment] {
-        guard json != "[]", let list = try? JSONDecoder().decode([WireAttachment].self, from: Data(json.utf8)) else { return [] }
+    static func decodeAttachments(_ json: String, decoder: JSONDecoder? = nil) -> [DraftAttachment] {
+        guard json != "[]", let list = try? (decoder ?? JSONDecoder()).decode([WireAttachment].self, from: Data(json.utf8))
+        else { return [] }
         return list.map {
             DraftAttachment(localPath: $0.localPath, sourceAttachmentID: $0.sourceAid, filename: $0.filename,
                             mimeType: $0.mimeType, size: $0.size, contentID: $0.contentId, isInline: $0.inline)
@@ -48,9 +49,9 @@ enum DraftRowCodec {
         return encode(headers) ?? "{}"
     }
 
-    static func decodeHeaders(_ json: String) -> [String: String] {
+    static func decodeHeaders(_ json: String, decoder: JSONDecoder? = nil) -> [String: String] {
         guard json != "{}" else { return [:] }
-        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+        return (try? (decoder ?? JSONDecoder()).decode([String: String].self, from: Data(json.utf8))) ?? [:]
     }
 
     static func header(_ name: String, in headers: [String: String]) -> String? {

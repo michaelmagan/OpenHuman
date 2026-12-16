@@ -25,9 +25,22 @@ public final class ThreadRowView: NSTableCellView {
         var fitted: (width: CGFloat, line: NSAttributedString)?
     }
 
+    private struct ConfiguredState: Equatable {
+        let rowID: ThreadKey
+        let senderID: ObjectIdentifier
+        let lineID: ObjectIdentifier
+        let dateID: ObjectIdentifier
+        let indicators: [ThreadRowIndicator]
+        let showsUnreadDot: Bool
+        let isChecked: Bool
+        let styleID: ObjectIdentifier
+        let hasImportanceTip: Bool
+    }
+
     var style: ThreadRowStyle {
         didSet {
             guard style !== oldValue else { return }
+            configured = nil
             content?.fitted = nil
             restylePlate()
             needsDisplay = true
@@ -46,6 +59,9 @@ public final class ThreadRowView: NSTableCellView {
     var onPointerEnter: (() -> Void)?
 
     private var content: Content?
+    private var configured: ConfiguredState?
+    var configuredRowID: ThreadKey? { configured?.rowID }
+    private(set) var configureApplyCount = 0
     private var tipRect: NSRect?
     private var plate: NSView?
     private var plateButtons: [RowActionButton] = []
@@ -90,22 +106,43 @@ public final class ThreadRowView: NSTableCellView {
     }
 
     func configure(_ row: ThreadRow, texts: (sender: NSAttributedString, line: NSAttributedString),
-                   date: NSAttributedString, indicators: [ThreadRowIndicator], isChecked: Bool, isMuted: Bool = false) {
+                   date: NSAttributedString, dateWidth: CGFloat? = nil, indicators: [ThreadRowIndicator],
+                   isChecked: Bool, isMuted: Bool = false) {
+        let showsUnreadDot = row.isUnread && !isMuted
+        let next = ConfiguredState(rowID: row.id, senderID: ObjectIdentifier(texts.sender),
+                                   lineID: ObjectIdentifier(texts.line), dateID: ObjectIdentifier(date),
+                                   indicators: indicators, showsUnreadDot: showsUnreadDot, isChecked: isChecked,
+                                   styleID: ObjectIdentifier(style), hasImportanceTip: importanceTip != nil)
+        let cursor = isCursorRow
+        if !isPlaceholder, content != nil, configured == next {
+            if cursor != isCursor {
+                isCursor = cursor
+                needsDisplay = true
+            }
+            updateActions()
+            return
+        }
+        configureApplyCount += 1
+        configured = next
         isPlaceholder = false
         drawsSkeleton = false
         stopShimmer()
-        let images = indicators.compactMap { style.symbol($0.symbol, color: color(of: $0)) }
-        content = Content(sender: texts.sender, line: texts.line, date: date, dateWidth: ceil(date.size().width),
-                          indicators: images,
-                          showsUnreadDot: row.isUnread && !isMuted)
+        let images = indicators.compactMap { style.indicatorImage($0) }
+        content = Content(sender: texts.sender, line: texts.line, date: date,
+                          dateWidth: dateWidth ?? ceil(date.size().width),
+                          indicators: images, showsUnreadDot: showsUnreadDot)
         self.isChecked = isChecked
-        isCursor = isCursorRow
+        isCursor = cursor
         updateActions()
         updateTipRect()
         needsDisplay = true
     }
 
     func configurePlaceholder(showsSkeleton: Bool) {
+        if isPlaceholder, configured == nil, content == nil, drawsSkeleton == showsSkeleton, accessibilityContent != nil {
+            return
+        }
+        configured = nil
         isPlaceholder = true
         content = nil
         isChecked = false
@@ -157,15 +194,6 @@ public final class ThreadRowView: NSTableCellView {
         }
     }
 
-    private func color(of indicator: ThreadRowIndicator) -> NSColor {
-        switch indicator {
-        case .starred, .snoozed: style.warning
-        case .draft: style.success
-        case .pending, .muted: style.tertiary
-        case .reminder, .scheduled, .attachment: style.secondary
-        }
-    }
-
     private(set) var drawCount = 0
 
     public override func draw(_ dirtyRect: NSRect) {
@@ -178,7 +206,7 @@ public final class ThreadRowView: NSTableCellView {
         let c = style.columns(width: width)
         let rtl = userInterfaceLayoutDirection == .rightToLeft
         func x(_ start: CGFloat, _ w: CGFloat) -> CGFloat { rtl ? width - start - w : start }
-        let frames = drawnFrames()
+        let frames = drawnFrames(columns: c)
 
         let side = Self.checkboxSize
         let box = NSRect(x: x(c.dotCenterX - side / 2, side), y: ((height - side) / 2).rounded(), width: side, height: side)
@@ -205,14 +233,19 @@ public final class ThreadRowView: NSTableCellView {
         }
 
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-        NSGraphicsContext.saveGraphicsState()
         if let band = frames.actions {
-            NSBezierPath(rect: rtl ? NSRect(x: band.maxX, y: 0, width: max(0, width - band.maxX), height: height)
-                                   : NSRect(x: 0, y: 0, width: max(0, band.minX), height: height)).addClip()
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.cgContext.clip(
+                to: rtl ? NSRect(x: band.maxX, y: 0, width: max(0, width - band.maxX), height: height)
+                        : NSRect(x: 0, y: 0, width: max(0, band.minX), height: height)
+            )
+            if let sender = frames.sender, let text = drawnSender() { text.draw(with: sender, options: options, context: nil) }
+            if let line = frames.line, let text = drawnLine(frames) { text.draw(with: line, options: options, context: nil) }
+            NSGraphicsContext.restoreGraphicsState()
+        } else {
+            if let sender = frames.sender, let text = drawnSender() { text.draw(with: sender, options: options, context: nil) }
+            if let line = frames.line, let text = drawnLine(frames) { text.draw(with: line, options: options, context: nil) }
         }
-        if let sender = frames.sender, let text = drawnSender() { text.draw(with: sender, options: options, context: nil) }
-        if let line = frames.line, let text = drawnLine(frames) { text.draw(with: line, options: options, context: nil) }
-        NSGraphicsContext.restoreGraphicsState()
         if let date = frames.date, let text = drawnDate() { text.draw(with: date, options: options, context: nil) }
         for (image, frame) in zip(content.indicators, frames.indicators) { image.draw(in: frame) }
     }
@@ -253,9 +286,12 @@ public final class ThreadRowView: NSTableCellView {
     }
 
     func drawnFrames() -> DrawnFrames {
+        drawnFrames(columns: style.columns(width: bounds.width))
+    }
+
+    private func drawnFrames(columns c: ThreadRowStyle.Columns) -> DrawnFrames {
         guard let content else { return DrawnFrames() }
         let width = bounds.width, height = bounds.height
-        let c = style.columns(width: width)
         let rtl = userInterfaceLayoutDirection == .rightToLeft
         let lineHeight = style.lineHeight
         let y = ((height - lineHeight) / 2).rounded()
@@ -312,8 +348,9 @@ public final class ThreadRowView: NSTableCellView {
         let actions = wanted ? (hoverActions?() ?? []) : []
         let next = wanted && !actions.isEmpty
         if next { installPlate(actions) }
-        plate?.isHidden = !next
-        if !next { for button in plateButtons { button.resetPointerState() } }
+        let wasHidden = plate?.isHidden ?? true
+        if wasHidden != !next { plate?.isHidden = !next }
+        if !next, !wasHidden { for button in plateButtons { button.resetPointerState() } }
         if pointer == nil { isHovering = isHovering && next }
         guard next != showsActions else { return }
         showsActions = next
@@ -339,9 +376,7 @@ public final class ThreadRowView: NSTableCellView {
         shownHoverActions = actions
         for button in plateButtons { button.removeFromSuperview() }
         plateButtons = actions.enumerated().map { index, action in
-            let config = NSImage.SymbolConfiguration(pointSize: style.metrics.buttonGlyph, weight: .regular)
-            let image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: action.title)?
-                .withSymbolConfiguration(config) ?? NSImage()
+            let image = style.actionButtonImage(symbol: action.symbol, title: action.title)
             let button = RowActionButton(image: image, style: style)
             button.target = self
             button.action = #selector(hoverButtonClicked(_:))
@@ -373,6 +408,7 @@ public final class ThreadRowView: NSTableCellView {
 
     public override func prepareForReuse() {
         super.prepareForReuse()
+        configured = nil
         isCursor = false
         setHovering(false)
         onAction = nil
@@ -522,8 +558,8 @@ final class RowActionButton: NSButton {
 
     private func update() {
         layer?.cornerRadius = CGFloat(style.theme.radiusMD)
-        let fill: NSColor? = isPressed ? style.actionPressedFill : (isHovered ? style.actionPointerFill : nil)
-        layer?.backgroundColor = fill?.cgColor
+        let fill: CGColor? = isPressed ? style.actionPressedFillCG : (isHovered ? style.actionPointerFillCG : nil)
+        layer?.backgroundColor = fill
         contentTintColor = isHovered || isPressed ? style.actionTintUnderPointer : style.actionTint
     }
 

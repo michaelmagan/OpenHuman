@@ -15,9 +15,9 @@ struct ReaderModelBehaviorTests {
 
     private func model(_ details: [ConversationDetail], bodies: [MessageKey: MessageContent], open thread: ThreadKey,
                        settings: (any SettingsPort)? = FakeMailStore(corpus: .make(threadCount: 1, now: fixedNow)),
-                       files: [Int64: URL] = [:],
+                       files: [Int64: URL] = [:], live: Set<MessageKey> = [],
                        accessorySlot: ReaderHeaderAccessoryStore = ReaderHeaderAccessoryStore()) -> (ReaderModel, RenderQueue, ReaderTestSource) {
-        let source = ReaderTestSource(details: details, bodies: bodies, files: files)
+        let source = ReaderTestSource(details: details, bodies: bodies, files: files, live: live)
         let queue = RenderQueue(settings: settings)
         let model = ReaderModel(thread: thread, data: source, renderQueue: queue, accessorySlot: accessorySlot)
         model.start()
@@ -368,6 +368,259 @@ struct ReaderModelBehaviorTests {
 
         let missing = AttachmentInfo(id: 78, filename: "x.pdf", mimeType: "application/pdf", size: 1, contentID: nil, isInline: false)
         await #expect(throws: MailPortError.notFound("attachment")) { try await model.attachmentFile(missing, of: key) }
+    }
+
+    private static let chart = "https://images.news.example/chart.png"
+
+    private func settle(_ queue: RenderQueue, requests: Int) async {
+        await eventuallyAsync { await queue.requestCount >= requests }
+        for _ in 0..<20 { await Task.yield() }
+    }
+
+    @Test func anUpdatedBodyReplacesTheShownOneUnderTheSameSettings() async throws {
+        let detail = F.conversation(40, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        let (model, queue, source) = model([detail], bodies: [:], open: detail.id, live: [key])
+        defer { source.finishLiveBodies() }
+        await eventually { source.liveSubscribers(key) == 1 }
+        source.publish(.fetching, to: key)
+        source.publish(.available(MessageContent(html: "<p>Alpha edition</p>", text: nil)), to: key)
+        await eventually { html(model, key)?.html.contains("Alpha edition") == true }
+
+        let bravo = MessageContent(html: "<p>Bravo edition</p>", text: nil)
+        source.publish(.available(bravo), to: key)
+        await eventually { html(model, key)?.html.contains("Bravo edition") == true }
+        #expect(html(model, key)?.html.contains("Alpha edition") == false)
+
+        let requests = await queue.requestCount
+        let renders = await queue.renderCount
+        source.publish(.available(bravo), to: key)
+        source.publish(.available(bravo), to: key)
+        source.publish(.available(MessageContent(html: "<p>Charlie edition</p>", text: nil)), to: key)
+        await eventually { html(model, key)?.html.contains("Charlie edition") == true }
+        #expect(await queue.requestCount == requests + 1, "an equal body after it is shown asks the queue nothing")
+        #expect(await queue.renderCount == renders + 1)
+
+        let delta = MessageContent(html: "<p>Delta edition</p>", text: nil)
+        source.publish(.available(delta), to: key)
+        source.publish(.available(delta), to: key)
+        source.publish(.available(MessageContent(html: "<p>Echo edition</p>", text: nil)), to: key)
+        await eventually { html(model, key)?.html.contains("Echo edition") == true }
+        #expect(await queue.requestCount == requests + 3, "an equal body while its render is pending is not asked for again")
+        #expect(await queue.renderCount <= renders + 3, "a superseded render may be skipped, never repeated")
+        #expect(model.pendingRenderKeys.isEmpty)
+    }
+
+    @Test func aSettingRevertedBeforeItsRenderRunsLeavesTheShownVariant() async throws {
+        let detail = F.conversation(41, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        let (model, queue, _) = model([detail], bodies: [key: MessageContent(html: F.newsletterHTML, text: nil)], open: detail.id)
+        await eventually { html(model, key) != nil }
+        #expect(model.message(key)?.imagesShown == nil)
+        #expect(html(model, key)?.html.contains(Self.chart) == false)
+        let requests = await queue.requestCount
+        let renders = await queue.renderCount
+
+        model.loadImagesOnce(key)
+        #expect(model.pendingRenderKeys == [key])
+        model.hideImages(key)
+        #expect(model.pendingRenderKeys.isEmpty, "the shown variant is wanted again, so the pending one is dropped")
+
+        await settle(queue, requests: requests + 1)
+        #expect(await queue.renderCount == renders, "the dropped variant is never sanitized")
+        #expect(model.message(key)?.imagesShown == nil)
+        #expect(html(model, key)?.html.contains(Self.chart) == false, "the body matches the image policy that is shown")
+
+        model.loadImagesOnce(key)
+        await eventually { html(model, key)?.html.contains(Self.chart) == true }
+        #expect(model.message(key)?.imagesShown == .once)
+    }
+
+    @Test func aBurstOfIdenticalTicksAsksTheQueueOnce() async throws {
+        let detail = F.conversation(42, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        let paragraph = "<p>Quarterly planning notes for the whole team, item by item.</p>"
+        let large = "<div>" + String(repeating: paragraph, count: 1_048_576 / paragraph.utf8.count) + "</div>"
+        let (model, queue, source) = model([detail], bodies: [key: MessageContent(html: large, text: nil)], open: detail.id)
+        await eventually { html(model, key) != nil }
+        let requests = await queue.requestCount
+        let renders = await queue.renderCount
+
+        for _ in 0..<50 {
+            model.apply(detail)
+            model.rendererChanged()
+        }
+        #expect(model.pendingRenderKeys.isEmpty, "a shown body needs no work")
+        #expect(source.requestedBodies == [key], "a finished body stream is not reopened by detail ticks")
+
+        model.toggleOriginalSpacing(key)
+        #expect(model.pendingRenderKeys == [key])
+        for _ in 0..<50 {
+            model.apply(detail)
+            model.rendererChanged()
+        }
+        #expect(model.pendingRenderKeys == [key])
+        await eventually { model.pendingRenderKeys.isEmpty }
+        #expect(await queue.requestCount == requests + 1, "one request for the one new variant")
+        #expect(await queue.renderCount == renders + 1, "one sanitizer run for the one new variant")
+        #expect(await queue.skippedCancelled == 0)
+        #expect(source.requestedBodies == [key])
+    }
+
+    @Test func aLiveFailureIsNotReplacedByAnEarlierRenderAndTheSameBodyRecovers() async throws {
+        let detail = F.conversation(43, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        let (model, queue, source) = model([detail], bodies: [:], open: detail.id, live: [key])
+        defer { source.finishLiveBodies() }
+        await eventually { source.liveSubscribers(key) == 1 }
+        let content = MessageContent(html: F.newsletterHTML, text: nil)
+        source.publish(.available(content), to: key)
+        await eventually { html(model, key) != nil }
+        let requests = await queue.requestCount
+
+        model.loadImagesOnce(key)
+        source.publish(.failed("offline"), to: key)
+        await eventually { model.message(key)?.body == .failed("offline") }
+        await settle(queue, requests: requests + 1)
+        #expect(model.message(key)?.body == .failed("offline"), "a render started before the failure does not replace it")
+        #expect(model.pendingRenderKeys.isEmpty)
+
+        source.publish(.available(content), to: key)
+        await eventually { html(model, key)?.html.contains(Self.chart) == true }
+
+        source.fail(key, with: MailPortError.notFound("body"))
+        await eventually { if case .failed = model.message(key)?.body { return true }; return false }
+    }
+
+    @Test func aStoppedReaderPublishesNothingLate() async throws {
+        let detail = F.conversation(44, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        let (model, queue, source) = model([detail], bodies: [:], open: detail.id, live: [key])
+        defer { source.finishLiveBodies() }
+        await eventually { source.liveSubscribers(key) == 1 }
+        let content = MessageContent(html: F.newsletterHTML, text: nil)
+        source.publish(.available(content), to: key)
+        model.stop()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(html(model, key) == nil, "a body that arrives as the reader stops is not shown")
+        #expect(await queue.requestCount == 0)
+
+        model.start()
+        await eventually { source.liveSubscribers(key) == 2 }
+        source.publish(.available(content), to: key)
+        await eventually { html(model, key) != nil }
+        let requests = await queue.requestCount
+
+        model.loadImagesOnce(key)
+        source.publish(.failed("late"), to: key)
+        model.stop()
+        #expect(model.pendingRenderKeys.isEmpty)
+        await settle(queue, requests: requests + 1)
+        #expect(html(model, key)?.html.contains(Self.chart) == false, "a render retired by stop is not shown")
+        #expect(model.message(key)?.body != .failed("late"), "nor is a failure that arrives after stop")
+    }
+
+    @Test func largeThreadSenderResolutionMatchesPolicyAndOverridesForEveryRow() async throws {
+        let desk = EmailAddress(name: "Desk", email: "desk@news.example.com")
+        let count = 400
+        let summaries: [MessageSummary] = (0..<count).map { i in
+            let from: EmailAddress? = switch i % 4 {
+            case 0: F.dana
+            case 1: F.gmailUser
+            case 2: desk
+            default: nil
+            }
+            return MessageSummary(
+                id: F.message(Int64(5_000 + i)), from: from, to: [F.me], cc: [], bcc: [],
+                date: Date(timeIntervalSince1970: 1_791_000_000 - Double((count - i) * 60)),
+                snippet: "Message \(i)", isUnread: i >= count - 2, attachments: [])
+        }
+        let detail = ConversationDetail(id: F.thread(50), subject: "Long thread", messages: summaries)
+        let source = ReaderTestSource(details: [detail], bodies: [:])
+        let queue = RenderQueue(settings: nil)
+        let model = ReaderModel(thread: detail.id, data: source, renderQueue: queue,
+                                accessorySlot: ReaderHeaderAccessoryStore())
+        defer { model.stop() }
+
+        model.apply(detail)
+        #expect(model.messages.count == count)
+        #expect(model.message(F.message(999_999)) == nil)
+
+        let danaKey = summaries[0].id
+        let samKey = summaries[1].id
+        let deskKey = summaries[2].id
+        await model.alwaysLoadImages(danaKey)
+        await model.setColorOverride(.darkColors, for: samKey)
+        model.loadImagesOnce(deskKey)
+
+        for summary in summaries {
+            let row = try #require(model.message(summary.id))
+            #expect(row.summary == summary)
+            let expectedImage = RemoteContentPolicy.decision(
+                policy: model.imagePolicy, allowedSenders: model.allowedSenders,
+                sender: summary.from?.email, loadOnce: summary.id == deskKey)
+            let expectedColor = RemoteContentPolicy.colorOverride(
+                forSender: summary.from?.email, in: model.colorOverrides)
+            #expect(model.imageDecision(summary.id) == expectedImage)
+            #expect(row.imagesShown == expectedImage.1)
+            #expect(row.colorOverride == expectedColor)
+            let context = model.renderContext(summary.id)
+            #expect(context.allowRemoteImages == (expectedImage.0 == .load))
+            #expect(context.colorOverride == expectedColor)
+        }
+
+        model.hideImages(deskKey)
+        #expect(model.message(deskKey)?.imagesShown == nil)
+        #expect(model.message(danaKey)?.imagesShown == .allowlist("dana@news.example.com"))
+        #expect(model.message(samKey)?.colorOverride == .darkColors)
+
+        model.focus(summaries[10].id)
+        #expect(model.replyTarget == summaries[10].id)
+        #expect(model.focusNext())
+        #expect(model.focusedMessage == summaries[11].id)
+        #expect(model.focusPrevious())
+        #expect(model.focusedMessage == summaries[10].id)
+
+        model.apply(nil)
+        #expect(model.state == .missing)
+        #expect(model.messages.isEmpty)
+        #expect(model.message(danaKey) == nil)
+    }
+
+    @Test func duplicateMessageIDsDeduplicateDeterministicallyWithoutCrashing() {
+        let m1Old = F.summary(6_001, from: F.dana, unread: true, minutesAgo: 30, snippet: "first copy")
+        let m2 = F.summary(6_002, from: F.gmailUser, unread: false, minutesAgo: 20, snippet: "middle")
+        let m1New = F.summary(6_001, from: F.dana, unread: false, minutesAgo: 30, snippet: "updated copy")
+        let detail = ConversationDetail(id: F.thread(60), subject: "Duplicates",
+                                        messages: [m1Old, m2, m1New, m2])
+        let source = ReaderTestSource(details: [detail], bodies: [:])
+        let queue = RenderQueue(settings: nil)
+        let model = ReaderModel(thread: detail.id, data: source, renderQueue: queue,
+                                accessorySlot: ReaderHeaderAccessoryStore())
+        defer { model.stop() }
+
+        model.apply(detail)
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+        #expect(model.message(m1Old.id)?.summary.snippet == "updated copy")
+        #expect(model.message(m1Old.id)?.summary.isUnread == false)
+
+        // Applying a second snapshot (and marking read locally) must not trap on duplicate keys.
+        model.apply(detail)
+        model.markReadLocally(through: Date(timeIntervalSince1970: 1_791_000_000))
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+
+        model.focus(m1Old.id)
+        let m3Old = F.summary(6_003, from: F.dana, unread: true, minutesAgo: 1, snippet: "arrived v1")
+        let m3New = F.summary(6_003, from: F.dana, unread: true, minutesAgo: 1, snippet: "arrived v2")
+        let withArrival = ConversationDetail(id: detail.id, subject: detail.subject,
+                                             messages: [m1New, m2, m3Old, m3New])
+        model.apply(withArrival)
+        #expect(model.pendingMessages == [m3Old.id])
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id])
+
+        model.showNewMessages()
+        #expect(model.messages.map(\.id) == [m1Old.id, m2.id, m3Old.id])
+        #expect(model.message(m3Old.id)?.summary.snippet == "arrived v2")
     }
 }
 

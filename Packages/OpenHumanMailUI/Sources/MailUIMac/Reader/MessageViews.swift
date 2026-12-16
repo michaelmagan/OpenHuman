@@ -372,7 +372,8 @@ final class MessageHeaderView: NSView {
     private let actionsStack = NSStackView()
     private var moreButton: ReaderButton!
     private(set) var detailsButton: ReaderButton!
-    private var accessoryButton: ReaderButton?
+    private(set) var accessoryButton: ReaderButton?
+    private var shownAccessory: ReaderHeaderAccessoryItem?
     private let lineOne = NSStackView()
     private let lineTwo = NSStackView()
     private let lines = NSStackView()
@@ -590,7 +591,10 @@ final class MessageHeaderView: NSView {
         for (index, button) in makeMessageButtons().enumerated() { actionsStack.insertArrangedSubview(button, at: index) }
     }
 
+    // Why: the reader renders often, and rebuilding an unchanged button drops its hover, tooltip and keyboard focus
     func setAccessory(_ item: ReaderHeaderAccessoryItem?) {
+        guard item != shownAccessory || (item != nil) != (accessoryButton != nil) else { return }
+        shownAccessory = item
         if let accessoryButton {
             lineTwo.removeArrangedSubview(accessoryButton)
             accessoryButton.removeFromSuperview()

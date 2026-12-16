@@ -44,8 +44,10 @@ public final class ReaderViewController: NSViewController {
     let newMessagesPill: NewMessagesPillView
     private var renderedPending = 0
     private var renderedCanAct = false
+    private var renderedAutoLabelMenuTitle: String?
     private var keepFocusedVisibleUntil: Date?
     private var observation: ObservationLoop?
+    private var metaObservation: ObservationLoop?
     private var zoomObservation: ObservationLoop?
     private var widthConstraint: NSLayoutConstraint?
     private var columnTop: NSLayoutConstraint?
@@ -62,6 +64,7 @@ public final class ReaderViewController: NSViewController {
     private var popover: NSPopover?
     private var find = FindState()
     private var prefetched = false
+    private(set) var renderCount = 0
     public var meAddress = ""
     public var meAddresses: Set<String> = []
     public weak var host: ReaderHost?
@@ -239,7 +242,11 @@ public final class ReaderViewController: NSViewController {
     }
 
     isolated deinit {
+        observation?.cancel()
+        metaObservation?.cancel()
+        zoomObservation?.cancel()
         tooltipTask?.cancel()
+        for view in messageViews.values { view.recycle() }
         for observer in [documentObserver, liveScrollObserver, resignKeyObserver].compactMap({ $0 }) {
             NotificationCenter.default.removeObserver(observer)
         }
@@ -256,6 +263,7 @@ public final class ReaderViewController: NSViewController {
 
     private func bind() {
         observation?.cancel()
+        metaObservation?.cancel()
         clear()
         guard isViewLoaded, let model else { return }
         prefetched = false
@@ -268,6 +276,11 @@ public final class ReaderViewController: NSViewController {
         Task { await webKit.prepare() }
         model.useRenderer(ReaderAppearance.renderer(for: theme))
         observation = ObservationLoop.observe { [weak self] in self?.render() }
+        // Why: the meta line reads the thread list, so list changes re-run only this line, not the whole reader
+        metaObservation = ObservationLoop.observe { [weak self] in
+            guard let self, let model = self.model else { return }
+            self.renderMeta(model)
+        }
     }
 
     private func clear() {
@@ -293,6 +306,8 @@ public final class ReaderViewController: NSViewController {
         keepFocusedVisibleUntil = nil
         newMessagesPill.update(count: 0, key: nil)
         renderedCanAct = false
+        renderedAutoLabelMenuTitle = nil
+        metaLabel.menu = nil
         closeFind()
         linkPreview.show(nil, suspicious: nil)
         popover?.close()
@@ -301,6 +316,7 @@ public final class ReaderViewController: NSViewController {
 
     private func render() {
         guard let model else { return }
+        renderCount += 1
         _ = model.revision
         if let notice = model.notice {
             post(notice)
@@ -316,7 +332,6 @@ public final class ReaderViewController: NSViewController {
         let subject = ReaderFormatting.conversationTitle(subject: model.subject, state: model.state,
                                                          hasMessages: !messages.isEmpty)
         if subjectLabel.stringValue != subject { subjectLabel.stringValue = subject }
-        renderMeta(model)
 
         let expansionAnchor = captureExpansionAnchor(model)
         let docked = dockedSession(model)
@@ -398,7 +413,11 @@ public final class ReaderViewController: NSViewController {
         }
         if model.state == .loaded, !prefetched {
             prefetched = true
-            prefetchNeighbors(model)
+            // Why: reading the list's rows here would make every list change re-run the whole render
+            Task { @MainActor [weak self, weak model] in
+                guard let self, let model, self.model === model else { return }
+                self.prefetchNeighbors(model)
+            }
         }
     }
 
@@ -686,10 +705,13 @@ public final class ReaderViewController: NSViewController {
         if let list = router?.active?.list, let row = list.row(for: model.thread) { listChips = list.chips(for: row) }
         Self.appendMetaChips(Self.metaChips(listChips: listChips, returnedByReminder: model.returnedByReminder),
                              to: line, theme: theme)
-        if metaLabel.attributedStringValue != line { metaLabel.attributedStringValue = line }
-        metaLabel.menu = autoLabelChipMenu()
-        metaLabel.isHidden = line.length == 0
-        metaLabel.setAccessibilityLabel(Self.metaAccessibilityLabel(line))
+        let shouldHide = line.length == 0
+        if metaLabel.isHidden != shouldHide { metaLabel.isHidden = shouldHide }
+        if metaLabel.attributedStringValue != line {
+            metaLabel.attributedStringValue = line
+            metaLabel.setAccessibilityLabel(Self.metaAccessibilityLabel(line))
+        }
+        updateAutoLabelChipMenu()
     }
 
     static func metaChips(listChips: [ThreadRowChip]?, returnedByReminder: Bool) -> [ThreadRowChip] {
@@ -697,21 +719,25 @@ public final class ReaderViewController: NSViewController {
     }
 
     static func appendMetaChips(_ chips: [ThreadRowChip], to line: NSMutableAttributedString, theme: ThemeTokens) {
+        let metaFont = theme.typeMeta.font
+        let dotFont = NSFont.systemFont(ofSize: max(6, theme.typeMeta.size * 0.6))
+        let dotBaseline = (metaFont.xHeight - dotFont.xHeight) / 2
+        let warning = theme.textWarning.nsColor
+        let secondary = theme.textSecondary.nsColor
+        let tertiary = theme.textTertiary.nsColor
+        let quietAttrs: [NSAttributedString.Key: Any] = [.font: metaFont, .foregroundColor: tertiary]
+        let normalAttrs: [NSAttributedString.Key: Any] = [.font: metaFont, .foregroundColor: secondary]
         for chip in chips where chip.kind != .overflow {
             let dotColor: NSColor = switch chip.kind {
-            case .important, .vip, .returned: theme.textWarning.nsColor
-            case .label: chip.color.flatMap { ThemeColor(hex: $0)?.nsColor } ?? theme.textTertiary.nsColor
-            default: theme.textTertiary.nsColor
+            case .important, .vip, .returned: warning
+            case .label: chip.color.flatMap { ThemeColor(hex: $0)?.nsColor } ?? tertiary
+            default: tertiary
             }
-            let dotFont = NSFont.systemFont(ofSize: max(6, theme.typeMeta.size * 0.6))
             line.append(NSAttributedString(string: "  ●", attributes: [
                 .font: dotFont, .foregroundColor: dotColor,
-                .baselineOffset: (theme.typeMeta.font.xHeight - dotFont.xHeight) / 2,
+                .baselineOffset: dotBaseline,
             ]))
-            line.append(NSAttributedString(string: " " + chip.title, attributes: [
-                .font: theme.typeMeta.font,
-                .foregroundColor: (chip.isQuiet ? theme.textTertiary : theme.textSecondary).nsColor,
-            ]))
+            line.append(NSAttributedString(string: " " + chip.title, attributes: chip.isQuiet ? quietAttrs : normalAttrs))
         }
     }
 
@@ -719,12 +745,34 @@ public final class ReaderViewController: NSViewController {
         line.string.replacingOccurrences(of: "●", with: "")
     }
 
+    private func updateAutoLabelChipMenu() {
+        let resolved: (ActionDescriptor, String)?
+        if let descriptor = ActionCatalog.descriptor(.autoLabelWrong), let (_, context) = actionContext(),
+           decided(descriptor) == .enabled {
+            resolved = (descriptor, ActionRules.title(for: descriptor, in: context))
+        } else {
+            resolved = nil
+        }
+        let title = resolved?.1
+        guard title != renderedAutoLabelMenuTitle || (title != nil) != (metaLabel.menu != nil) else { return }
+        renderedAutoLabelMenuTitle = title
+        if let (descriptor, title) = resolved {
+            metaLabel.menu = makeAutoLabelChipMenu(descriptor: descriptor, title: title)
+        } else {
+            metaLabel.menu = nil
+        }
+    }
+
     func autoLabelChipMenu() -> NSMenu? {
         guard let descriptor = ActionCatalog.descriptor(.autoLabelWrong), let (_, context) = actionContext(),
               decided(descriptor) == .enabled else { return nil }
+        return makeAutoLabelChipMenu(descriptor: descriptor, title: ActionRules.title(for: descriptor, in: context))
+    }
+
+    private func makeAutoLabelChipMenu(descriptor: ActionDescriptor, title: String) -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let item = MenuAction(ActionRules.title(for: descriptor, in: context)) { [weak self] in
+        let item = MenuAction(title) { [weak self] in
             self?.perform(.autoLabelWrong, source: .menu)
         }
         item.identifier = NSUserInterfaceItemIdentifier(descriptor.id.rawValue)
@@ -792,7 +840,9 @@ public final class ReaderViewController: NSViewController {
     }
 
     private func prefetchNeighbors(_ model: ReaderModel) {
-        guard let rows = router?.active?.list?.rows, let index = rows.firstIndex(where: { $0.id == model.thread }) else { return }
+        guard let list = router?.active?.list, let index = list.index(of: model.thread) else { return }
+        let rows = list.rows
+        guard index < rows.count else { return }
         let next = rows[(index + 1)...].prefix(2).map(\.id)
         model.prefetch(Array(next))
     }

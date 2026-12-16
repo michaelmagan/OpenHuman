@@ -108,7 +108,8 @@ extension MailStore: MailSearching {
 
     static func searchPage(_ query: SearchQuery, accounts: [AccountID]?, after: ThreadCursor?, limit: Int,
                            ranking: any SearchRanking, now: Date, external: ExternalSearchCandidates? = nil,
-                           candidateLimit: Int = searchCandidateLimit, in db: Database) throws -> SearchPage {
+                           candidateLimit: Int = searchCandidateLimit, in db: Database,
+                           loadThreadItems: ([Int64], Database) throws -> [Int64: ThreadListItem] = threadItems) throws -> SearchPage {
         let n = min(max(limit, 1), 500)
         let compiled = SearchCompiler.compile(query, accounts: accounts)
         var reasons: [SearchIncompleteReason] = []
@@ -147,10 +148,11 @@ extension MailStore: MailSearching {
             picked = matches.prefix(n).map { (match: $0, key: $0.newestAt, breakdown: nil) }
         }
 
+        let items = try loadThreadItems(picked.map(\.match.tid), db)
         var hits: [SearchHit] = []
         let hybrid = external != nil && compiled.ftsMatch != nil
         for (match, _, breakdown) in picked {
-            guard var item = try threadItem(tid: match.tid, in: db) else { continue }
+            guard var item = items[match.tid] else { continue }
             item.sortAt = date(byDate ? match.newestAt : match.bestAt)
             var snippet: String?
             if match.lexical, let expression = compiled.ftsMatch {
@@ -360,10 +362,10 @@ extension MailStore: MailSearching {
     }
 
     private static func highlight(match expression: String, mid: Int64, in db: Database) throws -> String? {
-        try String.fetchOne(db, sql: """
+        try String.fetchOne(db.cached("""
             SELECT snippet(messages_fts, -1, char(2), char(3), '…', 16) FROM messages_fts
             WHERE messages_fts MATCH ? AND rowid = ?
-            """, arguments: [expression, mid])
+            """), arguments: [expression, mid])
     }
 
     private static func incompleteReasons(_ query: SearchQuery, accounts: [AccountID]?, in db: Database) throws -> [SearchIncompleteReason] {

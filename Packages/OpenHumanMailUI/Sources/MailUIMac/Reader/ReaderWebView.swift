@@ -24,6 +24,8 @@ public final class ReaderWebView: WKWebView {
     }
 
     static var heightCache = BoundedLRU<String, CGFloat>(countLimit: 5_000)
+    // A message whose content process keeps ending is reloaded this many times, then the reader shows a notice
+    static let maxCrashReloads = 2
 
     public let mode: ReaderWebKit.Mode
     private var heightConstraint: NSLayoutConstraint!
@@ -37,6 +39,8 @@ public final class ReaderWebView: WKWebView {
     public var onShown: (() -> Void)?
     public var onToggleQuotes: (() -> Void)?
     public var onDateClicked: ((Int) -> Void)?
+    var onContentFailed: (() -> Void)?
+    private(set) var crashReloads = 0
     public var isShown: Bool { shown }
     public private(set) var measuredHeight: CGFloat?
     private var cssHeight: CGFloat?
@@ -85,8 +89,9 @@ public final class ReaderWebView: WKWebView {
         return view
     }
 
-    func load(_ message: RenderedMessage, width: CGFloat, zoom: CGFloat) {
+    func load(_ message: RenderedMessage, width: CGFloat, zoom: CGFloat, afterCrash: Bool = false) {
         cancelHeightRecheck()
+        if !afterCrash { crashReloads = 0 }
         rendered = message
         contentHash = message.contentHash
         shown = false
@@ -257,10 +262,18 @@ public final class ReaderWebView: WKWebView {
 
     func contentProcessTerminated() {
         guard let rendered else { return }
-        load(rendered, width: bounds.width, zoom: pageZoom)
+        crashReloads += 1
+        if crashReloads <= Self.maxCrashReloads {
+            load(rendered, width: bounds.width, zoom: pageZoom, afterCrash: true)
+            return
+        }
+        guard crashReloads == Self.maxCrashReloads + 1 else { return }
+        Log(.app).notice("reader: content process ended \(crashReloads) times; showing a notice")
+        onContentFailed?()
     }
 
-    func resetForPool() {
+    // For a view that leaves the pool for good: it loads nothing more, and a late callback finds no content.
+    func discard() {
         cancelHeightRecheck()
         removeFromSuperview()
         stopLoading()
@@ -271,7 +284,14 @@ public final class ReaderWebView: WKWebView {
         onShown = nil
         onToggleQuotes = nil
         onDateClicked = nil
+        onContentFailed = nil
         rendered = nil
+        currentNavigation = nil
+        crashReloads = 0
+    }
+
+    func resetForPool() {
+        discard()
         hoveredLink = nil
         measuredHeight = nil
         cssHeight = nil

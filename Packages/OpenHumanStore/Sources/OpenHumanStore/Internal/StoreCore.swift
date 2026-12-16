@@ -11,6 +11,8 @@ public final class MailStore: Sendable {
     let runtime: StoreRuntime
 
     static let maxCompatLevel = 1
+    static let writerCacheKiB = 16_000
+    static let readerCacheKiB = 4_000
 
     init(location: StoreLocation, writerID: String, writer: any DatabaseWriter,
          readOnly: Bool = false, bumpsChangeFeed: Bool = false,
@@ -40,11 +42,14 @@ public final class MailStore: Sendable {
                 }
                 try db.execute(sql: "PRAGMA synchronous = NORMAL")
                 try db.execute(sql: "PRAGMA temp_store = MEMORY")
-                try db.execute(sql: "PRAGMA cache_size = -16000")
+                // Pool readers (and every connection of a read-only store) get 4 MB; the writer keeps 16 MB
+                try db.execute(sql: db.configuration.readonly ? "PRAGMA cache_size = -\(MailStore.readerCacheKiB)"
+                                                              : "PRAGMA cache_size = -\(MailStore.writerCacheKiB)")
                 try db.execute(sql: "PRAGMA mmap_size = 268435456")
                 try db.execute(sql: "PRAGMA secure_delete = ON")
                 if !readOnly { try db.execute(sql: "PRAGMA journal_size_limit = 67108864") }
             }
+            if !options.readOnly { removeFullTextStatistics(at: location.databaseURL) }
             let pool = try DatabasePool(path: location.databaseURL.path, configuration: config)
             try checkCompat(pool)
             if !options.readOnly {
@@ -72,6 +77,7 @@ public final class MailStore: Sendable {
                 try store.reaggregateIfDerivedVersionStale()
                 try store.replaceInboxesIfPlacementVersionStale()
                 try store.relinkDraftThreadsIfRepairPending()
+                refreshPlannerStatistics(pool)
             }
             if options.observeExternalChanges && !options.readOnly {
                 store.startExternalChangeMonitor(pool: pool, pollOnly: options.pollOnly)
@@ -116,8 +122,8 @@ public final class MailStore: Sendable {
             let result = try writer.write { db in
                 let result = try body(db)
                 if self.bumpsChangeFeed {
-                    try db.execute(sql: "UPDATE change_feed SET seq = seq + 1, updated_at = ? WHERE writer_id = ?",
-                                   arguments: [nowMillis(), self.writerID])
+                    try db.cached("UPDATE change_feed SET seq = seq + 1, updated_at = ? WHERE writer_id = ?")
+                        .execute(arguments: [nowMillis(), self.writerID])
                 }
                 return result
             }
@@ -182,6 +188,43 @@ public final class MailStore: Sendable {
             })
         runtime.monitor = monitor
         monitor.start()
+    }
+
+    // Planner statistics are an optimization: a failure (for example a busy writer in another process) never fails the open
+    private static func refreshPlannerStatistics(_ pool: DatabasePool) {
+        do {
+            try pool.writeWithoutTransaction { db in try refreshPlannerStatistics(db) }
+        } catch {
+            Log(.store).error("planner statistics were not refreshed on open (\(storeLogCode(error)))")
+        }
+    }
+
+    // Removes statistics an earlier build wrote for FTS5 shadow tables. Runs on its own connection before the pool
+    // opens: a connection loads statistics with the schema and keeps a stale row count even after the rows are deleted.
+    // The check is read-only, so an open that finds nothing to remove never waits for another process's writer.
+    private static func removeFullTextStatistics(at url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            var config = Configuration()
+            config.busyMode = .timeout(5)
+            config.readonly = true
+            let check = try DatabaseQueue(path: url.path, configuration: config)
+            let stale = try check.read(fullTextStatisticsTables)
+            try check.close()
+            guard !stale.isEmpty else { return }
+            config.readonly = false
+            let queue = try DatabaseQueue(path: url.path, configuration: config)
+            try queue.write { db in
+                for table in stale {
+                    try db.execute(sql: """
+                        DELETE FROM \(table) WHERE tbl IN (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow')
+                        """)
+                }
+            }
+            try queue.close()
+        } catch {
+            Log(.store).error("full-text statistics were not checked on open (\(storeLogCode(error)))")
+        }
     }
 
     private static func checkCompat(_ pool: DatabasePool) throws {
@@ -275,6 +318,9 @@ public final class MailStore: Sendable {
         }
         migrator.registerMigration("v3") { db in
             try db.execute(sql: SchemaV3.sql)
+        }
+        migrator.registerMigration("v4") { db in
+            try db.execute(sql: SchemaV4.sql)
         }
         return migrator
     }

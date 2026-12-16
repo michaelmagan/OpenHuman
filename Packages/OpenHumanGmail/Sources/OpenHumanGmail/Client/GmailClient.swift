@@ -1,5 +1,6 @@
 import Foundation
 import OpenHumanCore
+import os
 
 public final class GmailClient: GmailAPI {
     public let accountEmail: String
@@ -12,6 +13,8 @@ public final class GmailClient: GmailAPI {
     static let maxRawBytes = 35 * 1024 * 1024
     static let maxBatchSize = 50
     static let maxBatchModifyIDs = 1000
+    private static let emptyJSONObject = Data("{}".utf8)
+    private static let signposter = OSSignposter(subsystem: OHIdentifiers.logSubsystem, category: "gmail")
 
     public convenience init(accountEmail: String, tokens: AccessTokenProvider, transport: HTTPTransport,
                             config: GmailClientConfig, clock: any OHClock, metrics: GmailMetricsSink?) {
@@ -123,7 +126,10 @@ public final class GmailClient: GmailAPI {
             if body.size == 0 { return Data() }
             throw GmailError.decoding("attachment has no data")
         }
-        guard let data = Base64URL.decode(encoded) else { throw GmailError.decoding("attachment data is not base64url") }
+        let interval = Self.signposter.beginInterval("decode-attachment", id: Self.signposter.makeSignpostID())
+        let decoded = Base64URL.decode(encoded)
+        Self.signposter.endInterval("decode-attachment", interval)
+        guard let data = decoded else { throw GmailError.decoding("attachment data is not base64url") }
         if let size = body.size, size != data.count { throw GmailError.decoding("attachment size mismatch") }
         return data
     }
@@ -236,12 +242,17 @@ public final class GmailClient: GmailAPI {
                                                     query: [(String, String)], metadata: M, raw message: Data) async throws -> T {
         guard message.count <= Self.maxRawBytes else { throw GmailError.payloadTooLarge }
         let boundary = "oh_upload_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        let metaData = try Self.encode(metadata)
+        let part1Header = "--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n"
+        let part2Header = "\r\n--\(boundary)\r\nContent-Type: message/rfc822\r\n\r\n"
+        let closeDelimiter = "\r\n--\(boundary)--\r\n"
         var body = Data()
-        body.append(Data("--\(boundary)\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".utf8))
-        body.append(try Self.encode(metadata))
-        body.append(Data("\r\n--\(boundary)\r\nContent-Type: message/rfc822\r\n\r\n".utf8))
+        body.reserveCapacity(part1Header.utf8.count + metaData.count + part2Header.utf8.count + message.count + closeDelimiter.utf8.count)
+        body.append(contentsOf: part1Header.utf8)
+        body.append(metaData)
+        body.append(contentsOf: part2Header.utf8)
         body.append(message)
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(contentsOf: closeDelimiter.utf8)
         let url = Self.url(Self.uploadPath + path, query: [("uploadType", "multipart")] + query)
         let response = try await raw(method, httpMethod, url, body: body,
                                      contentType: "multipart/related; boundary=\(boundary)", priority: .queue,
@@ -264,6 +275,8 @@ public final class GmailClient: GmailAPI {
         var results = [Result<T, GmailError>?](repeating: nil, count: ids.count)
         let limit = max(1, config.maxConcurrentRequests)
         let executor = executor
+        let encodedQuery = Self.encodedQuery(query)
+        let prefixPath = Self.apiPath + resourcePrefix + "/"
         try await withThrowingTaskGroup(of: (Int, [Result<T, GmailError>]).self) { group in
             var next = 0
             var inFlight = 0
@@ -272,9 +285,10 @@ public final class GmailClient: GmailAPI {
                     let chunkIndex = next
                     let chunk = chunks[chunkIndex]
                     group.addTask {
-                        let items = chunk.map {
-                            BatchCallItem(url: Self.url(Self.apiPath + "\(resourcePrefix)/\($0)", query: query),
-                                          resource: "\(resourcePrefix)/\($0)")
+                        let items = chunk.map { id in
+                            BatchCallItem(
+                                url: Self.urlWithEncodedQuery(prefixPath + Self.escape(id), encodedQuery: encodedQuery),
+                                resource: "\(resourcePrefix)/\(id)")
                         }
                         let raw = try await executor.executeBatch(method: method, items: items, priority: priority)
                         return (chunkIndex, raw.map { outcome in
@@ -329,15 +343,31 @@ public final class GmailClient: GmailAPI {
 
 
     static func url(_ path: String, query: [(String, String)] = []) -> URL {
+        let escapedPath = path.split(separator: "/", omittingEmptySubsequences: false)
+            .map { $0.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? String($0) }
+            .joined(separator: "/")
+        return urlWithEncodedQuery(escapedPath, encodedQuery: encodedQuery(query))
+    }
+
+    private static func encodedQuery(_ query: [(String, String)]) -> String? {
+        guard !query.isEmpty else { return nil }
+        return query.map { "\(escape($0.0))=\(escape($0.1))" }.joined(separator: "&")
+    }
+
+    private static func urlWithEncodedQuery(_ percentEncodedPath: String, encodedQuery: String?) -> URL {
+        var raw = "https://\(host)"
+        if !percentEncodedPath.hasPrefix("/") { raw.append("/") }
+        raw += percentEncodedPath
+        if let encodedQuery {
+            raw.append("?")
+            raw += encodedQuery
+        }
+        if let direct = URL(string: raw) { return direct }
         var components = URLComponents()
         components.scheme = "https"
         components.host = host
-        components.percentEncodedPath = path.split(separator: "/", omittingEmptySubsequences: false)
-            .map { $0.addingPercentEncoding(withAllowedCharacters: pathAllowed) ?? String($0) }
-            .joined(separator: "/")
-        if !query.isEmpty {
-            components.percentEncodedQuery = query.map { "\(escape($0.0))=\(escape($0.1))" }.joined(separator: "&")
-        }
+        components.percentEncodedPath = percentEncodedPath
+        components.percentEncodedQuery = encodedQuery
         return components.url!
     }
 
@@ -369,15 +399,13 @@ public final class GmailClient: GmailAPI {
 
     static func encode<B: Encodable>(_ value: B) throws -> Data {
         do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            return try encoder.encode(value)
+            return try JSONCodecs.encodeSorted(value)
         } catch { throw GmailError.decoding("request body encoding failed") }
     }
 
     static func decode<T: Decodable>(_ type: T.Type, _ data: Data, method: GmailMethod) throws -> T {
         do {
-            return try JSONDecoder().decode(T.self, from: data.isEmpty ? Data("{}".utf8) : data)
+            return try JSONCodecs.decode(T.self, from: data.isEmpty ? Self.emptyJSONObject : data)
         } catch let error as DecodingError {
             throw GmailError.decoding("\(method.rawValue): \(describe(error))")
         } catch {

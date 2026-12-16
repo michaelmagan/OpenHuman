@@ -40,7 +40,7 @@ public struct ShellToolbar: ToolbarContent {
             ToolbarItem(id: ItemID.selectAll, placement: .navigation) {
                 SelectAllCheckbox(list: list, descriptors: router.environment.actions.descriptors)
             }
-            .sharedBackgroundVisibility(list.headerCheck == .hidden ? .hidden : .automatic)
+            .sharedBackgroundVisibility(list.checkedCount == 0 || list.headerCheck == .hidden ? .hidden : .automatic)
         }
         if let state = surface.splitState {
             ToolbarItem(id: ItemID.splits, placement: .principal) { SplitInboxPicker(router: router, state: state) }
@@ -49,7 +49,7 @@ public struct ShellToolbar: ToolbarContent {
             ToolbarItem(id: ItemID.sendDrafts, placement: .primaryAction) { sendDraftsButton(count: count) }
         }
         if let reader = surface.reader {
-            ReaderToolbarGroup(actions: ReaderToolbarActions(router: router, reader: reader), router: router)
+            ReaderToolbarGroup(actions: ReaderToolbarCatalog.shared.actions(router: router, reader: reader), router: router)
         }
         if let calendar = router.environment.calendarWindowIfStarted, calendar.isOpen {
             CalendarToolbarItems(router: router, calendar: calendar)
@@ -199,7 +199,7 @@ struct ShellSurface {
 struct ReaderToolbarGroup: ToolbarContent {
     static let moreSymbol = "ellipsis"
 
-    let actions: ReaderToolbarActions
+    let actions: ReaderToolbarCatalog.Actions
     let router: AppRouter
 
     var body: some ToolbarContent {
@@ -214,7 +214,7 @@ struct ReaderToolbarGroup: ToolbarContent {
         ToolbarSpacer(.fixed, placement: .primaryAction)
     }
 
-    private func button(_ item: ReaderToolbarActions.Item) -> some View {
+    private func button(_ item: ReaderToolbarCatalog.Item) -> some View {
         Button {
             _ = ReaderToolbarActions.perform(item.id, router: router)
         } label: {
@@ -229,9 +229,9 @@ struct ReaderToolbarGroup: ToolbarContent {
     private var moreMenu: some View {
         let sections = actions.more
         return Menu {
-            ForEach(Array(sections.enumerated()), id: \.offset) { _, section in
+            ForEach(sections.indices, id: \.self) { index in
                 Section {
-                    ForEach(section) { item in
+                    ForEach(sections[index]) { item in
                         Button(item.title) { _ = ReaderToolbarActions.perform(item.id, router: router, source: .menu) }
                             .disabled(!item.isEnabled)
                     }

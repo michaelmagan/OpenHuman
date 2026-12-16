@@ -62,15 +62,20 @@ extension RequestExecutor {
             if failures.isEmpty { return results.map { $0! } }
 
             var retry: [Int] = []
-            var maxRetryAfter: Duration?
+            var sawRateLimit = false
+            var limiterRetryAfter: Duration?
+            var retryMaxRetryAfter: Duration?
             var refreshing = false
             for failure in failures {
                 var tooLong = false
                 if case .rateLimited(let after) = failure.error {
-                    await limiter.noteRateLimited(retryAfter: after)
+                    sawRateLimit = true
                     if let after {
+                        limiterRetryAfter = max(limiterRetryAfter ?? after, after)
                         tooLong = after > policy.maxRetryAfter
-                        maxRetryAfter = max(maxRetryAfter ?? after, after)
+                        if !tooLong {
+                            retryMaxRetryAfter = max(retryMaxRetryAfter ?? after, after)
+                        }
                     }
                 }
                 if failure.error == .unauthorized, failure.status == 401, !refreshUsed {
@@ -80,6 +85,9 @@ extension RequestExecutor {
                           RetryRules.isRetryable(failure.error, idempotent: method.isIdempotent) {
                     retry.append(failure.index)
                 }
+            }
+            if sawRateLimit {
+                await limiter.noteRateLimited(retryAfter: limiterRetryAfter)
             }
             let retrySet = Set(retry)
             if outerFailure, retry.isEmpty, let first = failures.first {
@@ -96,7 +104,7 @@ extension RequestExecutor {
                 policyAttempts -= 1
                 continue
             }
-            let wait = policy.delay(beforeRetry: policyAttempts, retryAfter: maxRetryAfter, jitter: jitter())
+            let wait = policy.delay(beforeRetry: policyAttempts, retryAfter: retryMaxRetryAfter, jitter: jitter())
             let why = BatchRetryReason.summary(failures.filter { retrySet.contains($0.index) }.map { (error: $0.error, status: $0.status) },
                                                wholeBatch: outerFailure)
             Log(.gmail).info("\(method.rawValue) batch retrying \(pending.count) of \(items.count) items: \(why); "
@@ -111,18 +119,18 @@ extension RequestExecutor {
 
     private static func split(_ response: HTTPResponse, pending: [Int], items: [BatchCallItem], now: Date)
         -> (done: [(Int, HTTPResponse)], failures: [(index: Int, error: GmailError, status: Int?)]) {
-        let parts = BatchCodec.parse(contentType: response.headers["content-type"], body: response.body)
+        let parts = BatchCodec.parse(contentType: response.headers["content-type"], body: response.body) ?? []
         var byID: [String: BatchPartResponse] = [:]
-        var ordered: [BatchPartResponse] = []
-        for part in parts ?? [] {
-            ordered.append(part)
+        byID.reserveCapacity(parts.count)
+        for part in parts {
             if let id = part.contentID { byID[id] = part }
         }
-        let positional = byID.isEmpty && ordered.count == pending.count
+        let positional = byID.isEmpty && parts.count == pending.count
         var done: [(Int, HTTPResponse)] = []
+        done.reserveCapacity(pending.count)
         var failures: [(index: Int, error: GmailError, status: Int?)] = []
         for (position, index) in pending.enumerated() {
-            let part = byID["item-\(position)"] ?? (positional ? ordered[position] : nil)
+            let part = byID["item-\(position)"] ?? (positional ? parts[position] : nil)
             guard let part else {
                 failures.append((index, .transport(.connectionLost(requestMayHaveBeenSent: true)), nil))
                 continue

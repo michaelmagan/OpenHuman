@@ -37,13 +37,16 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         -> [ThreadRef])?
     let semanticArm: SemanticSearchArm?
     let searchRanking: (any SearchRankingSource)?
+    let searchRefresh: SearchRefresh
 
     public init(store: any Store, ensureBody: (@Sendable (MessageKey) async throws -> Void)? = nil,
                 attachmentFile: (@Sendable (MessageKey, AttachmentInfo) async throws -> URL)? = nil,
                 connectivity: (@Sendable () -> AsyncStream<[AccountID: ConnectivityState]>)? = nil,
                 syncProgress: (@Sendable () -> AsyncStream<[AccountID: String]>)? = nil,
-                onDemand: OnDemand? = nil, semantic: SemanticSearchArm? = nil, ranking: (any SearchRankingSource)? = nil) {
+                onDemand: OnDemand? = nil, semantic: SemanticSearchArm? = nil, ranking: (any SearchRankingSource)? = nil,
+                searchRefresh: SearchRefresh = SearchRefresh()) {
         self.store = store
+        self.searchRefresh = searchRefresh
         self.semanticArm = semantic
         self.searchRanking = ranking
         self.ensureBody = ensureBody
@@ -246,9 +249,15 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
             return Self.map(observing.observeSnippets(account: account).values()) { $0.map { Self.snippet($0, files: files) } }
         }
         let store = self.store
-        return AsyncThrowingStream { continuation in
+        return Self.once { try store.snippets(account: account).map { Self.snippet($0, files: files) } }
+    }
+
+    /// A stream that yields one value read now and then ends, for stores that cannot observe changes.
+    static func once<Value: Sendable>(_ read: () throws -> Value) -> AsyncThrowingStream<Value, Error> {
+        AsyncThrowingStream { continuation in
             do {
-                continuation.yield(try store.snippets(account: account).map { Self.snippet($0, files: files) })
+                continuation.yield(try read())
+                continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
             }

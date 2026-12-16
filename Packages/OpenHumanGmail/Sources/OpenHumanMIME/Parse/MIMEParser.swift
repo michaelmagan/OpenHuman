@@ -3,22 +3,29 @@ import OpenHumanCore
 
 public enum MIMEParser {
     public static func parse(gmailPayload root: GmailPayloadPart) throws -> ParsedMessage {
-        try parse(gmailPayload: root, initialWarnings: [])
+        try parse(gmailPayload: root, options: .full)
+    }
+
+    public static func parse(gmailPayload root: GmailPayloadPart, options: MIMEParseOptions) throws -> ParsedMessage {
+        try parse(part: root, options: options, initialWarnings: [])
     }
 
     public static func parse(rfc822 data: Data) throws -> ParsedMessage {
         guard data.count <= RFC822.maxInputBytes else { throw MIMEError.tooLarge(bytes: data.count) }
         guard !data.isEmpty else { throw MIMEError.malformed("empty message") }
-        let bytes = [UInt8](data)
         var state = RFC822.State()
-        let root = RFC822.buildPart(bytes, 0, bytes.count, depth: 0, partID: "", state: &state)
+        let root: RFC822.Part = data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            return RFC822.buildPart(bytes, 0, bytes.count, depth: 0, partID: "", state: &state)
+        }
         guard !root.headers.isEmpty else { throw MIMEError.malformed("no header fields") }
-        return try parse(gmailPayload: root, initialWarnings: state.warnings)
+        return try parse(part: root, options: .full, initialWarnings: state.warnings)
     }
 
-    static func parse(gmailPayload root: GmailPayloadPart, initialWarnings: [String]) throws -> ParsedMessage {
+    private static func parse<Node: PayloadPartNode>(part root: Node, options: MIMEParseOptions,
+                                                     initialWarnings: [String]) throws -> ParsedMessage {
         var warnings: [String] = initialWarnings
-        let rawHeaders = root.headers
+        let rawHeaders = root.headerFields
         let headers = MIMEHeaders(fields: rawHeaders.map { MIMEHeaderField(name: $0.name, value: HeaderDecoder.decode($0.value)) })
         let raw = MIMEHeaders(fields: rawHeaders)
 
@@ -37,8 +44,8 @@ public enum MIMEParser {
             if parsed == nil { warnings.append("date: unparseable") }
             return parsed
         }
-        var body = BodyCollector()
-        if root.data != nil || !root.parts.isEmpty || root.attachmentID != nil {
+        var body = BodyCollector(decodeAttachmentData: options.attachmentData)
+        if options.body, root.hasBodyPayload || !root.childParts.isEmpty || root.attachmentIDValue != nil {
             body.walk(root, inRelated: false)
         }
         warnings += body.warnings
@@ -58,6 +65,70 @@ public enum MIMEParser {
     }
 }
 
+protocol PayloadPartNode {
+    var partIDValue: String? { get }
+    var mimeTypeValue: String? { get }
+    var filenameValue: String? { get }
+    var headerFields: [MIMEHeaderField] { get }
+    var attachmentIDValue: String? { get }
+    var declaredSize: Int? { get }
+    var hasBodyPayload: Bool { get }
+    var childParts: [Self] { get }
+    func decodeBodyData() -> (present: Bool, data: Data?)
+    func decodedBodyByteCount() -> Int?
+    func decodePrefixBytes(maxBytes: Int) -> Data?
+}
+
+extension GmailPayloadPart: PayloadPartNode {
+    var partIDValue: String? { partID }
+    var mimeTypeValue: String? { mimeType }
+    var filenameValue: String? { filename }
+    var headerFields: [MIMEHeaderField] { headers }
+    var attachmentIDValue: String? { attachmentID }
+    var declaredSize: Int? { size }
+    var hasBodyPayload: Bool { data != nil }
+    var childParts: [GmailPayloadPart] { parts }
+
+    func decodeBodyData() -> (present: Bool, data: Data?) {
+        guard let encoded = data else { return (false, nil) }
+        return (true, Base64URL.decode(encoded))
+    }
+
+    func decodedBodyByteCount() -> Int? {
+        data.flatMap(Base64URL.decodedCount)
+    }
+
+    func decodePrefixBytes(maxBytes: Int) -> Data? {
+        guard let encoded = data else { return nil }
+        return BodyCollector.decodeBase64URLPrefix(encoded, maxDecodedBytes: maxBytes)
+    }
+}
+
+extension RFC822.Part: PayloadPartNode {
+    var partIDValue: String? { partID }
+    var mimeTypeValue: String? { mimeType }
+    var filenameValue: String? { filename }
+    var headerFields: [MIMEHeaderField] { headers }
+    var attachmentIDValue: String? { nil }
+    var declaredSize: Int? { rawData?.count }
+    var hasBodyPayload: Bool { rawData != nil }
+    var childParts: [RFC822.Part] { parts }
+
+    func decodeBodyData() -> (present: Bool, data: Data?) {
+        guard let rawData else { return (false, nil) }
+        return (true, rawData)
+    }
+
+    func decodedBodyByteCount() -> Int? {
+        rawData?.count
+    }
+
+    func decodePrefixBytes(maxBytes: Int) -> Data? {
+        guard let rawData else { return nil }
+        return rawData.count <= maxBytes ? rawData : Data(rawData.prefix(maxBytes))
+    }
+}
+
 struct BodyCollector {
     var html: String?
     var text: String?
@@ -73,57 +144,91 @@ struct BodyCollector {
     }
 
     static let maxDepth = 64
-    private var depth = 0
+    private static let maxWarnings = 200
+    private static let angleBrackets = CharacterSet(charactersIn: "<>")
+    private static let contentIDTrim = CharacterSet(charactersIn: "<> \t")
+    private static let unsafeFileNameChars = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
 
-    mutating func walk(_ part: GmailPayloadPart, inRelated: Bool) {
+    private var depth = 0
+    private let decodeAttachmentData: Bool
+
+    init(decodeAttachmentData: Bool) {
+        self.decodeAttachmentData = decodeAttachmentData
+    }
+
+    private mutating func addWarning(_ message: String) {
+        if warnings.count < Self.maxWarnings { warnings.append(message) }
+    }
+
+    mutating func walk<Node: PayloadPartNode>(_ part: Node, inRelated: Bool) {
         let display = collect(part, inRelated: inRelated)
         html = display.html
         text = display.text
         textFormat = display.text == nil ? .fixed : display.textFormat
     }
 
-    private mutating func collect(_ part: GmailPayloadPart, inRelated: Bool) -> Display {
+    private mutating func collect<Node: PayloadPartNode>(_ part: Node, inRelated: Bool) -> Display {
         if depth >= Self.maxDepth {
-            if !warnings.contains("nesting too deep") { warnings.append("nesting too deep") }
+            if !warnings.contains("nesting too deep") { addWarning("nesting too deep") }
             return Display()
         }
         depth += 1
         defer { depth -= 1 }
-        let type = (part.mimeType ?? contentType(part)?.type ?? "text/plain").lowercased()
+        var cachedCT: (type: String, params: [String: String])?
+        var parsedCT = false
+        func resolvedContentType() -> (type: String, params: [String: String])? {
+            if !parsedCT {
+                cachedCT = Self.contentType(part)
+                parsedCT = true
+            }
+            return cachedCT
+        }
+
+        let type = (part.mimeTypeValue ?? resolvedContentType()?.type ?? "text/plain").lowercased()
         if type.hasPrefix("multipart/") {
             switch type {
             case "multipart/alternative": return alternative(part)
-            case "multipart/related": return related(part)
-            case "multipart/signed": return part.parts.first.map { collect($0, inRelated: inRelated) } ?? Display()
+            case "multipart/related": return related(part, contentType: resolvedContentType())
+            case "multipart/signed": return part.childParts.first.map { collect($0, inRelated: inRelated) } ?? Display()
             case "multipart/encrypted":
-                warnings.append("encrypted message")
+                addWarning("encrypted message")
                 return Display()
             default: return mixed(part)
             }
         }
-        if isAttachment(part) {
-            addAttachment(part, inRelated: inRelated)
+        let dispositionHeader = Self.header(part, "Content-Disposition")
+        let dispositionLower = dispositionHeader?.lowercased() ?? ""
+        if dispositionLower.hasPrefix("attachment") || (part.filenameValue?.isEmpty == false) {
+            addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
+                          dispositionLower: dispositionLower, contentType: resolvedContentType)
             return Display()
         }
         switch type {
-        case "text/html": return Display(html: decodeText(part), text: nil)
-        case "text/plain": return Display(html: nil, text: decodeText(part), textFormat: partTextFormat(part))
+        case "text/html": return Display(html: decodeText(part, contentType: resolvedContentType()), text: nil)
+        case "text/plain":
+            let ct = resolvedContentType()
+            return Display(html: nil, text: decodeText(part, contentType: ct), textFormat: Self.partTextFormat(ct))
         case "text/calendar":
-            if let ics = decodeText(part) { calendar.append(ics) }
-            addAttachment(part, inRelated: inRelated, defaultName: "invite.ics")
+            if let ics = decodeText(part, contentType: resolvedContentType()) { calendar.append(ics) }
+            addAttachment(part, inRelated: inRelated, defaultName: "invite.ics",
+                          dispositionHeader: dispositionHeader, dispositionLower: dispositionLower,
+                          contentType: resolvedContentType)
             return Display()
         case "message/rfc822":
-            addAttachment(part, inRelated: inRelated, defaultName: "message.eml")
+            addAttachment(part, inRelated: inRelated, defaultName: "message.eml",
+                          dispositionHeader: dispositionHeader, dispositionLower: dispositionLower,
+                          contentType: resolvedContentType)
             return Display()
         default:
-            addAttachment(part, inRelated: inRelated)
+            addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
+                          dispositionLower: dispositionLower, contentType: resolvedContentType)
             return Display()
         }
     }
 
-    private mutating func alternative(_ part: GmailPayloadPart) -> Display {
+    private mutating func alternative<Node: PayloadPartNode>(_ part: Node) -> Display {
         var result = Display()
-        for child in part.parts {
+        for child in part.childParts {
             let d = collect(child, inRelated: false)
             if let h = d.html { result.html = h }
             if let t = d.text {
@@ -134,15 +239,16 @@ struct BodyCollector {
         return result
     }
 
-    private mutating func related(_ part: GmailPayloadPart) -> Display {
-        guard !part.parts.isEmpty else { return Display() }
+    private mutating func related<Node: PayloadPartNode>(_ part: Node,
+                                                         contentType ct: (type: String, params: [String: String])?) -> Display {
+        guard !part.childParts.isEmpty else { return Display() }
         var rootIndex = 0
-        if let start = contentType(part)?.params["start"] {
-            let wanted = start.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
-            if let i = part.parts.firstIndex(where: { contentID($0) == wanted }) { rootIndex = i }
+        if let start = ct?.params["start"] {
+            let wanted = start.trimmingCharacters(in: Self.angleBrackets)
+            if let i = part.childParts.firstIndex(where: { Self.contentID($0) == wanted }) { rootIndex = i }
         }
         var result = Display()
-        for (i, child) in part.parts.enumerated() {
+        for (i, child) in part.childParts.enumerated() {
             if i == rootIndex {
                 result = collect(child, inRelated: true)
             } else {
@@ -152,10 +258,10 @@ struct BodyCollector {
         return result
     }
 
-    private mutating func mixed(_ part: GmailPayloadPart) -> Display {
+    private mutating func mixed<Node: PayloadPartNode>(_ part: Node) -> Display {
         var result = Display()
         var haveBody = false
-        for child in part.parts {
+        for child in part.childParts {
             let d = collect(child, inRelated: false)
             if !haveBody {
                 if d.html != nil || d.text != nil { result = d; haveBody = true }
@@ -172,80 +278,104 @@ struct BodyCollector {
         return result
     }
 
-    private func isAttachment(_ part: GmailPayloadPart) -> Bool {
-        let disposition = header(part, "Content-Disposition")?.lowercased() ?? ""
-        if disposition.hasPrefix("attachment") { return true }
-        if let name = part.filename, !name.isEmpty { return true }
-        return false
-    }
-
-    private mutating func addAttachment(_ part: GmailPayloadPart, inRelated: Bool, defaultName: String? = nil) {
-        let disposition = header(part, "Content-Disposition")?.lowercased() ?? ""
-        let cid = contentID(part)
-        let inline = disposition.hasPrefix("inline") || (inRelated && cid != nil)
-        var name = part.filename ?? ""
+    private mutating func addAttachment<Node: PayloadPartNode>(
+        _ part: Node,
+        inRelated: Bool,
+        defaultName: String? = nil,
+        dispositionHeader: String?,
+        dispositionLower: String,
+        contentType resolvedCT: () -> (type: String, params: [String: String])?
+    ) {
+        let cid = Self.contentID(part)
+        let inline = dispositionLower.hasPrefix("inline") || (inRelated && cid != nil)
+        var name = part.filenameValue ?? ""
         if name.isEmpty {
-            name = header(part, "Content-Disposition").flatMap { ContentType.parse($0).params["filename"] }
+            name = dispositionHeader.flatMap { ContentType.parse($0).params["filename"] }
                 .map(HeaderDecoder.decode) ?? ""
         }
-        if name.isEmpty { name = contentType(part)?.params["name"].map(HeaderDecoder.decode) ?? "" }
-        if name.isEmpty, (part.mimeType ?? "").lowercased() == "message/rfc822",
-           let subject = embeddedSubject(part), !subject.isEmpty {
+        if name.isEmpty { name = resolvedCT()?.params["name"].map(HeaderDecoder.decode) ?? "" }
+        let mime = (part.mimeTypeValue ?? "application/octet-stream").lowercased()
+        if name.isEmpty, mime == "message/rfc822",
+           let subject = Self.embeddedSubject(part), !subject.isEmpty {
             name = Self.safeFileName(subject) + ".eml"
         }
         if name.isEmpty { name = defaultName ?? "" }
-        let mime = (part.mimeType ?? "application/octet-stream").lowercased()
-        let data = part.data.flatMap { Base64URL.decode($0) }
-        attachments.append(ParsedAttachment(partID: part.partID ?? "", filename: name, mimeType: mime,
-                                            size: part.size ?? data?.count ?? 0, contentID: cid, isInline: inline,
-                                            gmailAttachmentID: part.attachmentID, inlineData: data))
+        let data = decodeAttachmentData ? part.decodeBodyData().data : nil
+        let size = part.declaredSize ?? (decodeAttachmentData ? data?.count : part.decodedBodyByteCount()) ?? 0
+        attachments.append(ParsedAttachment(partID: part.partIDValue ?? "", filename: name, mimeType: mime,
+                                            size: size, contentID: cid, isInline: inline,
+                                            gmailAttachmentID: part.attachmentIDValue, inlineData: data))
     }
 
-    private mutating func decodeText(_ part: GmailPayloadPart) -> String? {
-        guard let encoded = part.data else {
-            if part.attachmentID != nil { warnings.append("body part stored as an attachment") }
-            return part.size == 0 ? "" : nil
+    private mutating func decodeText<Node: PayloadPartNode>(
+        _ part: Node,
+        contentType ct: (type: String, params: [String: String])?
+    ) -> String? {
+        let payload = part.decodeBodyData()
+        guard payload.present else {
+            if part.attachmentIDValue != nil { addWarning("body part stored as an attachment") }
+            return part.declaredSize == 0 ? "" : nil
         }
-        guard let bytes = Base64URL.decode(encoded) else {
-            warnings.append("body part is not base64url")
+        guard let bytes = payload.data else {
+            addWarning("body part is not base64url")
             return nil
         }
-        let decoded = CharsetDecoder.decode(bytes, declaredCharset: contentType(part)?.params["charset"])
-        if let warning = decoded.warning { warnings.append(warning) }
+        let decoded = CharsetDecoder.decode(bytes, declaredCharset: ct?.params["charset"])
+        if let warning = decoded.warning { addWarning(warning) }
         return decoded.text
     }
 
-    private func embeddedSubject(_ part: GmailPayloadPart) -> String? {
-        guard let encoded = part.data, let data = Base64URL.decode(String(encoded.prefix(64 * 1024 * 4 / 3 + 4))) else {
+    private static func embeddedSubject<Node: PayloadPartNode>(_ part: Node) -> String? {
+        guard let data = part.decodePrefixBytes(maxBytes: 64 * 1024), !data.isEmpty else {
             return nil
         }
-        let bytes = [UInt8](data.prefix(64 * 1024))
-        var state = RFC822.State()
-        let fields = RFC822.parseHeaders(bytes, 0, bytes.count, &state).fields
-        return RFC822.value(fields, "Subject").map { HeaderDecoder.decode($0) }
+        return data.withUnsafeBytes { raw in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            var state = RFC822.State()
+            let fields = RFC822.parseHeaders(bytes, 0, min(bytes.count, 64 * 1024), &state).fields
+            return RFC822.value(fields, "Subject").map { HeaderDecoder.decode($0) }
+        }
+    }
+
+    static func decodeBase64URLPrefix(_ encoded: String, maxDecodedBytes: Int) -> Data? {
+        guard maxDecodedBytes > 0 else { return Data() }
+        let maxChars = ((maxDecodedBytes + 2) / 3) * 4
+        if encoded.utf8.count <= maxChars {
+            return Base64URL.decode(encoded)
+        }
+        var prefix = [UInt8]()
+        prefix.reserveCapacity(maxChars)
+        for byte in encoded.utf8 {
+            if byte == UInt8(ascii: "=") { break }
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0B || byte == 0x0C || byte == 0x0D {
+                continue
+            }
+            prefix.append(byte)
+            if prefix.count == maxChars { break }
+        }
+        return Base64URL.decode(String(decoding: prefix, as: UTF8.self))
     }
 
     static func safeFileName(_ s: String) -> String {
-        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
-        let cleaned = String(String.UnicodeScalarView(s.unicodeScalars.map { bad.contains($0) ? "_" : $0 }.prefix(120)))
+        let cleaned = String(String.UnicodeScalarView(s.unicodeScalars.map { unsafeFileNameChars.contains($0) ? "_" : $0 }.prefix(120)))
         return cleaned.trimmingCharacters(in: .whitespaces)
     }
 
-    private func header(_ part: GmailPayloadPart, _ name: String) -> String? {
-        MIMEHeaders(fields: part.headers)[name]
+    private static func header<Node: PayloadPartNode>(_ part: Node, _ name: String) -> String? {
+        RFC822.value(part.headerFields, name)
     }
 
-    private func contentID(_ part: GmailPayloadPart) -> String? {
-        header(part, "Content-ID").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "<> \t")) }
+    private static func contentID<Node: PayloadPartNode>(_ part: Node) -> String? {
+        header(part, "Content-ID").map { $0.trimmingCharacters(in: Self.contentIDTrim) }
     }
 
-    private func partTextFormat(_ part: GmailPayloadPart) -> TextPartFormat {
-        guard let params = contentType(part)?.params,
+    private static func partTextFormat(_ ct: (type: String, params: [String: String])?) -> TextPartFormat {
+        guard let params = ct?.params,
               params["format"]?.trimmingCharacters(in: .whitespaces).lowercased() == "flowed" else { return .fixed }
         return .flowed(delSp: params["delsp"]?.trimmingCharacters(in: .whitespaces).lowercased() == "yes")
     }
 
-    private func contentType(_ part: GmailPayloadPart) -> (type: String, params: [String: String])? {
+    private static func contentType<Node: PayloadPartNode>(_ part: Node) -> (type: String, params: [String: String])? {
         header(part, "Content-Type").map(ContentType.parse)
     }
 
@@ -255,7 +385,17 @@ struct BodyCollector {
     }
 
     static func htmlEscape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        guard s.utf8.contains(where: { $0 == 0x26 || $0 == 0x3C || $0 == 0x3E }) else { return s }
+        var out = ""
+        out.reserveCapacity(s.utf8.count + 16)
+        for ch in s {
+            switch ch {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            default: out.append(ch)
+            }
+        }
+        return out
     }
 }

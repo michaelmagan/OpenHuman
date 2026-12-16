@@ -190,6 +190,46 @@ import Testing
         #expect(try h.ops([.pending, .inFlight, .failed]).isEmpty)
     }
 
+    @Test(arguments: [false, true])
+    func anAgentDraftWithALocalAttachmentStillRebuildsBeforeSending(fileRemoved: Bool) async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        defer { try? FileManager.default.removeItem(at: h.store.location.directory) }
+        let drainer = h.drainer(api: try h.client)
+        let pdf = Data("%PDF-1.4 synthetic agent attachment".utf8)
+        let id = try h.newDraft(origin: .cli, review: .pending, headers: Self.agentHeaders)
+        let folder = h.store.location.draftsDirectory.appendingPathComponent(id.rawValue, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try pdf.write(to: folder.appendingPathComponent("a.pdf"))
+        let attachment = DraftAttachment(localPath: "Drafts/\(id.rawValue)/a.pdf", filename: "synthetic.pdf",
+                                         mimeType: "application/pdf", size: pdf.count, isInline: false)
+        var content = Self.content("With attachment")
+        content.attachments = [attachment]
+        _ = try h.store.updateAgentDraft(id, content: content, agentNote: "attached")
+        try await h.upload(id, drainer: drainer)
+        if fileRemoved { try FileManager.default.removeItem(at: folder.appendingPathComponent("a.pdf")) }
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        if fileRemoved {
+            #expect(op.status == .failed && op.lastErrorCode == "attachment_missing")
+            #expect(await h.gmail.callCount(.updateDraft) == 0)
+            #expect(await h.gmail.callCount(.sendDraft) == 0)
+            #expect(try await h.sentOnGmail().isEmpty)
+        } else {
+            #expect(op.status == .succeeded)
+            #expect(await h.gmail.callCount(.updateDraft) == 1)
+            #expect(await h.gmail.callCount(.sendDraft) == 1)
+            #expect(try await h.sentOnGmail().count == 1)
+            let raw = try #require(h.uploads().last).raw
+            #expect(h.uploads().count == 2 && raw.contains(pdf.base64EncodedString()))
+            #expect(lines(raw, startingWith: "x-openhuman-").isEmpty)
+        }
+    }
+
     @Test func aScheduledDraftCarriesTheHeaderAndHiddenStampAndARescheduleSwapsIt() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let drainer = h.drainer(api: h.gmail)

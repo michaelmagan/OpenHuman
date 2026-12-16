@@ -3,6 +3,7 @@ import MailFakes
 import MailModel
 import OpenHumanAI
 import OpenHumanCore
+import Synchronization
 import Testing
 @testable import MailFeatures
 
@@ -105,6 +106,25 @@ import Testing
         #expect(retrieval.queryText == nil && retrieval.gmailQuery == nil && retrieval.otherThreads.isEmpty)
     }
 
+    @Test func thisConversationLoadsDetailOnceAndCapsBodyReadsToConversationWindow() async throws {
+        let thread = ThreadKey(account: Self.work, rowID: 99, gmailThreadID: GmailThreadID("long-99"))
+        let messages = (1...30).map { n in
+            MessageSummary(
+                id: MessageKey(account: Self.work, rowID: Int64(n), gmailMessageID: GmailMessageID("lm-\(n)")),
+                from: EmailAddress(name: "Dana", email: "dana@acme.example"), to: [], cc: [], bcc: [],
+                date: fixedNow.addingTimeInterval(Double(n) * 60), snippet: "snippet \(n)", isUnread: false,
+                attachments: [])
+        }
+        let detail = ConversationDetail(id: thread, subject: "Long planning", messages: messages)
+        let source = LongConversationSource(detail: detail)
+        let retrieval = try await MailAskRetriever(data: source, clock: TestClock())
+            .retrieve("what happened?", scope: .conversation(thread), plan: nil)
+        #expect(source.detailReads == 1, "threadDetail is loaded once, not twice")
+        #expect(source.bodyReads.count == MailAskRetriever.conversationMessages,
+                "only the conversation window's 20 bodies are read, not 30")
+        #expect(retrieval.candidates.count == MailAskRetriever.conversationMessages)
+    }
+
     @Test func aQuestionWithoutWordsSearchesNothing() async throws {
         let source = source()
         let retriever = MailAskRetriever(data: source, clock: TestClock())
@@ -175,5 +195,45 @@ import Testing
         #expect(source.bodyReads.count == MailAskRetriever.olderMailBodies, "at most 10 bodies fetched")
         #expect(retrieval.planLine.hasPrefix("Searched Gmail for “dentist appointment” · 12 conversations"))
         #expect(retrieval.gmailQuery == nil, "never offered twice")
+    }
+}
+
+private final class LongConversationSource: MailDataSource, Sendable {
+    private let detail: ConversationDetail
+    private let counts = Mutex<(details: Int, bodies: [MessageKey])>((0, []))
+
+    init(detail: ConversationDetail) {
+        self.detail = detail
+    }
+
+    var detailReads: Int { counts.withLock { $0.details } }
+    var bodyReads: [MessageKey] { counts.withLock { $0.bodies } }
+
+    func accounts() -> AsyncThrowingStream<[Account], Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield([Account(id: AskFixture.work, email: "robin@example.com", displayName: "Robin",
+                                        alias: "Work", health: .active)])
+            continuation.finish()
+        }
+    }
+
+    func threadWindow(_ location: MailLocation, account: AccountID, limit: Int)
+        -> AsyncThrowingStream<ThreadListWindow, Error> { AsyncThrowingStream { $0.finish() } }
+
+    func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> {
+        counts.withLock { $0.details += 1 }
+        let detail = self.detail
+        return AsyncThrowingStream { continuation in
+            continuation.yield(detail)
+            continuation.finish()
+        }
+    }
+
+    func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> {
+        counts.withLock { $0.bodies.append(key) }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(.available(MessageContent(html: nil, text: "Message \(key.rowID)")))
+            continuation.finish()
+        }
     }
 }

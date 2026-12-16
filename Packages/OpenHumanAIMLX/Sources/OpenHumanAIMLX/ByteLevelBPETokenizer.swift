@@ -189,14 +189,14 @@ public final class ByteLevelBPETokenizer: @unchecked Sendable {
             guard let token = tokens[id] else { continue }
             if addedTokens[token] != nil {
                 if skipSpecialTokens && specialIDs.contains(id) { continue }
-                bytes += Array(token.utf8)
+                bytes.append(contentsOf: token.utf8)
                 continue
             }
             for scalar in token.unicodeScalars {
                 if let byte = Self.scalarToByte[scalar] {
                     bytes.append(byte)
                 } else {
-                    bytes += Array(String(scalar).utf8)
+                    bytes.append(contentsOf: scalar.utf8)
                 }
             }
         }

@@ -29,6 +29,81 @@ import Testing
         #expect(Base64URL.decode("aGVs\nbG8") == Data("hello".utf8))
         #expect(Base64URL.decode("a") == nil)
     }
+
+    @Test func matchesPreviousDecoderForSeededASCIIInputs() {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-/_".utf8)
+        let whitespace: [UInt8] = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20]
+        let invalid: [UInt8] = [0x00, 0x21, 0x3f, 0x7f]
+        let padding = UInt8(ascii: "=")
+        var state: UInt64 = 0x42b8_f3d7_6ab5_31d9
+        func next(_ upperBound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1
+            return Int((state >> 32) % UInt64(upperBound))
+        }
+
+        for sample in 0..<5_000 {
+            var bytes = (0..<next(289)).map { _ in alphabet[next(alphabet.count)] }
+            if sample.isMultiple(of: 2) {
+                for _ in 0..<next(8) {
+                    bytes.insert(whitespace[next(whitespace.count)], at: next(bytes.count + 1))
+                }
+            }
+            if sample.isMultiple(of: 3) {
+                bytes.insert(padding, at: next(bytes.count + 1))
+            }
+            if sample.isMultiple(of: 5) {
+                bytes.append(contentsOf: repeatElement(padding, count: next(3) + 1))
+            }
+            if sample.isMultiple(of: 7) {
+                bytes.insert(invalid[next(invalid.count)], at: next(bytes.count + 1))
+            }
+            expectEquivalent(String(decoding: bytes, as: UTF8.self))
+        }
+    }
+
+    @Test func matchesPreviousDecoderAtASCIIAndPaddingBoundaries() {
+        for byte in UInt8(0)...127 {
+            expectEquivalent(String(decoding: [65, byte, 65, 65], as: UTF8.self))
+            expectEquivalent(String(decoding: [65, 65, 61, byte], as: UTF8.self))
+        }
+        for input in ["", "=", "A", "AB", "AAB", "_-", "__/", "AAAAA", "AA = invalid", "\t\r\n"] {
+            expectEquivalent(input)
+        }
+    }
+
+    @Test func rejectsNonASCIIWhitespaceBeforePadding() {
+        #expect(Base64URL.decode("Y\u{00a0}Q") == nil)
+        #expect(Base64URL.decodedCount("Y\u{00a0}Q") == nil)
+        #expect(Base64URL.decode("YQ=\u{00a0}") == Data("a".utf8))
+        #expect(Base64URL.decodedCount("YQ=\u{00a0}") == 1)
+    }
+
+    @Test func roundTripsThreeMiB() {
+        let bytes = Data((0..<(3 * 1024 * 1024)).map { UInt8(truncatingIfNeeded: $0 ^ ($0 >> 8)) })
+        let encoded = Base64URL.encode(bytes)
+        #expect(Base64URL.decode(encoded) == bytes)
+        #expect(Base64URL.decodedCount(encoded) == bytes.count)
+    }
+
+    private func expectEquivalent(_ input: String) {
+        let reference = previousDecode(input)
+        let actual = Base64URL.decode(input)
+        #expect(actual == reference, "input \(String(reflecting: input))")
+        #expect(Base64URL.decodedCount(input) == reference?.count, "input \(String(reflecting: input))")
+    }
+
+    private func previousDecode(_ string: String) -> Data? {
+        var s = String(string.unicodeScalars.filter { !CharacterSet.whitespacesAndNewlines.contains($0) })
+        s = s.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        s = String(s.prefix { $0 != "=" })
+        switch s.count % 4 {
+        case 1: return nil
+        case 2: s += "=="
+        case 3: s += "="
+        default: break
+        }
+        return Data(base64Encoded: s)
+    }
 }
 
 @Suite struct RedactionTests {

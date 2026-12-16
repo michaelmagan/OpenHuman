@@ -3,79 +3,97 @@ import Foundation
 extension DefaultAIFeatures {
     public func askInbox(_ question: String, candidates: [AIMessageInput]) -> AsyncThrowingStream<AskInboxEvent, Error> {
         eventStream { continuation in
-            let candidates = Array(candidates.prefix(AIPolicy.askInboxMaxCandidates))
-            let engine = try await self.resolveModel(
-                .askInbox, trigger: .user, accountKeys: candidates.map(\.accountKey), threadKey: nil)
-            let question = String(question.prefix(AIPolicy.userInstructionCharacterCap))
-            let keywords = ExcerptWindow.keywords(in: question)
-            let trusted = [
-                TrustedPart(kind: .userQuestion, text: question), TrustedPart(kind: .today, text: self.today()),
-            ]
-            var started = false
-            var emitted = false
-            try await self.withOverflowRetry(emitted: { emitted }) { shrink in
-                let nonce = self.makeNonce()
-                let sizing = try await self.prepare(
-                    .askInbox, engine: engine, nonce: nonce, trusted: trusted, untrusted: [],
-                    output: .text(maxTokens: AIPolicy.generationMinimumOutputTokens), shrink: shrink)
-                let limit = Int(Double(sizing.budget) * AIPolicy.askInboxInputBudgetFraction)
-                let width = await self.askExcerptWidth(candidates, keywords: keywords, engine: engine, nonce: nonce,
-                                                       limit: limit)
-                var parts: [UntrustedPart] = []
-                var included = Set<String>()
+            try await self.produceAskInbox(question, candidates: candidates) { _ = continuation.yield($0) }
+        }
+    }
+
+    func produceAskInbox(
+        _ question: String, candidates: [AIMessageInput], emit: ((AskInboxEvent) -> Void)? = nil
+    ) async throws {
+        let candidates = Array(candidates.prefix(AIPolicy.askInboxMaxCandidates))
+        let engine = try await resolveModel(
+            .askInbox, trigger: .user, accountKeys: candidates.map(\.accountKey), threadKey: nil)
+        let question = String(question.prefix(AIPolicy.userInstructionCharacterCap))
+        let keywords = ExcerptWindow.keywords(in: question)
+        let trusted = [
+            TrustedPart(kind: .userQuestion, text: question), TrustedPart(kind: .today, text: today()),
+        ]
+        var started = false
+        var emitted = false
+        try await withOverflowRetry(emitted: { emitted }) { shrink in
+            let nonce = makeNonce()
+            let sizing = try await prepare(
+                .askInbox, engine: engine, nonce: nonce, trusted: trusted, untrusted: [],
+                output: .text(maxTokens: AIPolicy.generationMinimumOutputTokens), shrink: shrink)
+            let limit = Int(Double(sizing.budget) * AIPolicy.askInboxInputBudgetFraction)
+            let selection = try await askExcerptWidth(
+                candidates, keywords: keywords, engine: engine, nonce: nonce, limit: limit)
+            var parts: [UntrustedPart]
+            var included: Set<String>
+            var untrustedTokens: Int
+            if let allParts = selection.allParts, let allTokens = selection.allTokens {
+                parts = allParts
+                included = Set(candidates.map(\.messageKey))
+                untrustedTokens = allTokens
+            } else {
+                parts = []
+                included = []
+                untrustedTokens = 0
                 for candidate in candidates {
-                    let candidateParts = self.askParts(candidate, keywords: keywords, width: width)
-                    if await engine.tokens(of: parts + candidateParts, nonce: nonce) <= limit {
+                    try Task.checkCancellation()
+                    let candidateParts = askParts(candidate, keywords: keywords, width: selection.width)
+                    let candidateTokens = await engine.tokens(of: parts + candidateParts, nonce: nonce)
+                    try Task.checkCancellation()
+                    if candidateTokens <= limit {
                         parts += candidateParts
                         included.insert(candidate.messageKey)
+                        untrustedTokens = candidateTokens
                     }
                 }
-                if parts.isEmpty, let first = candidates.first {
-                    let alone = await engine.tokens(of: [self.senderPart(first)], nonce: nonce)
-                    throw AIError.contextOverflow(counted: alone, limit: limit)
-                }
-                let inputTokens = sizing.fixedTokens + (await engine.tokens(of: parts, nonce: nonce))
-                let output = OutputSpec.text(
-                    maxTokens: AIPolicy.generationOutputBudget(
-                        contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
-                let prepared = try await self.prepare(
-                    .askInbox, engine: engine, nonce: nonce, trusted: trusted, untrusted: parts, output: output,
-                    shrink: 1)
-                let used = try await self.requireFits(prepared, engine: engine)
-                if !started {
-                    continuation.yield(.started(engine.provenance(prepared)))
-                    started = true
-                }
-                var scaffolding = PromptScaffoldingFilter(nonce: nonce)
-                var sources = SourcesLineFilter()
-                var capper = StreamCapper(maxTokens: output.maxTokens)
-                let outcome = try await self.run(prepared, engine: engine, untrustedTokens: used) { delta in
-                    let shown = capper.accept(sources.feed(scaffolding.feed(delta)))
-                    if !shown.isEmpty {
-                        emitted = true
-                        continuation.yield(.textDelta(shown))
-                    }
-                    return true
-                }
-                let tail = capper.accept(sources.feed(scaffolding.finish()) + sources.finish())
-                if !tail.isEmpty { continuation.yield(.textDelta(tail)) }
-                let citations = OutputGuard.filterCitations(sources.cited, allowed: included)
-                continuation.yield(.citations(citations))
-                // Why: the warning is about the emails searched, never about prompt text the model wrote back
-                let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
-                var steps: [AITraceStep] = []
-                if scaffolding.removedAny { steps.append(AITraceStep(.promptTagsRemoved)) }
-                if outcome.text.range(of: SourcesLineFilter.marker, options: .caseInsensitive) != nil {
-                    steps.append(AITraceStep(.sourcesLineRemoved))
-                }
-                if citations.count < sources.cited.count {
-                    steps.append(AITraceStep(.citationsFiltered, detail: "\(sources.cited.count - citations.count)"))
-                }
-                if capper.truncated { steps.append(AITraceStep(.stoppedAtOutputLimit)) }
-                if suspicious { steps.append(AITraceStep(.flaggedSuspicious)) }
-                await self.amendTrace(prepared, finalText: capper.text, steps: steps)
-                continuation.yield(.completed(outcome.report(suspicious: suspicious, truncated: capper.truncated)))
             }
+            if parts.isEmpty, let first = candidates.first {
+                let alone = await engine.tokens(of: [senderPart(first)], nonce: nonce)
+                throw AIError.contextOverflow(counted: alone, limit: limit)
+            }
+            let inputTokens = sizing.fixedTokens + untrustedTokens
+            let output = OutputSpec.text(
+                maxTokens: AIPolicy.generationOutputBudget(
+                    contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
+            let prepared = try rebudget(sizing, engine: engine, untrusted: parts, output: output, shrink: 1)
+            let used = try checkFits(untrustedTokens, budget: prepared.budget)
+            if !started {
+                emit?(.started(engine.provenance(prepared)))
+                started = true
+            }
+            var scaffolding = PromptScaffoldingFilter(nonce: nonce)
+            var sources = SourcesLineFilter()
+            var capper = StreamCapper(maxTokens: output.maxTokens)
+            let outcome = try await run(prepared, engine: engine, untrustedTokens: used) { delta in
+                let shown = capper.accept(sources.feed(scaffolding.feed(delta)))
+                if !shown.isEmpty {
+                    emitted = true
+                    emit?(.textDelta(shown))
+                }
+                return true
+            }
+            let tail = capper.accept(sources.feed(scaffolding.finish()) + sources.finish())
+            if !tail.isEmpty { emit?(.textDelta(tail)) }
+            let citations = OutputGuard.filterCitations(sources.cited, allowed: included)
+            emit?(.citations(citations))
+            // Why: the warning is about the emails searched, never about prompt text the model wrote back
+            let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
+            var steps: [AITraceStep] = []
+            if scaffolding.removedAny { steps.append(AITraceStep(.promptTagsRemoved)) }
+            if outcome.text.range(of: SourcesLineFilter.marker, options: .caseInsensitive) != nil {
+                steps.append(AITraceStep(.sourcesLineRemoved))
+            }
+            if citations.count < sources.cited.count {
+                steps.append(AITraceStep(.citationsFiltered, detail: "\(sources.cited.count - citations.count)"))
+            }
+            if capper.truncated { steps.append(AITraceStep(.stoppedAtOutputLimit)) }
+            if suspicious { steps.append(AITraceStep(.flaggedSuspicious)) }
+            await amendTrace(prepared, finalText: capper.text, steps: steps)
+            emit?(.completed(outcome.report(suspicious: suspicious, truncated: capper.truncated)))
         }
     }
 
@@ -94,23 +112,36 @@ extension DefaultAIFeatures {
     }
 
     func askExcerptWidth(_ candidates: [AIMessageInput], keywords: [String], engine: Engine, nonce: String, limit: Int)
-        async -> Int
+        async throws -> (width: Int, allParts: [UntrustedPart]?, allTokens: Int?)
     {
+        try Task.checkCancellation()
         let floor = AIPolicy.askInboxExcerptCharacters
-        let longest = candidates.map(\.bodyText.count).max() ?? 0
-        guard longest > floor else { return floor }
-        func fits(_ width: Int) async -> Bool {
+        guard !candidates.isEmpty else { return (floor, [], 0) }
+        func measure(_ width: Int) async throws -> (parts: [UntrustedPart], tokens: Int)? {
+            try Task.checkCancellation()
             let parts = candidates.flatMap { askParts($0, keywords: keywords, width: width) }
-            return await engine.tokens(of: parts, nonce: nonce) <= limit
+            let tokens = await engine.tokens(of: parts, nonce: nonce)
+            try Task.checkCancellation()
+            return tokens <= limit ? (parts, tokens) : nil
         }
-        if await fits(longest) { return longest }
-        guard await fits(floor) else { return floor }
+        let longest = candidates.map(\.bodyText.count).max() ?? 0
+        guard longest > floor else {
+            if let fit = try await measure(floor) { return (floor, fit.parts, fit.tokens) }
+            return (floor, nil, nil)
+        }
+        if let fit = try await measure(longest) { return (longest, fit.parts, fit.tokens) }
+        guard var best = try await measure(floor) else { return (floor, nil, nil) }
         var low = floor
         var high = longest
         while high - low > AIPolicy.askInboxExcerptStep {
             let middle = (low + high) / 2
-            if await fits(middle) { low = middle } else { high = middle }
+            if let fit = try await measure(middle) {
+                low = middle
+                best = fit
+            } else {
+                high = middle
+            }
         }
-        return low
+        return (low, best.parts, best.tokens)
     }
 }

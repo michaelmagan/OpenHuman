@@ -97,6 +97,11 @@ final class MessageContainerView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    isolated deinit {
+        loadingTimer?.invalidate()
+        loadingTimer = nil
+    }
+
     var isExpanded: Bool { shownExpanded == true }
     var isFocused: Bool { focused }
 
@@ -434,6 +439,7 @@ final class MessageContainerView: NSView {
     private func setBody(_ body: ReaderModel.BodyState, quotesExpanded: Bool) {
         guard let controller else { return }
         loadingTimer?.invalidate()
+        loadingTimer = nil
         note.isHidden = true
         if case .rendered(.html(let rendered)) = body {
             plainBody?.removeFromSuperview()
@@ -456,6 +462,11 @@ final class MessageContainerView: NSView {
                 htmlBody = html
                 let key = key
                 html.onToggleQuotes = { [weak controller] in controller?.model?.toggleQuotedText(key) }
+                html.onContentFailed = { [weak self] in
+                    guard let self else { return }
+                    self.recycleBody()
+                    self.place([readerLabel("Couldn't show this message.", self.theme.typeBody, self.theme.textDanger)])
+                }
                 place([html])
             }
             let shown = html.show(rendered, imagesAllowed: message?.imagesShown != nil, inline: inlineSource(controller),
@@ -537,6 +548,7 @@ final class MessageContainerView: NSView {
     func recycle() {
         recycleBody()
         loadingTimer?.invalidate()
+        loadingTimer = nil
     }
 
     private func recycleBody() {
@@ -631,6 +643,7 @@ final class HTMLBodyView: NSView {
     private var bottom: NSLayoutConstraint?
     private(set) var quotesExpanded = false
     var onToggleQuotes: (() -> Void)?
+    var onContentFailed: (() -> Void)?
 
     init(controller: ReaderViewController) {
         self.controller = controller
@@ -659,6 +672,7 @@ final class HTMLBodyView: NSView {
         view.owner = controller
         view.inlineParts = inline
         view.onToggleQuotes = { [weak self] in self?.onToggleQuotes?() }
+        view.onContentFailed = { [weak self] in self?.onContentFailed?() }
         self.quotesExpanded = quotesExpanded
         addSubview(view)
         NSLayoutConstraint.activate([
@@ -724,8 +738,12 @@ final class HTMLBodyView: NSView {
     }
 
     func recycleAll() {
-        guard let pool = controller?.webKit.pool else { return }
-        for view in [current, incoming].compactMap({ $0 }) { pool.recycle(view) }
+        let views = [current, incoming].compactMap { $0 }
+        if let pool = controller?.webKit.pool {
+            views.forEach { pool.recycle($0) }
+        } else {
+            views.forEach { $0.discard() }
+        }
         current = nil
         incoming = nil
         bottom = nil

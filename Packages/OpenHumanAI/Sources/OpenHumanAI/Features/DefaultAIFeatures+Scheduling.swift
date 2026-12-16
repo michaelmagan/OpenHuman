@@ -160,15 +160,21 @@ extension DefaultAIFeatures {
                                              untrusted: [subjectPart(input.thread)] + earlier + latest, output: output,
                                              shrink: shrink)
             var kept = earlier
-            while !kept.isEmpty, await engine.tokens(of: prepared.request.untrusted, nonce: nonce) > prepared.budget {
+            var used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
+            while !kept.isEmpty, used > prepared.budget {
                 kept.removeFirst(min(2, kept.count))
                 prepared.request.untrusted = [subjectPart(input.thread)] + kept + latest
+                used = await engine.tokens(of: prepared.request.untrusted, nonce: nonce)
             }
             for example in style {
-                let fits = await engine.tokens(of: prepared.request.untrusted + [example], nonce: nonce) <= prepared.budget
-                if fits { prepared.request.untrusted.append(example) }
+                let candidate = prepared.request.untrusted + [example]
+                let candidateTokens = await engine.tokens(of: candidate, nonce: nonce)
+                if candidateTokens <= prepared.budget {
+                    prepared.request.untrusted = candidate
+                    used = candidateTokens
+                }
             }
-            let used = try await requireFits(prepared, engine: engine)
+            used = try checkFits(used, budget: prepared.budget)
             let suspicious = InjectionSignal.inSource(prepared.request.untrusted)
             var body = ""
             for attempt in 0..<Self.writingAttempts {

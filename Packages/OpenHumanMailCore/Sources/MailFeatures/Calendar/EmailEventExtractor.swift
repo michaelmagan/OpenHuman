@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct EmailEventFacts: Sendable, Hashable {
     public var start: Date
@@ -186,7 +187,8 @@ public enum EmailEventExtractor {
                 return h * 60 + m
             }
             func zone(after match: NSTextCheckingResult) -> String? {
-                let tail = String(line[Range(match.range, in: line)!.upperBound...])
+                guard let matchRange = Range(match.range, in: line) else { return nil }
+                let tail = String(line[matchRange.upperBound...])
                 guard let z = zoneAfter.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
                       let r = Range(z.range(at: 1), in: tail) else { return nil }
                 return String(tail[r]).uppercased()
@@ -227,6 +229,39 @@ public enum EmailEventExtractor {
     private static let labelAlone = regex("^(?:location|where|venue|address)\\s*:?$")
     private static let notVenue = regex("add\\s+to\\s+calendar|view\\s+map|guest\\s+list|rsvp|view\\s+guest|get\\s+directions|^\\W*$")
 
+    private static let commaSpaceTrim = CharacterSet(charactersIn: ", ")
+    private static let jsonLDScript = try? NSRegularExpression(
+        pattern: "<script[^>]*ld\\+json[^>]*>(.*?)</script>",
+        options: [.caseInsensitive, .dotMatchesLineSeparators]
+    )
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let englishLocale = Locale(identifier: "en_US")
+    private static let gmtZone = TimeZone(secondsFromGMT: 0) ?? .gmt
+
+    private struct ISOFormatters {
+        let internet: ISO8601DateFormatter
+        let fractional: ISO8601DateFormatter
+        let local: DateFormatter
+
+        init() {
+            internet = ISO8601DateFormatter()
+            internet.formatOptions = [.withInternetDateTime]
+            fractional = ISO8601DateFormatter()
+            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            local = DateFormatter()
+            local.locale = EmailEventExtractor.posixLocale
+        }
+    }
+
+    private struct ProvenanceKey: Hashable, Sendable {
+        let template: String
+        let timeZoneID: String
+    }
+
+    private static let isoFormatters = Mutex<ISOFormatters?>(nil)
+    private static let icsFormatter = Mutex<DateFormatter?>(nil)
+    private static let provenanceFormatters = Mutex<[ProvenanceKey: DateFormatter]>([:])
+
     private static func matches(_ re: NSRegularExpression, _ line: String) -> Bool {
         re.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) != nil
     }
@@ -245,7 +280,7 @@ public enum EmailEventExtractor {
         for (i, line) in lines.enumerated() {
             if matches(oneLineAddress, line) { return venue(before: i, in: lines).map { "\($0), \(line)" } ?? line }
             guard matches(streetLine, line) else { continue }
-            var parts = [line.trimmingCharacters(in: CharacterSet(charactersIn: ", "))]
+            var parts = [line.trimmingCharacters(in: commaSpaceTrim)]
             if i + 1 < lines.count, matches(cityLine, lines[i + 1]) { parts.append(lines[i + 1]) }
             if let name = venue(before: i, in: lines) { parts.insert(name, at: 0) }
             return parts.joined(separator: ", ")
@@ -262,10 +297,8 @@ public enum EmailEventExtractor {
     }
 
     private static func jsonLDEvent(in html: String, timeZone: TimeZone) -> EmailEventFacts? {
-        let scripts = regex("<script[^>]*ld\\+json[^>]*>(.*?)</script>", ignoreCase: true)
+        guard let dotAll = jsonLDScript else { return nil }
         let whole = NSRange(html.startIndex..., in: html)
-        let dotAll = (try? NSRegularExpression(pattern: scripts.pattern, options: [.caseInsensitive, .dotMatchesLineSeparators]))
-            ?? scripts
         for match in dotAll.matches(in: html, range: whole) {
             guard let r = Range(match.range(at: 1), in: html), let data = String(html[r]).data(using: .utf8),
                   let json = try? JSONSerialization.jsonObject(with: data), let event = findEvent(json) else { continue }
@@ -307,19 +340,18 @@ public enum EmailEventExtractor {
     }
 
     private static func parseISO(_ text: String, _ zone: TimeZone) -> (Date, Bool)? {
-        let iso = ISO8601DateFormatter()
-        for options: ISO8601DateFormatter.Options in [[.withInternetDateTime], [.withInternetDateTime, .withFractionalSeconds]] {
-            iso.formatOptions = options
-            if let date = iso.date(from: text) { return (date, true) }
+        isoFormatters.withLock { cached in
+            if cached == nil { cached = ISOFormatters() }
+            guard let formatters = cached else { return nil }
+            if let date = formatters.internet.date(from: text) { return (date, true) }
+            if let date = formatters.fractional.date(from: text) { return (date, true) }
+            formatters.local.timeZone = zone
+            for (format, timed) in [("yyyy-MM-dd'T'HH:mm:ss", true), ("yyyy-MM-dd'T'HH:mm", true), ("yyyy-MM-dd", false)] {
+                formatters.local.dateFormat = format
+                if let date = formatters.local.date(from: text) { return (date, timed) }
+            }
+            return nil
         }
-        let local = DateFormatter()
-        local.locale = Locale(identifier: "en_US_POSIX")
-        local.timeZone = zone
-        for (format, timed) in [("yyyy-MM-dd'T'HH:mm:ss", true), ("yyyy-MM-dd'T'HH:mm", true), ("yyyy-MM-dd", false)] {
-            local.dateFormat = format
-            if let date = local.date(from: text) { return (date, timed) }
-        }
-        return nil
     }
 
     private static func icsEvent(in text: String, timeZone: TimeZone) -> EmailEventFacts? {
@@ -351,41 +383,58 @@ public enum EmailEventExtractor {
     }
 
     private static func parseICS(_ value: String, _ zone: TimeZone) -> (Date, Bool)? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
         let text = value.trimmingCharacters(in: .whitespaces)
-        if text.hasSuffix("Z") {
-            formatter.timeZone = TimeZone(secondsFromGMT: 0)
-            formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-            return formatter.date(from: text).map { ($0, true) }
+        return icsFormatter.withLock { cached in
+            if cached == nil {
+                let created = DateFormatter()
+                created.locale = posixLocale
+                cached = created
+            }
+            guard let formatter = cached else { return nil }
+            if text.hasSuffix("Z") {
+                formatter.timeZone = gmtZone
+                formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+                return formatter.date(from: text).map { ($0, true) }
+            }
+            formatter.timeZone = zone
+            for (format, timed) in [("yyyyMMdd'T'HHmmss", true), ("yyyyMMdd", false)] {
+                formatter.dateFormat = format
+                if let date = formatter.date(from: text) { return (date, timed) }
+            }
+            return nil
         }
-        formatter.timeZone = zone
-        for (format, timed) in [("yyyyMMdd'T'HHmmss", true), ("yyyyMMdd", false)] {
-            formatter.dateFormat = format
-            if let date = formatter.date(from: text) { return (date, timed) }
-        }
-        return nil
     }
 
     private enum Source { case words, markup }
+
+    private static func formatProvenance(_ date: Date, template: String, zone: TimeZone) -> String {
+        let key = ProvenanceKey(template: template, timeZoneID: zone.identifier)
+        return provenanceFormatters.withLock { cache in
+            if cache[key] == nil {
+                let created = DateFormatter()
+                created.locale = englishLocale
+                created.timeZone = zone
+                created.setLocalizedDateFormatFromTemplate(template)
+                if cache.count >= 64 { cache.removeAll(keepingCapacity: true) }
+                cache[key] = created
+            }
+            return cache[key]?.string(from: date) ?? ""
+        }
+    }
 
     private static func provenance(_ facts: EmailEventFacts, timeZone: TimeZone, now: Date, source: Source,
                                    weekdayMismatch: Bool = false) -> String {
         let prefix = source == .words ? String(localized: "From the email:") : String(localized: "From the email's event details:")
         let abbreviation = facts.zoneAbbreviation
         let writtenZone = abbreviation.flatMap { zone(forAbbreviation: $0) } ?? timeZone
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.timeZone = writtenZone
         let calendar = CalendarDateMentions.calendar(writtenZone)
         let year = calendar.component(.year, from: facts.start) != calendar.component(.year, from: now) ? " y" : ""
-        formatter.setLocalizedDateFormatFromTemplate(facts.hasTime ? "EEE MMM d\(year) h:mm a" : "EEE MMM d\(year)")
-        var text = "\(prefix) \(formatter.string(from: facts.start))"
+        let template = facts.hasTime ? "EEE MMM d\(year) h:mm a" : "EEE MMM d\(year)"
+        var text = "\(prefix) \(formatProvenance(facts.start, template: template, zone: writtenZone))"
         if let abbreviation { text += " \(abbreviation)" }
         if facts.hasTime, writtenZone.secondsFromGMT(for: facts.start) != timeZone.secondsFromGMT(for: facts.start) {
-            formatter.timeZone = timeZone
-            formatter.setLocalizedDateFormatFromTemplate("h:mm a")
-            text += " = \(formatter.string(from: facts.start)) \(timeZone.localizedName(for: .shortStandard, locale: Locale(identifier: "en_US")) ?? timeZone.identifier)"
+            let localTime = formatProvenance(facts.start, template: "h:mm a", zone: timeZone)
+            text += " = \(localTime) \(timeZone.localizedName(for: .shortStandard, locale: englishLocale) ?? timeZone.identifier)"
         }
         if weekdayMismatch { text += " " + String(localized: "(the weekday in the email does not match)") }
         return text

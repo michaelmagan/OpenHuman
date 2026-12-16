@@ -28,14 +28,22 @@ extension MailStore: OperationQueueStoring {
                   AND \(Self.notBehindAnOlderOp)
                 ORDER BY o.op_id LIMIT ?
                 """, arguments: [account.rawValue, t, t, max(limit, 0)])
-            for id in ids {
-                try db.execute(sql: """
+            guard !ids.isEmpty else { return [] }
+            var claimed: [OperationItem] = []
+            claimed.reserveCapacity(ids.count)
+            for start in stride(from: 0, to: ids.count, by: 500) {
+                let chunk = ids[start..<min(start + 500, ids.count)]
+                let idsJSON = SQLJSON.int64Array(chunk)
+                try db.cached("""
                     UPDATE pending_operations
                     SET status = 'in_flight', claimed_by = ?, claimed_at = COALESCE(claimed_at, ?), updated_at = ?
-                    WHERE op_id = ?
-                    """, arguments: [ownerID, t, t, id])
+                    WHERE op_id IN (SELECT value FROM json_each(?))
+                    """).execute(arguments: [ownerID, t, t, idsJSON])
+                claimed += try Row.fetchAll(db.cached("""
+                    SELECT * FROM pending_operations WHERE op_id IN (SELECT value FROM json_each(?)) ORDER BY op_id
+                    """), arguments: [idsJSON]).map(Self.operationItem)
             }
-            return try ids.compactMap { try Self.operationItem(id: $0, in: db) }
+            return claimed
         }
     }
 
@@ -60,61 +68,47 @@ extension MailStore: OperationQueueStoring {
             break
         }
         let finishedDraft = try write { db -> String? in
-            guard let op = try Self.operationItem(id: id.rawValue, in: db) else {
-                throw StoreError.notFound("operation \(id.rawValue)")
-            }
-            guard op.status == .inFlight || op.status == .pending else {
-                throw StoreError.conflict("operation \(id.rawValue) is already \(op.status.rawValue)")
-            }
             var mids = Set<Int64>(), tids = Set<Int64>()
-            var finished: String?
-            var answered: [(mid: Int64, labels: Set<String>)] = []
-            switch outcome {
-            case .labelsApplied:
-                // Fold the op's delta into server_label_ids so effective labels never revert while the history poll catches up
-                guard [.modifyLabels, .trash, .untrash].contains(op.kind) else { throw Self.mismatch(op, outcome) }
-                try Self.fold(op, returned: [], mids: &mids, tids: &tids, answered: &answered, in: db)
-            case let .messagesReturned(messages):
-                guard [.modifyLabels, .trash, .untrash].contains(op.kind) else { throw Self.mismatch(op, outcome) }
-                try Self.fold(op, returned: messages, mids: &mids, tids: &tids, answered: &answered, in: db)
-            case let .draftSaved(gmailDraftID, gmailMessageID, version, gmailThreadID):
-                guard case let .upsertDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
-                tids.formUnion(try Self.draftSaved(draftID, gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
-                                                   gmailThreadID: gmailThreadID, version: version, origin: op.origin,
-                                                   in: db))
-            case .draftDeleted:
-                guard case let .deleteDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
-                tids.formUnion(try Self.draftDeleted(draftID, account: op.accountID.rawValue, in: db))
-            case let .sent(message):
-                guard case let .sendDraft(draftID) = op.payload else { throw Self.mismatch(op, outcome) }
-                let tid = try Int64.fetchOne(db, sql: "SELECT tid FROM messages WHERE account_id = ? AND gmail_message_id = ?",
-                                             arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue])
-                let old = try Int64.fetchOne(db, sql: "SELECT tid FROM drafts WHERE draft_uuid = ?", arguments: [draftID.rawValue])
-                try db.execute(sql: """
-                    UPDATE drafts SET state = 'sent', last_error = NULL, tid = COALESCE(?, tid),
-                        gmail_thread_id = ?, updated_at = ? WHERE draft_uuid = ?
-                    """, arguments: [tid, message.gmailThreadID.rawValue, nowMillis(), draftID.rawValue])
-                for t in [tid, old].compactMap({ $0 }) { tids.insert(t) }
-                finished = draftID.rawValue
-            case .labelCreated, .labelRenamed, .labelDeleted:
-                break
-            }
-            for r in try Self.linkedMessages(op: id.rawValue, in: db) { mids.insert(r.mid); tids.insert(r.tid) }
-            try db.execute(sql: """
-                UPDATE pending_operations SET status = 'succeeded', claimed_by = NULL, updated_at = ? WHERE op_id = ?
-                """, arguments: [nowMillis(), id.rawValue])
-            if EchoGuard.kinds.contains(op.kind) {
-                for copy in answered {
-                    try EchoGuard.snapshot(mid: copy.mid, account: op.accountID.rawValue, labels: copy.labels, in: db)
-                }
-            } else {
-                try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id.rawValue])
-            }
+            let finished = try Self.recordCompletion(id, outcome: outcome, mids: &mids, tids: &tids, in: db)
             try LabelOverlay.recompute(mids: mids, in: db)
             try ThreadAggregator.refresh(tids: tids, in: db)
             return finished
         }
         if let finishedDraft { removeDraftDirectory(finishedDraft) }
+    }
+
+    /// Completes operations that share one outcome, such as a coalesced group of label changes, in one write
+    /// transaction instead of one per operation. Each operation is checked and recorded on its own, so one that is
+    /// missing or already finished fails alone. Returns the error for each operation that was not completed.
+    public func completeOperations(_ ids: [OperationID], outcome: OperationOutcome) -> [OperationID: any Error] {
+        guard ids.count > 1, Self.completesTogether(outcome) else { return completeEach(ids, outcome: outcome) }
+        do {
+            return try write { db in
+                var mids = Set<Int64>(), tids = Set<Int64>()
+                var errors: [OperationID: any Error] = [:]
+                for id in ids {
+                    var opMids = Set<Int64>(), opTids = Set<Int64>()
+                    do {
+                        try db.inSavepoint {
+                            _ = try Self.recordCompletion(id, outcome: outcome, mids: &opMids, tids: &opTids, in: db)
+                            return .commit
+                        }
+                        mids.formUnion(opMids)
+                        tids.formUnion(opTids)
+                    } catch let error as StoreError {
+                        errors[id] = error
+                    }
+                }
+                // Why: both derive their rows from the current state of each message and thread, so one pass after
+                // every operation is recorded ends in the same state as one pass after each operation
+                try LabelOverlay.recompute(mids: mids, in: db)
+                try ThreadAggregator.refresh(tids: tids, in: db)
+                return errors
+            }
+        } catch {
+            // Why: a database error rolled back the whole batch; one transaction per operation keeps the old isolation
+            return completeEach(ids, outcome: outcome)
+        }
     }
 
     public func fail(_ id: OperationID, code: String, message: String, retryAt: Date?) throws {
@@ -231,6 +225,80 @@ extension MailStore {
         return op
     }
 
+    // Outcomes whose completion writes only rows of this store; the others first write a label or a sent copy
+    static func completesTogether(_ outcome: OperationOutcome) -> Bool {
+        switch outcome {
+        case .labelsApplied, .messagesReturned: true
+        case .draftSaved, .draftDeleted, .sent, .labelCreated, .labelRenamed, .labelDeleted: false
+        }
+    }
+
+    func completeEach(_ ids: [OperationID], outcome: OperationOutcome) -> [OperationID: any Error] {
+        var errors: [OperationID: any Error] = [:]
+        for id in ids {
+            do { try complete(id, outcome: outcome) } catch { errors[id] = error }
+        }
+        return errors
+    }
+
+    // Records one completion; the caller recomputes the overlay of `mids` and the threads in `tids`
+    static func recordCompletion(_ id: OperationID, outcome: OperationOutcome, mids: inout Set<Int64>,
+                                 tids: inout Set<Int64>, in db: Database) throws -> String? {
+        guard let op = try Self.operationItem(id: id.rawValue, in: db) else {
+            throw StoreError.notFound("operation \(id.rawValue)")
+        }
+        guard op.status == .inFlight || op.status == .pending else {
+            throw StoreError.conflict("operation \(id.rawValue) is already \(op.status.rawValue)")
+        }
+        var finished: String?
+        var answered: [(mid: Int64, labels: Set<String>)] = []
+        switch outcome {
+        case .labelsApplied:
+            // Fold the op's delta into server_label_ids so effective labels never revert while the history poll catches up
+            guard [.modifyLabels, .trash, .untrash].contains(op.kind) else { throw Self.mismatch(op, outcome) }
+            try Self.fold(op, returned: [], mids: &mids, tids: &tids, answered: &answered, in: db)
+        case let .messagesReturned(messages):
+            guard [.modifyLabels, .trash, .untrash].contains(op.kind) else { throw Self.mismatch(op, outcome) }
+            try Self.fold(op, returned: messages, mids: &mids, tids: &tids, answered: &answered, in: db)
+        case let .draftSaved(gmailDraftID, gmailMessageID, version, gmailThreadID):
+            guard case let .upsertDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
+            tids.formUnion(try Self.draftSaved(draftID, gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
+                                               gmailThreadID: gmailThreadID, version: version, origin: op.origin,
+                                               in: db))
+        case .draftDeleted:
+            guard case let .deleteDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
+            tids.formUnion(try Self.draftDeleted(draftID, account: op.accountID.rawValue, in: db))
+        case let .sent(message):
+            guard case let .sendDraft(draftID) = op.payload else { throw Self.mismatch(op, outcome) }
+            let tid = try Int64.fetchOne(db, sql: "SELECT tid FROM messages WHERE account_id = ? AND gmail_message_id = ?",
+                                         arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue])
+            let old = try Int64.fetchOne(db, sql: "SELECT tid FROM drafts WHERE draft_uuid = ?", arguments: [draftID.rawValue])
+            try db.execute(sql: """
+                UPDATE drafts SET state = 'sent', last_error = NULL, tid = COALESCE(?, tid),
+                    gmail_thread_id = ?, updated_at = ? WHERE draft_uuid = ?
+                """, arguments: [tid, message.gmailThreadID.rawValue, nowMillis(), draftID.rawValue])
+            for t in [tid, old].compactMap({ $0 }) { tids.insert(t) }
+            finished = draftID.rawValue
+        case .labelCreated, .labelRenamed, .labelDeleted:
+            break
+        }
+        for r in try Self.linkedMessages(op: id.rawValue, in: db) { mids.insert(r.mid); tids.insert(r.tid) }
+        try db.cached("""
+            UPDATE pending_operations SET status = 'succeeded', claimed_by = NULL, updated_at = ? WHERE op_id = ?
+            """).execute(arguments: [nowMillis(), id.rawValue])
+        if EchoGuard.kinds.contains(op.kind) {
+            let resolver = answered.isEmpty ? nil : LabelOverlay.NameResolver(account: op.accountID.rawValue)
+            let decoder = answered.isEmpty ? nil : JSONDecoder()
+            for copy in answered {
+                try EchoGuard.snapshot(mid: copy.mid, account: op.accountID.rawValue, labels: copy.labels,
+                                       resolver: resolver, decoder: decoder, in: db)
+            }
+        } else {
+            try db.cached("DELETE FROM pending_op_messages WHERE op_id = ?").execute(arguments: [id.rawValue])
+        }
+        return finished
+    }
+
     static func mismatch(_ op: OperationItem, _ outcome: OperationOutcome) -> StoreError {
         .conflict("\(String(describing: outcome).prefix { $0 != "(" }) does not fit a \(op.kind.rawValue) operation")
     }
@@ -243,26 +311,28 @@ extension MailStore {
         default: return
         }
         let now = nowMillis()
+        let resolver = LabelOverlay.NameResolver(account: op.accountID.rawValue)
         for target in targets {
-            guard let row = try Row.fetchOne(db, sql: """
+            guard let row = try Row.fetchOne(db.cached("""
                 SELECT mid, tid, server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [op.accountID.rawValue, target.rawValue]) else { continue }
+                """), arguments: [op.accountID.rawValue, target.rawValue]) else { continue }
             let mid: Int64 = row["mid"]
-            let folded = try LabelOverlay.fold(op.payload, into: row["server_label_ids"], account: op.accountID.rawValue, in: db)
-            try db.execute(sql: "UPDATE messages SET server_label_ids = ?, updated_at = ? WHERE mid = ?",
-                           arguments: [folded, now, mid])
+            let folded = try LabelOverlay.fold(op.payload, into: row["server_label_ids"],
+                                               account: op.accountID.rawValue, resolver: resolver, in: db)
+            try db.cached("UPDATE messages SET server_label_ids = ?, updated_at = ? WHERE mid = ?")
+                .execute(arguments: [folded, now, mid])
             mids.insert(mid)
             tids.insert(row["tid"])
         }
         for message in returned {
-            guard let row = try Row.fetchOne(db, sql: """
+            guard let row = try Row.fetchOne(db.cached("""
                 SELECT mid, tid, history_id FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue]) else { continue }
+                """), arguments: [op.accountID.rawValue, message.gmailMessageID.rawValue]) else { continue }
             let incoming = Int64(clamping: message.historyID.rawValue)
             guard incoming >= (row["history_id"] as Int64) else { continue }
             let labels = Set(message.labelIDs.map(\.rawValue))
-            try db.execute(sql: "UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?",
-                           arguments: [Labels.join(labels), incoming, now, row["mid"] as Int64])
+            try db.cached("UPDATE messages SET server_label_ids = ?, history_id = ?, updated_at = ? WHERE mid = ?")
+                .execute(arguments: [Labels.join(labels), incoming, now, row["mid"] as Int64])
             mids.insert(row["mid"])
             tids.insert(row["tid"])
             answered.append((row["mid"], labels))

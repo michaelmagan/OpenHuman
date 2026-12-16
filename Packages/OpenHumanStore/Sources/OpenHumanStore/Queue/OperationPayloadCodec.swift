@@ -29,7 +29,7 @@ enum OperationPayloadCodec {
         }
     }
 
-    static func encode(_ payload: OperationPayload) -> String {
+    static func encode(_ payload: OperationPayload, encoder: JSONEncoder? = nil) -> String {
         var w = Wire()
         switch payload {
         case let .modifyLabels(ids, add, remove, addNames):
@@ -50,13 +50,19 @@ enum OperationPayloadCodec {
         case let .deleteLabel(labelID):
             w.labelID = labelID.rawValue
         }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return (try? encoder.encode(w)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+        let target: JSONEncoder
+        if let encoder {
+            target = encoder
+        } else {
+            let fresh = JSONEncoder()
+            fresh.outputFormatting = [.sortedKeys]
+            target = fresh
+        }
+        return (try? target.encode(w)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
     }
 
-    static func decode(kind: OperationKind, json: String) throws -> OperationPayload {
-        guard let w = try? JSONDecoder().decode(Wire.self, from: Data(json.utf8)) else {
+    static func decode(kind: OperationKind, json: String, decoder: JSONDecoder? = nil) throws -> OperationPayload {
+        guard let w = try? (decoder ?? JSONDecoder()).decode(Wire.self, from: Data(json.utf8)) else {
             throw StoreError.integrity("pending_operations.payload_json is not valid JSON for \(kind.rawValue)")
         }
         func ids() -> [GmailMessageID] { (w.ids ?? []).map { GmailMessageID($0) } }
@@ -115,6 +121,6 @@ extension MailStore {
     }
 
     static func operationItem(id: Int64, in db: Database) throws -> OperationItem? {
-        try Row.fetchOne(db, sql: "SELECT * FROM pending_operations WHERE op_id = ?", arguments: [id]).map(operationItem)
+        try Row.fetchOne(db.cached("SELECT * FROM pending_operations WHERE op_id = ?"), arguments: [id]).map(operationItem)
     }
 }

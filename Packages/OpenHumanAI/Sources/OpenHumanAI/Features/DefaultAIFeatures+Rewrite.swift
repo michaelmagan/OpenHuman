@@ -38,19 +38,24 @@ extension DefaultAIFeatures {
                     let draftShare = await engine.tokens(of: draft, nonce: nonce)
                     guard draftShare <= limit else { throw AIError.contextOverflow(counted: draftShare, limit: limit) }
                     let conversation = await self.conversationParts(
-                        context, summary: summary, after: draft, engine: engine, nonce: nonce, limit: limit)
+                        context, summary: summary, after: draft, tailTokens: draftShare, engine: engine, nonce: nonce,
+                        limit: limit)
                     var parts = conversation.parts + draft
+                    var untrustedTokens = conversation.totalTokens
                     for example in styleParts {
-                        if await engine.tokens(of: parts + [example], nonce: nonce) <= sizing.budget { parts.append(example) }
+                        let candidate = parts + [example]
+                        let candidateTokens = await engine.tokens(of: candidate, nonce: nonce)
+                        if candidateTokens <= sizing.budget {
+                            parts = candidate
+                            untrustedTokens = candidateTokens
+                        }
                     }
-                    let inputTokens = sizing.fixedTokens + (await engine.tokens(of: parts, nonce: nonce))
+                    let inputTokens = sizing.fixedTokens + untrustedTokens
                     let output = OutputSpec.text(
                         maxTokens: AIPolicy.generationOutputBudget(
                             contextTokens: engine.capabilities.contextTokens, inputTokens: inputTokens))
-                    let prepared = try await self.prepare(
-                        promptName, engine: engine, nonce: nonce, trusted: trusted, untrusted: parts, output: output,
-                        shrink: 1)
-                    let used = try await self.requireFits(prepared, engine: engine)
+                    let prepared = try self.rebudget(sizing, engine: engine, untrusted: parts, output: output, shrink: 1)
+                    let used = try self.checkFits(untrustedTokens, budget: prepared.budget)
                     if !started {
                         continuation.yield(.started(engine.provenance(prepared)))
                         started = true
@@ -107,30 +112,51 @@ extension DefaultAIFeatures {
     static let writingAttempts = 2
 
     func conversationParts(
-        _ thread: AIThreadInput?, summary: UntrustedPart?, after tail: [UntrustedPart], engine: Engine, nonce: String,
-        limit: Int
-    ) async -> (parts: [UntrustedPart], steps: [AITraceStep]) {
-        guard let thread, !thread.messages.isEmpty else { return ([], []) }
+        _ thread: AIThreadInput?, summary: UntrustedPart?, after tail: [UntrustedPart], tailTokens: Int, engine: Engine,
+        nonce: String, limit: Int
+    ) async -> (parts: [UntrustedPart], steps: [AITraceStep], totalTokens: Int) {
+        guard let thread, !thread.messages.isEmpty else { return ([], [], tailTokens) }
         let subject = thread.subject.isEmpty ? [] : [subjectPart(thread)]
         func pair(_ message: AIMessageInput, _ body: String) -> [UntrustedPart] {
             [senderPart(message), bodyPart(message, text: body)]
         }
         let whole = subject + thread.messages.flatMap { pair($0, cappedBody($0)) }
-        if await engine.tokens(of: whole + tail, nonce: nonce) <= limit { return (whole, []) }
+        let wholeTokens = await engine.tokens(of: whole + tail, nonce: nonce)
+        if wholeTokens <= limit { return (whole, [], wholeTokens) }
 
         var head = subject
+        var headTokens: Int?
         var steps = [AITraceStep(.conversationShortened)]
-        if let summary, await engine.tokens(of: subject + [summary] + tail, nonce: nonce) <= limit {
-            head.append(summary)
-            steps.append(AITraceStep(.summaryUsedForConversation))
+        if let summary {
+            let withSummary = await engine.tokens(of: subject + [summary] + tail, nonce: nonce)
+            if withSummary <= limit {
+                head.append(summary)
+                headTokens = withSummary
+                steps.append(AITraceStep(.summaryUsedForConversation))
+            }
         }
-        if await engine.tokens(of: head + tail, nonce: nonce) > limit { head = [] }
+        var acceptedTokens: Int
+        if let headTokens {
+            acceptedTokens = headTokens
+        } else if !head.isEmpty {
+            let subjectTokens = await engine.tokens(of: head + tail, nonce: nonce)
+            if subjectTokens > limit {
+                head = []
+                acceptedTokens = tailTokens
+            } else {
+                acceptedTokens = subjectTokens
+            }
+        } else {
+            acceptedTokens = tailTokens
+        }
         var newestFirst: [[UntrustedPart]] = []
         func assembled(_ pairs: [[UntrustedPart]]) -> [UntrustedPart] { head + pairs.reversed().flatMap { $0 } }
         for message in thread.messages.reversed() {
             let candidate = pair(message, cappedBody(message))
-            if await engine.tokens(of: assembled(newestFirst + [candidate]) + tail, nonce: nonce) <= limit {
+            let candidateTokens = await engine.tokens(of: assembled(newestFirst + [candidate]) + tail, nonce: nonce)
+            if candidateTokens <= limit {
                 newestFirst.append(candidate)
+                acceptedTokens = candidateTokens
                 continue
             }
             if newestFirst.isEmpty {
@@ -138,17 +164,19 @@ extension DefaultAIFeatures {
                 let body = try? await Chunker.truncate(cappedBody(message)) { text in
                     await engine.tokens(of: assembled(kept + [pair(message, text)]) + tail, nonce: nonce) <= limit
                 }
-                if let body, body != AIPolicy.truncationMarker,
-                    await engine.tokens(of: assembled([pair(message, body)]) + tail, nonce: nonce) <= limit
-                {
-                    newestFirst.append(pair(message, body))
+                if let body, body != AIPolicy.truncationMarker {
+                    let truncatedTokens = await engine.tokens(of: assembled([pair(message, body)]) + tail, nonce: nonce)
+                    if truncatedTokens <= limit {
+                        newestFirst.append(pair(message, body))
+                        acceptedTokens = truncatedTokens
+                    }
                 }
             }
             break
         }
         let kept = newestFirst.count
         steps[0].detail = "\(kept) of \(thread.messages.count) messages"
-        return (assembled(newestFirst), steps)
+        return (assembled(newestFirst), steps, acceptedTokens)
     }
 
     static func styleParts(_ examples: [String], dataLocation: AIDataLocation) -> [UntrustedPart] {

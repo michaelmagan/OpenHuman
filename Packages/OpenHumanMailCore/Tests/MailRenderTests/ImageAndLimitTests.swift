@@ -139,4 +139,123 @@ import Testing
     #expect(base != always.cacheKey(for: key, context: RenderContext()))
     #expect(base.themeFingerprint == MessageRenderer(theme: .light).themeFingerprint, "stable across instances")
     #expect(!base.stableName.contains("/") && base.stableName.contains("v\(HTMLSanitizer.version)"))
+    var limited = light
+    limited.options.limits = RenderLimits(maxElements: 10)
+    #expect(base != limited.cacheKey(for: key, context: RenderContext()))
+    var hosts = light
+    hosts.options.trackerHosts = ["tracker.example"]
+    #expect(base != hosts.cacheKey(for: key, context: RenderContext()))
+    #expect(base.stableName == limited.cacheKey(for: key, context: RenderContext()).stableName, "the name format is unchanged")
+    var reader = light
+    reader.options.mode = .compose
+    reader.options.trimBlankSpace = false
+    reader.options.allowRemoteImages = true
+    #expect(base == reader.cacheKey(for: key, context: RenderContext()), "options the reader overrides do not split the key")
+}
+
+@Test func nestingLimiterPreservesNonASCIIAndEdgeCases() {
+    let withinLimit = """
+    <!DOCTYPE html><?xml version="1.0"?><!--> <!---> <!-- <div><div></div></div> -->\
+    <div title="a>b" data-note='c>d'>café 日本語 🚀👍🏽<br><p>para\
+    <SCRIPT><div><div><div></div></div></div></ScRiPt>\
+    <STYLE><div><div></div></div></STYLE>\
+    <span class="ok">résumé</span></div><unclosed attr="x
+    """
+    let (fastOut, fastChanged) = NestingLimiter.limit(withinLimit, maxDepth: 10, maxTableDepth: 4)
+    #expect(!fastChanged)
+    #expect(fastOut == withinLimit)
+
+    let bridged = NSString(string: withinLimit) as String
+    let (bridgedOut, bridgedChanged) = NestingLimiter.limit(bridged, maxDepth: 10, maxTableDepth: 4)
+    #expect(!bridgedChanged)
+    #expect(bridgedOut == withinLimit)
+
+    let deepNonASCII = "<div>café<span>日本語<section>🎉</section></span></div>"
+    let (clamped, clampedChanged) = NestingLimiter.limit(deepNonASCII, maxDepth: 2, maxTableDepth: 2)
+    #expect(clampedChanged)
+    #expect(clamped == "<div>café<span>日本語🎉</span></div>")
+
+    let bridgedClamped = NestingLimiter.limit(NSString(string: deepNonASCII) as String, maxDepth: 2, maxTableDepth: 2)
+    #expect(bridgedClamped.changed)
+    #expect(bridgedClamped.html == "<div>café<span>日本語🎉</span></div>")
+
+    let tables = "<table><tr><td>α<table><tr><td>β<table><tr><td>γ</td></tr></table></td></tr></table></td></tr></table>"
+    let (tableOut, tableChanged) = NestingLimiter.limit(tables, maxDepth: 20, maxTableDepth: 1)
+    #expect(tableChanged)
+    #expect(tableOut == "<table><tr><td>α<tr><td>β<tr><td>γ</td></tr></td></tr></td></tr></table>")
+
+    let zeroAllTags = NestingLimiter.limit("<div></div>", maxDepth: 0, maxTableDepth: 0)
+    #expect(zeroAllTags.changed && zeroAllTags.html.isEmpty)
+    let zeroKeepText = NestingLimiter.limit("<DIV>héllo</DIV>", maxDepth: 0, maxTableDepth: 0)
+    #expect(zeroKeepText.changed && zeroKeepText.html == "héllo")
+
+    let longTag = String(repeating: "a", count: 40)
+    let longDeep = "<\(longTag)><\(longTag)>é</\(longTag)></\(longTag)>"
+    let (longOut, longChanged) = NestingLimiter.limit(longDeep, maxDepth: 1, maxTableDepth: 1)
+    #expect(longChanged)
+    #expect(longOut == "<\(longTag)>é</\(longTag)>")
+}
+
+@Test func truncationCutsOnUTF8ScalarBoundaries() {
+    #expect(NestingLimiter.truncated("abc", maxBytes: 3) == ("abc", false))
+    #expect(NestingLimiter.truncated("abc", maxBytes: 2) == ("ab", true))
+    #expect(NestingLimiter.truncated("", maxBytes: 0) == ("", false))
+    #expect(NestingLimiter.truncated("x", maxBytes: 0) == ("", true))
+    #expect(NestingLimiter.truncated("", maxBytes: -1) == ("", true))
+
+    #expect(NestingLimiter.truncated("é", maxBytes: 1) == ("", true))
+    #expect(NestingLimiter.truncated("aé", maxBytes: 2) == ("a", true))
+    #expect(NestingLimiter.truncated("aé", maxBytes: 3) == ("aé", false))
+    #expect(NestingLimiter.truncated("a中", maxBytes: 2) == ("a", true))
+    #expect(NestingLimiter.truncated("a中", maxBytes: 3) == ("a", true))
+    #expect(NestingLimiter.truncated("a中", maxBytes: 4) == ("a中", false))
+    #expect(NestingLimiter.truncated("a😀", maxBytes: 2) == ("a", true))
+    #expect(NestingLimiter.truncated("a😀", maxBytes: 3) == ("a", true))
+    #expect(NestingLimiter.truncated("a😀", maxBytes: 4) == ("a", true))
+    #expect(NestingLimiter.truncated("a😀", maxBytes: 5) == ("a😀", false))
+
+    let bridged = NSString(string: "a😀b") as String
+    let (cut, wasCut) = NestingLimiter.truncated(bridged, maxBytes: 4)
+    #expect(wasCut && cut == "a")
+}
+
+@Test func sanitizerHiddenFastGateAndEscapingPreserveExactOutput() {
+    let html = """
+    <div style="padding: 8px !important; color: #33415c">visible café &amp; &lt;résumé&gt;</div>\
+    <div style="DISPLAY: none !important">hidden display</div>\
+    <div style="visibility: hidden">hidden visibility</div>\
+    <div style="overflow: hidden; max-height: 0px">hidden overflow</div>\
+    <div style="opacity: 0; font-size: 0">hidden opacity</div>\
+    <div style="mso-hide: all; height: 0">hidden mso</div>\
+    <div style="mso-hide: all">kept mso</div>\
+    <div style="\u{00A0}display: none">hidden nbsp</div>\
+    <div style="dis!importantplay: none">hidden important</div>\
+    <p title="a&quot;b&#39;c&amp;d&lt;e&gt;f">tail</p>
+    """
+    let sanitized = HTMLSanitizer.sanitize(html)
+    #expect(sanitized.bodyHTML.contains("visible café &amp; &lt;résumé&gt;"))
+    #expect(sanitized.bodyHTML.contains("kept mso"))
+    #expect(!sanitized.bodyHTML.contains("hidden display"))
+    #expect(!sanitized.bodyHTML.contains("hidden visibility"))
+    #expect(!sanitized.bodyHTML.contains("hidden overflow"))
+    #expect(!sanitized.bodyHTML.contains("hidden opacity"))
+    #expect(!sanitized.bodyHTML.contains("hidden mso"))
+    #expect(!sanitized.bodyHTML.contains("hidden nbsp"))
+    #expect(!sanitized.bodyHTML.contains("hidden important"))
+    #expect(sanitized.bodyHTML.contains("title=\"a&quot;b&#39;c&amp;d&lt;e&gt;f\""))
+    #expect(escapeText("café & <x>\0") == "café &amp; &lt;x&gt;")
+    #expect(escapeAttribute("a\"b'c&d<e>f\0") == "a&quot;b&#39;c&amp;d&lt;e&gt;f")
+}
+
+@Test func whitespaceOnlyContentFallsBackOrRendersEmpty() {
+    let renderer = MessageRenderer()
+    let blank = "  \n\t\r\u{00A0}\u{2003} "
+    #expect(renderer.render(MessageContent(html: blank, text: nil)) == .empty)
+    #expect(renderer.render(MessageContent(html: blank, text: blank)) == .empty)
+    if case .plain(let doc) = renderer.render(MessageContent(html: blank, text: "Hello café")) {
+        #expect(doc.blocks == [.body("Hello café")])
+    } else {
+        Issue.record("expected plain-text fallback when HTML is whitespace only")
+    }
+    #expect(PlainTextExtractor.extract(MessageContent(html: blank, text: "Plain fallback")) == "Plain fallback")
 }

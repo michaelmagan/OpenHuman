@@ -33,7 +33,7 @@ public enum MailLinkParser {
             guard segments.isEmpty else { throw MailLinkError.unknownRoute }
             let defaultAccount = try query["account"].map(accountRef)
             guard let idsText = query["ids"], !idsText.isEmpty else { throw MailLinkError.invalidID }
-            let items = idsText.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let items = idsText.split(separator: ",", maxSplits: LinkGrammar.maxReviewIDs, omittingEmptySubsequences: false)
             guard items.count <= LinkGrammar.maxReviewIDs else { throw MailLinkError.tooManyItems }
             let refs: [DraftRef] = try items.map { item in
                 if let colon = item.firstIndex(of: ":") {
@@ -41,7 +41,7 @@ public enum MailLinkParser {
                     return DraftRef(account: account, draftID: try validatedID(String(item[item.index(after: colon)...])))
                 }
                 guard let account = defaultAccount else { throw MailLinkError.invalidID }
-                return DraftRef(account: account, draftID: try validatedID(item))
+                return DraftRef(account: account, draftID: try validatedID(String(item)))
             }
             return .review(refs)
 
@@ -53,9 +53,8 @@ public enum MailLinkParser {
         case "compose":
             guard segments.isEmpty else { throw MailLinkError.unknownRoute }
             let account = try query["account"].map(accountRef)
-            let to = try addresses(query["to"])
-            let cc = try addresses(query["cc"])
-            guard to.count + cc.count <= LinkGrammar.maxRecipients else { throw MailLinkError.tooManyItems }
+            let to = try addresses(query["to"], limit: LinkGrammar.maxRecipients)
+            let cc = try addresses(query["cc"], limit: LinkGrammar.maxRecipients - to.count)
             let subject = query["subject"].map { singleLine(stripControls($0)) }
             if let s = subject, s.count > LinkGrammar.maxSubjectCharacters { throw MailLinkError.tooLong }
             let body = query["body"].map(stripControls)
@@ -81,15 +80,44 @@ public enum MailLinkParser {
         }
     }
 
-    static func settingsID(_ raw: String) throws -> String {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
-        guard (1...64).contains(raw.count), raw.allSatisfy(allowed.contains), raw.contains(where: \.isLetter) else {
-            throw MailLinkError.invalidID
+    private static func isASCIILetter(_ byte: UInt8) -> Bool {
+        (byte >= UInt8(ascii: "a") && byte <= UInt8(ascii: "z"))
+            || (byte >= UInt8(ascii: "A") && byte <= UInt8(ascii: "Z"))
+    }
+
+    private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= UInt8(ascii: "0") && byte <= UInt8(ascii: "9")
+    }
+
+    private static func isForbiddenAddressASCII(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "<"), UInt8(ascii: ">"), UInt8(ascii: "("), UInt8(ascii: ")"),
+             UInt8(ascii: "["), UInt8(ascii: "]"), UInt8(ascii: ","), UInt8(ascii: ";"),
+             UInt8(ascii: ":"), UInt8(ascii: "\""), UInt8(ascii: "\\"), UInt8(ascii: " "):
+            return true
+        default:
+            return false
         }
+    }
+
+    static func settingsID(_ raw: String) throws -> String {
+        let utf8 = raw.utf8
+        guard (1...64).contains(utf8.count) else { throw MailLinkError.invalidID }
+        var hasLetter = false
+        for byte in utf8 {
+            if isASCIILetter(byte) {
+                hasLetter = true
+            } else if !isASCIIDigit(byte), byte != UInt8(ascii: "."),
+                      byte != UInt8(ascii: "_"), byte != UInt8(ascii: "-") {
+                throw MailLinkError.invalidID
+            }
+        }
+        guard hasLetter else { throw MailLinkError.invalidID }
         return raw
     }
 
     private static func decode(_ s: Substring) throws -> String {
+        guard s.utf8.contains(UInt8(ascii: "%")) else { return String(s) }
         guard let d = String(s).removingPercentEncoding else { throw MailLinkError.invalidEncoding }
         return d
     }
@@ -113,50 +141,101 @@ public enum MailLinkParser {
     }
 
     static func accountRef(_ raw: String) throws -> AccountRef {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+@-")
-        guard (1...254).contains(raw.count), raw.allSatisfy(allowed.contains),
-              raw.contains(where: { $0.isLetter || $0.isNumber })
-        else { throw MailLinkError.invalidID }
+        let utf8 = raw.utf8
+        guard (1...254).contains(utf8.count) else { throw MailLinkError.invalidID }
+        var hasAlnum = false
+        for byte in utf8 {
+            if isASCIILetter(byte) || isASCIIDigit(byte) {
+                hasAlnum = true
+            } else if byte != UInt8(ascii: "."), byte != UInt8(ascii: "_"),
+                      byte != UInt8(ascii: "+"), byte != UInt8(ascii: "@"),
+                      byte != UInt8(ascii: "-") {
+                throw MailLinkError.invalidID
+            }
+        }
+        guard hasAlnum else { throw MailLinkError.invalidID }
         return AccountRef(raw)
     }
 
     static func validatedID(_ raw: String) throws -> String {
-        let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
-        guard (1...64).contains(raw.count), raw.allSatisfy(allowed.contains) else { throw MailLinkError.invalidID }
+        let utf8 = raw.utf8
+        guard (1...64).contains(utf8.count) else { throw MailLinkError.invalidID }
+        for byte in utf8 {
+            if !isASCIILetter(byte), !isASCIIDigit(byte),
+               byte != UInt8(ascii: "_"), byte != UInt8(ascii: "-") {
+                throw MailLinkError.invalidID
+            }
+        }
         return raw
     }
 
-    private static func addresses(_ value: String?) throws -> [String] {
-        guard let value else { return [] }
-        return try value.split(separator: ",").compactMap { part in
+    private static func addresses(_ value: String?, limit: Int) throws -> [String] {
+        guard let value, !value.isEmpty else { return [] }
+        var out: [String] = []
+        for part in value.split(separator: ",") {
             let a = part.trimmingCharacters(in: .whitespaces)
-            if a.isEmpty { return nil }
+            if a.isEmpty { continue }
+            guard out.count < limit else { throw MailLinkError.tooManyItems }
             guard isPlausibleAddress(a) else { throw MailLinkError.invalidAddress }
-            return a
+            out.append(a)
         }
+        return out
     }
 
     static func isPlausibleAddress(_ a: String) -> Bool {
         guard a.utf8.count <= 254 else { return false }
-        let forbidden = Set("<>()[],;:\"\\ ")
-        guard !a.contains(where: { forbidden.contains($0) || $0.unicodeScalars.contains(where: isControl) })
-        else { return false }
-        let parts = a.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty else { return false }
-        let domain = parts[1]
-        return domain.contains(".") && !domain.hasPrefix(".") && !domain.hasSuffix(".") && !domain.contains("..")
+        var sawAt = false
+        var localCount = 0
+        var domainCount = 0
+        var hasDot = false
+        var prevWasDot = false
+        for scalar in a.unicodeScalars {
+            let value = scalar.value
+            if value < 0x80 {
+                if value < 0x20 || value == 0x7F || isForbiddenAddressASCII(UInt8(value)) { return false }
+                if value == UInt32(UInt8(ascii: "@")) {
+                    if sawAt || localCount == 0 { return false }
+                    sawAt = true
+                    continue
+                }
+                if sawAt {
+                    let isDot = value == UInt32(UInt8(ascii: "."))
+                    if isDot {
+                        if domainCount == 0 || prevWasDot { return false }
+                        hasDot = true
+                    }
+                    prevWasDot = isDot
+                    domainCount += 1
+                } else {
+                    localCount += 1
+                }
+            } else {
+                if isControl(scalar) { return false }
+                if sawAt {
+                    prevWasDot = false
+                    domainCount += 1
+                } else {
+                    localCount += 1
+                }
+            }
+        }
+        return sawAt && hasDot && !prevWasDot
     }
 
     private static func isControl(_ s: Unicode.Scalar) -> Bool {
-        s.properties.generalCategory == .control
+        if s.value < 0x80 { return s.value < 0x20 || s.value == 0x7F }
+        return s.properties.generalCategory == .control
     }
 
     static func stripControls(_ text: String) -> String {
-        String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !isControl($0) }))
+        let needsStrip = text.unicodeScalars.contains { $0 != "\n" && $0 != "\t" && isControl($0) }
+        guard needsStrip else { return text }
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { $0 == "\n" || $0 == "\t" || !isControl($0) }))
     }
 
     // Why: a subject is one header line; a line break from a link would leave a message that cannot be sent
     static func singleLine(_ text: String) -> String {
-        text.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
+        guard text.contains(where: { $0.isNewline || $0 == "\t" }) else { return text }
+        return text.split(whereSeparator: { $0.isNewline || $0 == "\t" }).joined(separator: " ")
     }
 }

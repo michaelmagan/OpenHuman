@@ -21,12 +21,13 @@ struct SnoozeRunner: ScheduleRunner {
         let guardian = ScheduleGuard(context)
         guard await guardian.historyCheck() else { return }
         let due = try context.store.dueItems(account: account, now: cutoff)
+        let labelNames = Self.hasWork(due) ? try ScheduleGuard.labelNamesByID(context) : [:]
         var stopped = false
         var queued = false
 
         for (ref, info) in due.snoozesToWake {
             guard let name = info.labelName else { continue }
-            let check = try await guardian.confirmSnooze(ref) { stamps in
+            let check = try await guardian.confirmSnooze(ref, labelNames: labelNames) { stamps in
                 let dueNow = stamps.filter { $0.due <= now }
                 return dueNow.contains { $0.name == name } ? dueNow : []
             }
@@ -38,13 +39,13 @@ struct SnoozeRunner: ScheduleRunner {
             context.emit(.snoozeWoke(ref, overdueBy: .elapsed(from: info.wakeAt ?? now, to: now)))
         }
         for (ref, _) in due.snoozesWokenByMail {
-            let check = try await guardian.confirmSnooze(ref) { $0 }
+            let check = try await guardian.confirmSnooze(ref, labelNames: labelNames) { $0 }
             guard case let .confirmed(labels, messageIDs) = check else { stopped = true; continue }
             let receipt = try context.store.clearSnooze(ref, confirmedLabels: labels, messageIDs: messageIDs)
             queued = queued || !receipt.operationIDs.isEmpty
         }
         for (ref, _) in due.snoozesToNormalize {
-            let check = try await guardian.confirmSnooze(ref) { $0.count > 1 ? $0 : [] }
+            let check = try await guardian.confirmSnooze(ref, labelNames: labelNames) { $0.count > 1 ? $0 : [] }
             guard case let .confirmed(labels, messageIDs) = check, let keep = labels.first else { stopped = true; continue }
             let receipt = try context.store.normalizeSnooze(ref, keep: keep, remove: Array(labels.dropFirst()),
                                                             messageIDs: messageIDs)

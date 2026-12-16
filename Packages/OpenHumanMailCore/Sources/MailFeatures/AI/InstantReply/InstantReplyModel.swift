@@ -310,8 +310,9 @@ public final class InstantReplyModel {
 
     func bodyDidChange() {
         guard !inserting, let session else { return }
-        hovered = nil
-        insertedUntouched = false
+        // Runs on every keystroke: a write that changes nothing would still redraw every view that reads it
+        if hovered != nil { hovered = nil }
+        if insertedUntouched { insertedUntouched = false }
         if Self.bodyIsEmpty(session) {
             guard usedIndex != nil else { return }
             usedIndex = nil
@@ -445,10 +446,12 @@ public final class InstantReplyModel {
         }
     }
 
+    // Read on every keystroke and in view bodies, so it never converts the body. Reading `isBodyEmpty` lets a view
+    // follow typing: it changes only when the body turns empty or not
     static func bodyIsEmpty(_ session: ComposeSession) -> Bool {
-        let documentIsEmpty = session.plainText.isEmpty
-        if let editor = session.editor { return editor.editorText.isEmpty }
-        return documentIsEmpty
+        let tracked = session.isBodyEmpty
+        if let editor = session.editor { return editor.editorIsEmpty }
+        return tracked
     }
 
     private nonisolated static let logger = Log(.ai)

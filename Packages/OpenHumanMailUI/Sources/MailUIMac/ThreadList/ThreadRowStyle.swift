@@ -16,6 +16,7 @@ final class ThreadRowStyle {
     let unreadFont: NSFont
     let metaFont: NSFont
     let dateFont: NSFont
+    let headerFont: NSFont
     let chipDotFont: NSFont
     let chips: LabelChipRenderer
     var chipFont: NSFont { chips.chipFont }
@@ -42,6 +43,8 @@ final class ThreadRowStyle {
     let actionTintUnderPointer: NSColor
     let actionPointerFill: NSColor
     let actionPressedFill: NSColor
+    let actionPointerFillCG: CGColor
+    let actionPressedFillCG: CGColor
     let unreadDot: NSColor
     let senderColor: NSColor
     let ai: NSColor
@@ -54,12 +57,55 @@ final class ThreadRowStyle {
     static let maximumFilledChips = 2
     static let dimRun = NSAttributedString.Key("oh.row.dim")
     private var fillVariants: [ObjectIdentifier: (source: NSAttributedString, variant: NSAttributedString)] = [:]
-    private let spaceWidth: CGFloat
     private let metaSpaceWidth: CGFloat
+    private struct SymbolKey: Hashable {
+        let name: String
+        let color: NSColor
+    }
+
+    private struct ActionImageKey: Hashable {
+        let symbol: String
+        let title: String
+    }
+
+    private struct ChipCutKey: Hashable {
+        let count: Int
+        let leadingGap: Bool
+    }
+
+    private struct DateEntry {
+        let text: NSAttributedString
+        let width: CGFloat
+    }
+
     private let truncating: NSParagraphStyle
     private let rightAligned: NSParagraphStyle
     private let baseline: CGFloat
-    private var symbols: [String: NSImage] = [:]
+    private let senderUnreadAttrs: [NSAttributedString.Key: Any]
+    private let senderReadAttrs: [NSAttributedString.Key: Any]
+    private let senderMutedAttrs: [NSAttributedString.Key: Any]
+    private let countAttrs: [NSAttributedString.Key: Any]
+    private let subjectUnreadAttrs: [NSAttributedString.Key: Any]
+    private let subjectReadAttrs: [NSAttributedString.Key: Any]
+    private let subjectMutedAttrs: [NSAttributedString.Key: Any]
+    private let snippetAttrs: [NSAttributedString.Key: Any]
+    private let dateNormalAttrs: [NSAttributedString.Key: Any]
+    private let dateUpcomingAttrs: [NSAttributedString.Key: Any]
+    private let draftPrefixUnread: NSAttributedString
+    private let draftPrefixRead: NSAttributedString
+    private let draftPrefixMuted: NSAttributedString
+    private let noSubjectText: NSAttributedString
+    private let gap4: NSAttributedString
+    private let gap8: NSAttributedString
+    private let chipGap: NSAttributedString
+    private let chipTrailingGap: NSAttributedString
+    private let buttonSymbolConfig: NSImage.SymbolConfiguration
+    private var sparkleText: NSAttributedString?
+    private var symbols: [SymbolKey: NSImage] = [:]
+    private var indicatorImages: [ThreadRowIndicator: NSImage] = [:]
+    private var actionButtonImages: [ActionImageKey: NSImage] = [:]
+    private var chipCuts: [ChipCutKey: ChipCut] = [:]
+    private(set) var dateFormatCount = 0
 
     private struct Entry {
         let row: ThreadRow
@@ -72,7 +118,7 @@ final class ThreadRowStyle {
     }
 
     private var texts: [ThreadKey: Entry] = [:]
-    private var dates: [String: NSAttributedString] = [:]
+    private var dates: [String: DateEntry] = [:]
     static let cacheLimit = 4_000
 
     let metrics: Metrics
@@ -84,7 +130,12 @@ final class ThreadRowStyle {
         row = theme.component.row
         rowHeight = theme.rowHeight
         lineHeight = theme.typeBody.lineHeight
-        bodyFont = theme.typeBody.font
+        let initBodyFont = theme.typeBody.font
+        let initSecondary = theme.textSecondary.nsColor
+        let initSpaceWidth = (" " as NSString).size(withAttributes: [.font: initBodyFont]).width
+        let initTruncating = theme.typeBody.paragraphStyle(lineBreak: .byTruncatingTail)
+        let initBaseline = theme.typeBody.baselineOffset
+        bodyFont = initBodyFont
         strongFont = Self.senderType(theme, unread: true).font
         readSenderFont = Self.senderType(theme, unread: false).font
         var unread = theme.typeBody
@@ -93,12 +144,13 @@ final class ThreadRowStyle {
         unreadFont = unread.font
         metaFont = theme.typeMeta.font
         dateFont = Self.dateType(theme).font
+        headerFont = theme.typeLabel.font
         chipDotFont = NSFont.systemFont(ofSize: max(6, theme.typeMeta.size * 0.6))
         chips = LabelChipRenderer(theme: theme)
         window = theme.bgWindow.nsColor
         primary = theme.component.row.subject.nsColor
-        secondary = theme.textSecondary.nsColor
-        snippet = theme.textSecondary.nsColor
+        secondary = initSecondary
+        snippet = initSecondary
         tertiary = theme.textTertiary.nsColor
         success = theme.component.row.draft.nsColor
         warning = theme.component.row.snoozed.nsColor
@@ -116,6 +168,8 @@ final class ThreadRowStyle {
         actionTintUnderPointer = theme.listActionTintUnderPointer.nsColor
         actionPointerFill = theme.listActionPointerFill.nsColor
         actionPressedFill = theme.listActionPressedFill.nsColor
+        actionPointerFillCG = actionPointerFill.cgColor
+        actionPressedFillCG = actionPressedFill.cgColor
         unreadDot = theme.accentRing.nsColor
         senderColor = theme.component.row.sender.nsColor
         ai = theme.textAI.nsColor
@@ -124,13 +178,41 @@ final class ThreadRowStyle {
         hoverTarget = CGFloat(theme.listHoverTarget)
         plateRadius = NativeMetrics.List.plateCornerRadius
         unreadDotSize = NativeMetrics.List.unreadDotSize
-        spaceWidth = (" " as NSString).size(withAttributes: [.font: bodyFont]).width
         metaSpaceWidth = (" " as NSString).size(withAttributes: [.font: metaFont]).width
-        truncating = theme.typeBody.paragraphStyle(lineBreak: .byTruncatingTail)
+        truncating = initTruncating
         let right = theme.typeBody.paragraphStyle(lineBreak: .byClipping).mutableCopy() as! NSMutableParagraphStyle
         right.alignment = .right
         rightAligned = right
-        baseline = theme.typeBody.baselineOffset
+        baseline = initBaseline
+        buttonSymbolConfig = NSImage.SymbolConfiguration(pointSize: metrics.buttonGlyph, weight: .regular)
+        func makeAttrs(_ font: NSFont, _ color: NSColor, extra: [NSAttributedString.Key: Any] = [:]) -> [NSAttributedString.Key: Any] {
+            var result: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .baselineOffset: initBaseline,
+                                                         .paragraphStyle: initTruncating]
+            for (key, value) in extra { result[key] = value }
+            return result
+        }
+        senderUnreadAttrs = makeAttrs(strongFont, senderColor)
+        senderReadAttrs = makeAttrs(readSenderFont, senderColor)
+        senderMutedAttrs = makeAttrs(initBodyFont, initSecondary)
+        countAttrs = makeAttrs(metaFont, tertiary, extra: [Self.dimRun: true])
+        subjectUnreadAttrs = makeAttrs(unreadFont, primary)
+        subjectReadAttrs = makeAttrs(initBodyFont, primary)
+        subjectMutedAttrs = makeAttrs(initBodyFont, initSecondary)
+        snippetAttrs = makeAttrs(initBodyFont, snippet, extra: [Self.dimRun: true])
+        dateNormalAttrs = makeAttrs(dateFont, tertiary, extra: [.paragraphStyle: rightAligned, Self.dimRun: true])
+        dateUpcomingAttrs = makeAttrs(dateFont, warning, extra: [.paragraphStyle: rightAligned])
+        let draftPrefixString = Self.draftWord + " "
+        draftPrefixUnread = NSAttributedString(string: draftPrefixString, attributes: makeAttrs(strongFont, success))
+        draftPrefixRead = NSAttributedString(string: draftPrefixString, attributes: makeAttrs(readSenderFont, success))
+        draftPrefixMuted = NSAttributedString(string: draftPrefixString, attributes: makeAttrs(initBodyFont, success))
+        noSubjectText = NSAttributedString(string: Self.noSubject, attributes: makeAttrs(initBodyFont, tertiary, extra: [Self.dimRun: true]))
+        func makeGap(_ width: CGFloat) -> NSAttributedString {
+            NSAttributedString(string: " ", attributes: makeAttrs(initBodyFont, initSecondary, extra: [.kern: width - initSpaceWidth]))
+        }
+        gap4 = makeGap(4)
+        gap8 = makeGap(8)
+        chipGap = makeGap(CGFloat(theme.space2))
+        chipTrailingGap = makeGap(CGFloat(theme.space3))
     }
 
     private func attributes(_ font: NSFont, _ color: NSColor, extra: [NSAttributedString.Key: Any] = [:])
@@ -201,12 +283,34 @@ final class ThreadRowStyle {
     }
 
     func symbol(_ name: String, color: NSColor) -> NSImage? {
-        let key = name + "|" + color.description
+        let key = SymbolKey(name: name, color: color)
         if let image = symbols[key] { return image }
         let config = NSImage.SymbolConfiguration(pointSize: metrics.indicatorSize, weight: .regular)
             .applying(NSImage.SymbolConfiguration(paletteColors: [color]))
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
         symbols[key] = image
+        return image
+    }
+
+    func indicatorImage(_ indicator: ThreadRowIndicator) -> NSImage? {
+        if let image = indicatorImages[indicator] { return image }
+        let color: NSColor = switch indicator {
+        case .starred, .snoozed: warning
+        case .draft: success
+        case .pending, .muted: tertiary
+        case .reminder, .scheduled, .attachment: secondary
+        }
+        guard let image = symbol(indicator.symbol, color: color) else { return nil }
+        indicatorImages[indicator] = image
+        return image
+    }
+
+    func actionButtonImage(symbol: String, title: String) -> NSImage {
+        let key = ActionImageKey(symbol: symbol, title: title)
+        if let image = actionButtonImages[key] { return image }
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)?
+            .withSymbolConfiguration(buttonSymbolConfig) ?? NSImage()
+        actionButtonImages[key] = image
         return image
     }
 
@@ -221,19 +325,20 @@ final class ThreadRowStyle {
         dates.removeAll(keepingCapacity: true)
         formattedDates.removeAll(keepingCapacity: true)
         fillVariants.removeAll()
+        dayWindow = nil
     }
 
     func onFill(_ text: NSAttributedString) -> NSAttributedString {
         let id = ObjectIdentifier(text)
         if let hit = fillVariants[id], hit.source === text { return hit.variant }
-        let copy = NSMutableAttributedString(attributedString: text)
-        var changed = false
-        copy.enumerateAttribute(Self.dimRun, in: NSRange(location: 0, length: copy.length)) { value, range, _ in
+        var copy: NSMutableAttributedString?
+        text.enumerateAttribute(Self.dimRun, in: NSRange(location: 0, length: text.length)) { value, range, _ in
             guard value != nil else { return }
-            copy.addAttribute(.foregroundColor, value: secondary, range: range)
-            changed = true
+            let mutable = copy ?? NSMutableAttributedString(attributedString: text)
+            mutable.addAttribute(.foregroundColor, value: secondary, range: range)
+            copy = mutable
         }
-        let variant: NSAttributedString = changed ? copy : text
+        let variant: NSAttributedString = copy ?? text
         if fillVariants.count >= 512 { fillVariants.removeAll(keepingCapacity: true) }
         fillVariants[id] = (text, variant)
         return variant
@@ -241,6 +346,7 @@ final class ThreadRowStyle {
 
     private static let draftWord = String(localized: "Draft")
     private static let noSubject = String(localized: "(no subject)")
+    private static let yesterdayWord = String(localized: "Yesterday")
 
     func texts(for row: ThreadRow, chips: [ThreadRowChip], format: ThreadRowFormatting,
                location: MailLocation, muted: Bool = false,
@@ -260,35 +366,34 @@ final class ThreadRowStyle {
 
     private func makeSender(_ row: ThreadRow, format: ThreadRowFormatting, draftPrefix: Bool,
                             muted: Bool) -> NSAttributedString {
-        let font = muted ? bodyFont : (row.isUnread ? strongFont : readSenderFont)
-        let nameColor = muted ? secondary : senderColor
+        let nameAttrs = muted ? senderMutedAttrs : (row.isUnread ? senderUnreadAttrs : senderReadAttrs)
+        let sender = format.sender(row)
+        if !draftPrefix, sender.count == nil {
+            return NSAttributedString(string: sender.name, attributes: nameAttrs)
+        }
         let text = NSMutableAttributedString()
         if draftPrefix {
-            text.append(NSAttributedString(string: Self.draftWord, attributes: attributes(font, success)))
-            text.append(NSAttributedString(string: " ", attributes: attributes(font, success)))
+            text.append(muted ? draftPrefixMuted : (row.isUnread ? draftPrefixUnread : draftPrefixRead))
         }
-        let sender = format.sender(row)
-        text.append(NSAttributedString(string: sender.name, attributes: attributes(font, nameColor)))
+        text.append(NSAttributedString(string: sender.name, attributes: nameAttrs))
         if let count = sender.count {
-            text.append(NSAttributedString(string: " " + count,
-                                           attributes: attributes(metaFont, tertiary, extra: [Self.dimRun: true])))
+            text.append(NSAttributedString(string: " " + count, attributes: countAttrs))
         }
         return text
     }
 
     private func makeLine(_ row: ThreadRow, chips: [ThreadRowChip], format: ThreadRowFormatting,
                           muted: Bool, followUpReason: String? = nil) -> NSAttributedString {
-        let strong = row.isUnread && !muted ? unreadFont : bodyFont
+        let subjectAttrs = muted ? subjectMutedAttrs : (row.isUnread ? subjectUnreadAttrs : subjectReadAttrs)
         let line = NSMutableAttributedString()
-        if Self.chipsAreFilled { appendFilledChips(chips, to: line) }
+        if Self.chipsAreFilled, !chips.isEmpty { appendFilledChips(chips, to: line) }
         if let subject = format.subject(row) {
-            line.append(NSAttributedString(string: subject, attributes: attributes(strong, muted ? secondary : primary)))
+            line.append(NSAttributedString(string: subject, attributes: subjectAttrs))
         } else {
-            line.append(NSAttributedString(string: Self.noSubject,
-                                           attributes: attributes(bodyFont, tertiary, extra: [Self.dimRun: true])))
+            line.append(noSubjectText)
         }
         for chip in Self.chipsAreFilled ? [] : chips {
-            gap(line, 8)
+            line.append(gap8)
             switch chip.kind {
             case .overflow:
                 line.append(NSAttributedString(string: chip.title, attributes: attributes(metaFont, tertiary)))
@@ -305,27 +410,30 @@ final class ThreadRowStyle {
             line.append(NSAttributedString(string: chip.title, attributes: attributes(metaFont, chip.isQuiet ? tertiary : secondary)))
         }
         if let followUpReason, !followUpReason.isEmpty {
-            gap(line, 8)
+            line.append(gap8)
             sparkle(into: line)
-            gap(line, 4)
-            line.append(NSAttributedString(string: followUpReason,
-                                           attributes: attributes(bodyFont, snippet, extra: [Self.dimRun: true])))
+            line.append(gap4)
+            line.append(NSAttributedString(string: followUpReason, attributes: snippetAttrs))
             return line
         }
         let text = format.snippet(row)
         let related = row.searchMatch == .related
         if related {
-            gap(line, 8)
+            line.append(gap8)
             sparkle(into: line)
         }
         if !text.isEmpty {
-            gap(line, related ? 4 : 8)
-            line.append(NSAttributedString(string: text, attributes: attributes(bodyFont, snippet, extra: [Self.dimRun: true])))
+            line.append(related ? gap4 : gap8)
+            line.append(NSAttributedString(string: text, attributes: snippetAttrs))
         }
         return line
     }
 
     private func sparkle(into text: NSMutableAttributedString) {
+        if let sparkleText {
+            text.append(sparkleText)
+            return
+        }
         guard let image = symbol(Self.relatedSymbol, color: ai) else { return }
         let height = metrics.indicatorSize
         let width = image.size.height > 0 ? (height * image.size.width / image.size.height).rounded() : height
@@ -334,21 +442,40 @@ final class ThreadRowStyle {
         attachment.bounds = NSRect(x: 0, y: ((bodyFont.capHeight - height) / 2).rounded(), width: width, height: height)
         let run = NSMutableAttributedString(attributedString: NSAttributedString(attachment: attachment))
         run.addAttributes(attributes(bodyFont, ai), range: NSRange(location: 0, length: run.length))
+        sparkleText = run
         text.append(run)
     }
 
     static let relatedSymbol = "sparkle"
 
     private func appendFilledChips(_ chips: [ThreadRowChip], to line: NSMutableAttributedString) {
-        let shown = LabelChipRenderer.shown(chips, maximum: Self.maximumFilledChips)
-        guard !shown.isEmpty else { return }
-        let counts = LabelChipRenderer.counts(chips, maximum: Self.maximumFilledChips)
-        let named = chips.filter { $0.kind != .overflow }
+        var named: [ThreadRowChip] = []
+        named.reserveCapacity(chips.count)
+        var overflowCount = 0
+        for chip in chips {
+            if chip.kind == .overflow {
+                if overflowCount == 0, let n = Int(chip.title.dropFirst()) { overflowCount = n }
+            } else {
+                named.append(chip)
+            }
+        }
+        guard !named.isEmpty else { return }
+        let visible = min(named.count, max(0, Self.maximumFilledChips))
+        let hidden = named.count - visible + overflowCount
+        guard visible > 0 || hidden > 0 else { return }
+        var shown: [(title: String, hue: LabelChipHue, muted: Bool)] = []
+        shown.reserveCapacity(visible + (hidden > 0 ? 1 : 0))
+        for index in 0..<visible {
+            let chip = named[index]
+            let title = chip.kind == .returned || chip.kind == .gmailImportant ? chip.title : chip.title.localizedLowercase
+            shown.append((title: title, hue: chip.hue, muted: chip.isQuiet))
+        }
+        if hidden > 0 { shown.append(LabelChipRenderer.overflow(hidden)) }
         var end: CGFloat = 0
         for (index, chip) in shown.enumerated() {
             let start = line.length
             if index > 0 {
-                gap(line, CGFloat(theme.space2))
+                line.append(chipGap)
                 end += CGFloat(theme.space2)
             }
             let image = self.chips.image(chip.title, hue: chip.hue, muted: chip.muted)
@@ -357,15 +484,15 @@ final class ThreadRowStyle {
             end += image.image.size.width
             let range = NSRange(location: start, length: line.length - start)
             line.addAttribute(Self.chipEnd, value: end, range: range)
-            let dropped = max(0, counts.visible - index) + counts.hidden
+            let dropped = max(0, visible - index) + hidden
             line.addAttribute(Self.chipCut, value: makeChipCut(count: dropped, leadingGap: index > 0), range: range)
-            if index < counts.visible, named[index].kind == .gmailImportant {
+            if index < visible, named[index].kind == .gmailImportant {
                 line.addAttribute(Self.tipSpan, value: ChipSpan(start: chipStart, end: end),
                                   range: NSRange(location: line.length - 1, length: 1))
             }
         }
         let start = line.length
-        gap(line, CGFloat(theme.space3))
+        line.append(chipTrailingGap)
         line.addAttribute(Self.chipsEnd, value: end + CGFloat(theme.space3),
                           range: NSRange(location: start, length: line.length - start))
     }
@@ -395,16 +522,21 @@ final class ThreadRowStyle {
     }
 
     private func makeChipCut(count: Int, leadingGap: Bool) -> ChipCut {
+        let key = ChipCutKey(count: count, leadingGap: leadingGap)
+        if let cached = chipCuts[key] { return cached }
         let chip = LabelChipRenderer.overflow(count)
         let image = chips.image(chip.title, hue: chip.hue, muted: chip.muted)
         let text = NSMutableAttributedString()
         var width = image.image.size.width
         if leadingGap {
-            gap(text, CGFloat(theme.space2))
+            text.append(chipGap)
             width += CGFloat(theme.space2)
         }
         text.append(chipAttachment(image))
-        return ChipCut(text: text, width: width)
+        let cut = ChipCut(text: text, width: width)
+        if chipCuts.count >= 64 { chipCuts.removeAll(keepingCapacity: true) }
+        chipCuts[key] = cut
+        return cut
     }
 
     static let minimumSubjectEms: CGFloat = 8
@@ -459,45 +591,116 @@ final class ThreadRowStyle {
         chips.image(title, hue: hue, muted: muted).baseline
     }
 
-    private func gap(_ text: NSMutableAttributedString, _ width: CGFloat) {
-        text.append(NSAttributedString(string: " ", attributes: attributes(bodyFont, secondary, extra: [.kern: width - spaceWidth])))
-    }
-
     private func dot(_ glyph: String, _ color: NSColor, into text: NSMutableAttributedString) {
         let offset = (metaFont.xHeight - chipDotFont.xHeight) / 2
         text.append(NSAttributedString(string: glyph, attributes: attributes(chipDotFont, color, extra: [.baselineOffset: baseline + offset])))
         text.append(NSAttributedString(string: " ", attributes: attributes(metaFont, color, extra: [.kern: 3 - metaSpaceWidth])))
     }
 
+    private enum DateBucket: Hashable {
+        case minute(Int)
+        case yesterday
+        case day(Int)
+        case exact(Date)
+    }
+
     private struct DateKey: Hashable {
-        let date: Date
+        let bucket: DateBucket
         let location: MailLocation
         let unread: Bool
         let day: Int
     }
 
-    private var formattedDates: [DateKey: NSAttributedString] = [:]
+    private struct DayWindow {
+        let calendarIdentifier: Calendar.Identifier
+        let timeZoneIdentifier: String
+        let localeIdentifier: String
+        let hourCycle: Locale.HourCycle
+        let day: Int
+        let todayStart: TimeInterval
+        let tomorrowStart: TimeInterval
+        let yesterdayStart: TimeInterval
+    }
+
+    private var formattedDates: [DateKey: DateEntry] = [:]
+    private var dayWindow: DayWindow?
+
+    private func cachedDayWindow(calendar: Calendar, locale: Locale, now: Date, day: Int) -> DayWindow? {
+        let nowInterval = now.timeIntervalSinceReferenceDate
+        let hourCycle = locale.hourCycle
+        if let window = dayWindow, window.day == day, window.calendarIdentifier == calendar.identifier,
+           window.timeZoneIdentifier == calendar.timeZone.identifier, window.localeIdentifier == locale.identifier,
+           window.hourCycle == hourCycle, nowInterval >= window.todayStart, nowInterval < window.tomorrowStart {
+            return window
+        }
+        let today = calendar.startOfDay(for: now)
+        guard let nextDay = calendar.date(byAdding: .day, value: 1, to: today),
+              let previousDay = calendar.date(byAdding: .day, value: -1, to: today) else { return nil }
+        let todayStart = today.timeIntervalSinceReferenceDate
+        let tomorrowStart = calendar.startOfDay(for: nextDay).timeIntervalSinceReferenceDate
+        let yesterdayStart = calendar.startOfDay(for: previousDay).timeIntervalSinceReferenceDate
+        if let old = dayWindow, old.calendarIdentifier != calendar.identifier
+            || old.timeZoneIdentifier != calendar.timeZone.identifier
+            || old.localeIdentifier != locale.identifier
+            || old.hourCycle != hourCycle
+            || old.todayStart != todayStart {
+            formattedDates.removeAll(keepingCapacity: true)
+        }
+        let window = DayWindow(calendarIdentifier: calendar.identifier, timeZoneIdentifier: calendar.timeZone.identifier,
+                               localeIdentifier: locale.identifier, hourCycle: hourCycle, day: day,
+                               todayStart: todayStart, tomorrowStart: tomorrowStart, yesterdayStart: yesterdayStart)
+        dayWindow = window
+        return window
+    }
 
     func dateText(for row: ThreadRow, location: MailLocation, format: ThreadRowFormatting, now: Date,
                   day: Int, muted: Bool = false) -> NSAttributedString {
+        dateTextEntry(for: row, location: location, format: format, now: now, day: day, muted: muted).text
+    }
+
+    func dateTextEntry(for row: ThreadRow, location: MailLocation, format: ThreadRowFormatting, now: Date,
+                       day: Int, muted: Bool = false) -> (text: NSAttributedString, width: CGFloat) {
         let upcoming: Date? = switch location {
         case .system(.snoozed): row.snoozedUntil
         case .system(.reminders): row.reminderAt
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
-        var keyDate = upcoming ?? row.lastMessageAt
-        if upcoming == nil, let dateDay = format.calendar.ordinality(of: .day, in: .era, for: keyDate), dateDay != day {
-            keyDate = Date(timeIntervalSinceReferenceDate: Double(dateDay) * 86_400)
+        let window = cachedDayWindow(calendar: format.calendar, locale: format.locale, now: now, day: day)
+        let bucket: DateBucket
+        if let upcoming {
+            bucket = .exact(upcoming)
+        } else {
+            let interval = row.lastMessageAt.timeIntervalSinceReferenceDate
+            if let window {
+                if interval >= window.todayStart, interval < window.tomorrowStart {
+                    bucket = .minute(Int(floor(interval / 60)))
+                } else if interval >= window.yesterdayStart, interval < window.todayStart {
+                    bucket = .yesterday
+                } else if let dateDay = format.calendar.ordinality(of: .day, in: .era, for: row.lastMessageAt) {
+                    bucket = .day(dateDay)
+                } else {
+                    bucket = .exact(row.lastMessageAt)
+                }
+            } else if let dateDay = format.calendar.ordinality(of: .day, in: .era, for: row.lastMessageAt), dateDay != day {
+                bucket = .day(dateDay)
+            } else {
+                bucket = .exact(row.lastMessageAt)
+            }
         }
-        let key = DateKey(date: keyDate, location: upcoming == nil ? .system(.inbox) : location,
+        let key = DateKey(bucket: bucket, location: upcoming == nil ? .system(.inbox) : location,
                           unread: row.isUnread && !muted, day: day)
-        if let cached = formattedDates[key] { return cached }
-        let column = Self.dateColumn(row, location: location, format: format, now: now)
-        let value = date(column.text, unread: row.isUnread && !muted, upcoming: column.isUpcoming)
+        if let cached = formattedDates[key] { return (cached.text, cached.width) }
+        dateFormatCount += 1
+        let column: (text: String, isUpcoming: Bool) = if case .yesterday = bucket {
+            (Self.yesterdayWord, false)
+        } else {
+            Self.dateColumn(row, location: location, format: format, now: now)
+        }
+        let entry = dateEntry(column.text, unread: row.isUnread && !muted, upcoming: column.isUpcoming)
         if formattedDates.count > 8_192 { retire(&formattedDates) }
-        formattedDates[key] = value
-        return value
+        formattedDates[key] = DateEntry(text: entry.text, width: entry.width)
+        return entry
     }
 
     // System style: "10:42 AM" today, "Yesterday", "Oct 12" this year, "Oct 12, 2025" before; never upper-cased
@@ -524,15 +727,17 @@ final class ThreadRowStyle {
     }
 
     func date(_ text: String, unread: Bool, upcoming: Bool) -> NSAttributedString {
+        dateEntry(text, unread: unread, upcoming: upcoming).text
+    }
+
+    func dateEntry(_ text: String, unread: Bool, upcoming: Bool) -> (text: NSAttributedString, width: CGFloat) {
         let key = "\(unread ? 1 : 0)\(upcoming ? 1 : 0)\(text)"
-        if let cached = dates[key] { return cached }
-        let color = upcoming ? warning : tertiary
-        var extra: [NSAttributedString.Key: Any] = [.paragraphStyle: rightAligned]
-        if !upcoming { extra[Self.dimRun] = true }
-        let value = NSAttributedString(string: text, attributes: attributes(dateFont, color, extra: extra))
+        if let cached = dates[key] { return (cached.text, cached.width) }
+        let value = NSAttributedString(string: text, attributes: upcoming ? dateUpcomingAttrs : dateNormalAttrs)
+        let width = ceil(value.size().width)
         if dates.count > 512 { dates.removeAll(keepingCapacity: true) }
-        dates[key] = value
-        return value
+        dates[key] = DateEntry(text: value, width: width)
+        return (value, width)
     }
 
     struct Columns: Equatable {

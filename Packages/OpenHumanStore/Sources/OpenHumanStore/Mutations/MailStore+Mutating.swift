@@ -231,8 +231,8 @@ extension MailStore {
     }
 
     static func linkedMessages(op: Int64, in db: Database) throws -> [(mid: Int64, tid: Int64)] {
-        try Row.fetchAll(db, sql: """
+        try Row.fetchAll(db.cached("""
             SELECT m.mid, m.tid FROM pending_op_messages pom JOIN messages m ON m.mid = pom.mid WHERE pom.op_id = ?
-            """, arguments: [op]).map { ($0["mid"], $0["tid"]) }
+            """), arguments: [op]).map { ($0["mid"], $0["tid"]) }
     }
 }

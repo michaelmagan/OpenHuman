@@ -31,7 +31,9 @@ public struct ComposerEditor: NSViewRepresentable {
     let revision: Int
     let pendingSnippet: UUID?
     let keymapRevision: Int
-    let document: RichTextDocument
+    // Not the body: reading it here would redraw the whole composer on every keystroke. A composer that grows with its
+    // text follows this instead, which changes only when the text's height does
+    let layoutRevision: Int
     let showsFormatBar: Bool
     let focusOnAppear: Bool
     let placeholder: String
@@ -55,7 +57,7 @@ public struct ComposerEditor: NSViewRepresentable {
         self.revision = session.documentRevision
         self.pendingSnippet = session.pendingSnippet?.id
         self.keymapRevision = manager.actionKeymapRevision
-        self.document = session.document
+        self.layoutRevision = growsWithContent ? session.bodyLayoutRevision : 0
         self.showsFormatBar = manager.showsFormatBar
         self.focusOnAppear = focusOnAppear
         let strip = manager.instantReply(for: session)
@@ -104,6 +106,7 @@ public struct ComposerEditor: NSViewRepresentable {
         text.textContainer?.widthTracksTextView = true
         scroll.documentView = text
         context.coordinator.theme = theme
+        context.coordinator.heights = minHeight...max(maxHeight, minHeight)
         context.coordinator.attach(text, onClose: onClose)
         if focusOnAppear {
             DispatchQueue.main.async { text.window?.makeFirstResponder(text) }
@@ -117,6 +120,8 @@ public struct ComposerEditor: NSViewRepresentable {
         let bridge = AttributedBridge(theme: theme)
         if text.bridge.font != bridge.font || text.bridge.textColor != bridge.textColor
             || text.bridge.placeholderColor != bridge.placeholderColor || text.bridge.ghostColor != bridge.ghostColor {
+            // Typing not yet read is read with the styles it was typed in
+            session.syncBody()
             text.bridge = bridge
             context.coordinator.reload(text)
         }
@@ -132,12 +137,14 @@ public struct ComposerEditor: NSViewRepresentable {
         text.ghostText = ghostText
         text.spokenPlaceholder = spokenPlaceholder
         context.coordinator.growsWithContent = growsWithContent
+        context.coordinator.heights = minHeight...max(maxHeight, minHeight)
         (scroll as? ComposerScrollView)?.growsUpTo = growsWithContent ? max(maxHeight, minHeight) : nil
         context.coordinator.sync(text)
         context.coordinator.updateFloatingBar(text)
     }
 
     public static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+        coordinator.session.syncBody()
         coordinator.hideFloatingBar()
         coordinator.dateTip.hide()
     }
@@ -147,6 +154,7 @@ public struct ComposerEditor: NSViewRepresentable {
         let width = proposal.width ?? nsView.bounds.width
         guard width.isFinite, width > 0 else { return nil }
         let height = min(max(text.contentHeight(forWidth: width), minHeight), max(maxHeight, minHeight))
+        context.coordinator.measuredHeight = height
         return CGSize(width: width, height: height)
     }
 
@@ -155,6 +163,9 @@ public struct ComposerEditor: NSViewRepresentable {
         let session: ComposeSession
         let manager: ComposeManager
         var growsWithContent = false
+        var heights: ClosedRange<CGFloat> = 0...CGFloat.greatestFiniteMagnitude
+        // The height last given to SwiftUI, so typing asks it to measure again only when the height changes
+        var measuredHeight: CGFloat?
         var theme: ThemeTokens = .light
         private var appliedRevision = -1
         private var appliedSnippet: UUID?
@@ -163,6 +174,8 @@ public struct ComposerEditor: NSViewRepresentable {
         private var images: [String: InlineImageContent] = [:]
 
         var keymapRevision = -1
+        private var mentionMayBeDismissed = false
+        private(set) var fullTextTriggerReads = 0
 
         init(session: ComposeSession, manager: ComposeManager) {
             self.session = session
@@ -183,14 +196,19 @@ public struct ComposerEditor: NSViewRepresentable {
                 if let panel = session.aiPanel { panel.close() } else { onClose() }
             }
             text.onFiles = { urls in session.attach(urls) }
-            text.onTyped = { [weak self] string, caret in self?.typed(string, caret: caret, in: text) }
-            text.pickerKeys = { key in
+            text.onTypedCaret = { [weak self, weak text] caret in
+                guard let text else { return }
+                self?.typed(caret: caret, in: text)
+            }
+            text.pickerKeys = { [weak self] key in
                 if let mention = session.mentionPicker {
                     switch key {
                     case .up: mention.moveCursor(by: -1)
                     case .down: mention.moveCursor(by: 1)
                     case .choose: return mention.confirm()
-                    case .close: session.dismissMention()
+                    case .close:
+                        self?.mentionMayBeDismissed = true
+                        session.dismissMention()
                     }
                     return true
                 }
@@ -209,6 +227,7 @@ public struct ComposerEditor: NSViewRepresentable {
             text.inlineImageProvider = { [weak self] ref in self?.image(ref) }
             text.onPasteCleaned = { report in session.didPaste(report) }
             text.onReload = { session.dropMentionUndo() }
+            text.onLeavingWindow = { [weak self] in self?.session.syncBody() }
             if let sidebar = manager.calendarSidebar {
                 text.dateTimeZone = sidebar.timeZone
                 text.onDateClicked = { span in manager.openEvent(at: span.mention, from: session) }
@@ -249,6 +268,7 @@ public struct ComposerEditor: NSViewRepresentable {
                 } else {
                     appliedRevision = session.documentRevision
                     if text.document != session.document { text.load(session.document) }
+                    session.editorReloaded(self)
                 }
             }
             if let insertion = session.pendingSnippet, insertion.id != appliedSnippet {
@@ -262,7 +282,10 @@ public struct ComposerEditor: NSViewRepresentable {
 
         private func insertPendingReply(_ reply: ComposeSession.PendingReply, in text: ComposerTextView, attempt: Int = 0) {
             guard text.window != nil || attempt >= 10 else {
-                if text.document != reply.base { text.load(reply.base) }
+                if text.document != reply.base {
+                    text.load(reply.base)
+                    session.editorReloaded(self)
+                }
                 DispatchQueue.main.async { [weak self, weak text] in
                     guard let self, let text, self.session.pendingReply == reply else { return }
                     guard reply.revision == self.session.documentRevision else { return self.sync(text) }
@@ -277,6 +300,7 @@ public struct ComposerEditor: NSViewRepresentable {
             let range = reply.replacesAll ? NSRange(location: 0, length: length) : NSRange(location: length, length: 0)
             guard text.replaceText(in: range, with: reply.insertion) else {
                 text.load(session.document)
+                session.editorReloaded(self)
                 return
             }
             text.setSelectedRange(NSRange(location: range.location + (reply.insertion as NSString).length, length: 0))
@@ -284,21 +308,25 @@ public struct ComposerEditor: NSViewRepresentable {
 
         func reload(_ text: ComposerTextView) {
             text.load(session.document)
+            session.editorReloaded(self)
         }
 
+        // Runs on every keystroke, so nothing here may read or convert the whole body
         public func textDidChange(_ notification: Notification) {
             guard let text = notification.object as? ComposerTextView else { return }
-            session.updateBody(text.document)
+            session.bodyEdited(in: self)
             text.scheduleDateScan()
             publishFormat(text)
             if growsWithContent {
+                measureGrowth(text)
                 DispatchQueue.main.async { [weak text] in text?.revealCaretInEnclosingScrollViews() }
             }
             if session.snippetTriggerRange != nil {
-                session.updateSnippetTrigger(SnippetTrigger.pendingQuery(in: text.string, caret: text.selectedRange().location))
+                session.updateSnippetTrigger(ComposerTriggerScanner.snippetPendingQuery(in: text,
+                                                                                        caret: text.selectedRange().location))
             }
             if session.mentionPicker != nil, !text.hasMarkedText() {
-                session.updateMention(in: text.string, caret: text.selectedRange().location, mayOpen: false)
+                updateMention(caret: text.selectedRange().location, in: text, mayOpen: false)
             }
         }
 
@@ -307,10 +335,11 @@ public struct ComposerEditor: NSViewRepresentable {
             publishFormat(text)
             text.followCaretDate()
             if session.mentionPicker != nil, !text.hasMarkedText() {
-                session.updateMention(in: text.string, caret: text.selectedRange().location, mayOpen: false)
+                updateMention(caret: text.selectedRange().location, in: text, mayOpen: false)
             }
             guard session.snippetTriggerRange != nil else { return }
-            session.updateSnippetTrigger(SnippetTrigger.pendingQuery(in: text.string, caret: text.selectedRange().location))
+            session.updateSnippetTrigger(ComposerTriggerScanner.snippetPendingQuery(in: text,
+                                                                                    caret: text.selectedRange().location))
         }
 
         public func textDidEndEditing(_ notification: Notification) {
@@ -319,6 +348,21 @@ public struct ComposerEditor: NSViewRepresentable {
         }
 
         let dateTip = DateCaretTip()
+
+        // Asks SwiftUI to size the body again when typing changed its height. Past the tallest it may be, the height
+        // can't change what shows, so a long body skips the full measure
+        func measureGrowth(_ text: ComposerTextView) {
+            if let measured = measuredHeight, measured >= heights.upperBound,
+               text.estimatedContentHeight > heights.upperBound + 2 * text.bridge.lineHeightValue {
+                return
+            }
+            let width = (text.textContainer?.size.width ?? text.bounds.width) + 2 * text.textContainerInset.width
+            guard width > 0 else { return }
+            let height = min(max(text.contentHeight(forWidth: width), heights.lowerBound), heights.upperBound)
+            guard height != measuredHeight else { return }
+            measuredHeight = height
+            session.bodyLayoutChanged()
+        }
 
         func caretDateChanged(_ span: CalendarDateSpan?, caret: NSRect, in text: ComposerTextView) {
             guard span != nil, caret != .zero, let window = text.window, window.firstResponder === text,
@@ -358,9 +402,22 @@ public struct ComposerEditor: NSViewRepresentable {
             floatingBar.hide()
         }
 
-        private func typed(_ string: String, caret: Int, in text: ComposerTextView) {
-            session.updateMention(in: string, caret: caret, mayOpen: true)
-            switch SnippetTrigger.detect(in: string, caret: caret, shortcuts: session.snippetShortcuts) {
+        private func updateMention(caret: Int, in text: ComposerTextView, mayOpen: Bool) {
+            guard let pending = ComposerTriggerScanner.mentionPending(in: text, caret: caret), !pending.query.isEmpty else {
+                if session.mentionPicker != nil || mentionMayBeDismissed {
+                    mentionMayBeDismissed = false
+                    session.updateMention(in: "", caret: 0, mayOpen: false)
+                }
+                return
+            }
+            mentionMayBeDismissed = true
+            fullTextTriggerReads += 1
+            session.updateMention(in: text.string, caret: caret, mayOpen: mayOpen)
+        }
+
+        private func typed(caret: Int, in text: ComposerTextView) {
+            updateMention(caret: caret, in: text, mayOpen: true)
+            switch ComposerTriggerScanner.snippetDetect(in: text, caret: caret, shortcuts: session.snippetShortcuts) {
             case .openPicker(let range, let query):
                 if session.snippetPicker == nil { session.openSnippetPicker(replacing: range, query: query) }
             case .expand(let range, let shortcut):
@@ -472,9 +529,13 @@ extension ComposerEditor.Coordinator: ComposeTextEditing {
 
     public var editorUndoManager: UndoManager? { textView?.undoManager }
 
+    public var editorDocument: RichTextDocument? { textView?.document }
+
+    public var editorIsEmpty: Bool { (textView?.textStorage?.length ?? 0) == 0 }
+
     public func placeCaret(at offset: Int) {
         guard let textView else { return }
-        let at = min(max(0, offset), (textView.string as NSString).length)
+        let at = min(max(0, offset), textView.textStorage?.length ?? 0)
         textView.setSelectedRange(NSRange(location: at, length: 0))
     }
 }

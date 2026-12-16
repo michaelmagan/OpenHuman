@@ -99,4 +99,17 @@ private func parse(_ s: String) -> Result<MailLink, MailLinkError> { MailLinkPar
         #expect(parse(text) == .success(link))
         #expect(parse(text.replacingOccurrences(of: "@", with: "%40")) == .success(link), "percent-encoded @ is accepted")
     }
+
+    @Test func excessReviewIDsAndRecipientsFailFastAndC1ControlsAreHandled() {
+        let manyReview = (0..<500).map { "d\($0)" }.joined(separator: ",")
+        #expect(parse("openhuman://review?account=w&ids=" + manyReview) == .failure(.tooManyItems))
+        let manyRecipients = (0..<200).map { "u\($0)@example.com" }.joined(separator: ",")
+        #expect(parse("openhuman://compose?to=" + manyRecipients) == .failure(.tooManyItems))
+        #expect(!MailLinkParser.isPlausibleAddress("a\u{0085}b@example.com"))
+        #expect(MailLinkParser.stripControls("plain text\n\tline") == "plain text\n\tline")
+        #expect(MailLinkParser.stripControls("a\u{0085}b\u{0007}c") == "abc")
+        #expect(MailLinkParser.singleLine("already one line") == "already one line")
+        #expect(MailLinkBuilder.encode("me@example.com") == "me@example.com")
+        #expect(MailLinkBuilder.encode("\u{0000}\u{000F}\u{0010} ") == "%00%0F%10%20")
+    }
 }

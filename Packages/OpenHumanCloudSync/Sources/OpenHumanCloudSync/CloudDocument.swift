@@ -85,8 +85,15 @@ public struct CloudDocument: Sendable, Hashable, Codable {
     private enum CodingKeys: String, CodingKey { case fields = "f", deletedAt = "d" }
 
     public var version: HLC? {
-        let stamps = fields.values.map(\.hlc) + (deletedAt.map { [$0] } ?? [])
-        return stamps.max()
+        var latest = deletedAt
+        for field in fields.values {
+            if let current = latest {
+                if field.hlc > current { latest = field.hlc }
+            } else {
+                latest = field.hlc
+            }
+        }
+        return latest
     }
 
     public var isDeleted: Bool {
@@ -101,18 +108,34 @@ public struct CloudDocument: Sendable, Hashable, Codable {
 }
 
 enum CloudCanonical {
-    static func encode<T: Encodable>(_ value: T) throws -> Data {
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(value)
+        return encoder
     }
 
-    static func digest(_ document: CloudDocument) throws -> Data {
-        let encoded = try encode(document)
-        return Data(SHA256.hash(data: encoded).prefix(16))
+    static func encode<T: Encodable>(_ value: T, using encoder: JSONEncoder? = nil) throws -> Data {
+        let active = encoder ?? makeEncoder()
+        return try active.encode(value)
+    }
+
+    static func digest(encoded: Data) -> Data {
+        Data(SHA256.hash(data: encoded).prefix(16))
+    }
+
+    static func digest(_ document: CloudDocument, using encoder: JSONEncoder? = nil) throws -> Data {
+        digest(encoded: try encode(document, using: encoder))
     }
 
     static func hex<D: Sequence>(_ bytes: D) -> String where D.Element == UInt8 {
-        bytes.map { String(format: "%02x", $0) }.joined()
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.underestimatedCount * 2)
+        for byte in bytes {
+            out.append(hexDigits[Int(byte >> 4)])
+            out.append(hexDigits[Int(byte & 0x0F)])
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

@@ -24,13 +24,14 @@ extension MailStore {
 
     static func sentReplies(account: AccountID, since: Date, scanLimit: Int, in db: Database) throws -> [SentReplies] {
         let mine = try ThreadAggregator.myAddresses(account: account.rawValue, in: db)
-        let rows = try Row.fetchAll(db, sql: """
+        let rows = try Row.fetchAll(db.cached("""
             SELECT internal_date, to_json FROM messages
             WHERE account_id = ?1 AND is_sent = 1 AND internal_date >= ?2
               AND is_draft = 0 AND in_trash = 0 AND in_spam = 0
               AND in_reply_to IS NOT NULL AND in_reply_to != ''
             ORDER BY internal_date DESC LIMIT ?3
-            """, arguments: [account.rawValue, Int64((since.timeIntervalSince1970 * 1000).rounded(.down)), max(scanLimit, 0)])
+            """), arguments: [account.rawValue, Int64((since.timeIntervalSince1970 * 1000).rounded(.down)), max(scanLimit, 0)])
+        let decoder = JSONDecoder()
         var dates: [String: [Date]] = [:]
         var names: [String: String] = [:]
         for row in rows {
@@ -38,7 +39,7 @@ extension MailStore {
             let json: String = row["to_json"]
             let at = Date(timeIntervalSince1970: Double(millis) / 1000)
             var counted: Set<String> = []
-            for address in DraftRowCodec.decodeAddresses(json) {
+            for address in DraftRowCodec.decodeAddresses(json, decoder: decoder) {
                 let email = address.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                 guard !email.isEmpty, !mine.contains(email), counted.insert(email).inserted else { continue }
                 dates[email, default: []].append(at)

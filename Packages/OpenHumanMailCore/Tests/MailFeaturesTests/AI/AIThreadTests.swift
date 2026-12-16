@@ -161,6 +161,29 @@ import Testing
         #expect(replies.phase == .idle && replies.isOffered)
     }
 
+    @Test func concurrentContextLoadsCoalesceAndPartialCancellationKeepsSurvivingWaiter() async throws {
+        let f = AskFixture(settings: AISettings(draftReplies: .onDeviceAuto))
+        await f.loaded()
+        let thread = try await f.conversation(matching: "hiring loop").id
+        f.source.resetReads()
+        f.source.holdDetails()
+
+        let first = Task { await f.center.context(for: thread, trigger: .automatic) }
+        let second = Task { await f.center.context(for: thread, trigger: .automatic) }
+        await eventually { f.source.detailReads.count == 1 }
+        #expect(f.source.detailReads == [thread], "concurrent callers share one detail load")
+
+        first.cancel()
+        let firstResult = await first.value
+        #expect(firstResult == nil)
+
+        f.source.releaseDetails()
+        let secondResult = await second.value
+        let loaded = try #require(secondResult)
+        #expect(loaded.input.trigger == .automatic && !loaded.messageKeys.isEmpty)
+        #expect(f.source.detailReads == [thread], "surviving waiter completes from the single coalesced load")
+    }
+
     @Test func aSummaryNeverShowsThePromptsOwnTags() async throws {
         let provider = ScriptedProvider { request, _ in
             request.task == .summarize
@@ -404,6 +427,13 @@ import Testing
         #expect(segments.filter { $0.kind != .inserted }.map(\.text).joined() == "I have reviewed the figures.")
         let long = String(repeating: "word ", count: 700)
         #expect(AITextDiff.segments(from: long, to: "short").map(\.kind) == [.deleted, .inserted])
+        #expect(AITextDiff.segments(from: "", to: "").isEmpty)
+        #expect(AITextDiff.segments(from: "same text", to: "same text") == [.init(kind: .kept, text: "same text")])
+        #expect(AITextDiff.segments(from: "", to: "added") == [.init(kind: .inserted, text: "added")])
+        #expect(AITextDiff.segments(from: "gone", to: "") == [.init(kind: .deleted, text: "gone")])
+        let repeated = AITextDiff.segments(from: "y x x", to: "z x")
+        #expect(repeated.filter { $0.kind != .deleted }.map(\.text).joined() == "z x")
+        #expect(repeated.filter { $0.kind != .inserted }.map(\.text).joined() == "y x x")
     }
 
     @Test func noAICodeSendsOrWritesMail() throws {

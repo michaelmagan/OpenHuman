@@ -216,6 +216,7 @@ public struct AttachmentItem: Identifiable, Hashable, Sendable {
     public var contentID: String?
     public var isInline: Bool
     public var localFileURL: URL?
+    public var gmailAttachmentID: String?
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -227,7 +228,8 @@ public struct AttachmentItem: Identifiable, Hashable, Sendable {
         size: Int,
         contentID: String? = nil,
         isInline: Bool,
-        localFileURL: URL? = nil
+        localFileURL: URL? = nil,
+        gmailAttachmentID: String? = nil
     ) {
         self.id = id
         self.messageRowID = messageRowID
@@ -238,6 +240,7 @@ public struct AttachmentItem: Identifiable, Hashable, Sendable {
         self.contentID = contentID
         self.isInline = isInline
         self.localFileURL = localFileURL
+        self.gmailAttachmentID = gmailAttachmentID
     }
     // end generated-init
 }

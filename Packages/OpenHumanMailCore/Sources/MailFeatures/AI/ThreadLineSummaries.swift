@@ -23,24 +23,29 @@ public final class ThreadLineSummaries {
     }
     @ObservationIgnored var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
+    static let capacity = 250
+
     @ObservationIgnored private weak var center: AICenter?
     @ObservationIgnored private var lines: [ThreadKey: (newest: MessageKey, text: String)] = [:]
+    @ObservationIgnored private var cacheOrder: [ThreadKey] = []
     @ObservationIgnored private var queue: [ThreadKey] = []
     @ObservationIgnored private var foreground: Set<ThreadKey> = []
     @ObservationIgnored private var running: [ThreadKey: Task<Void, Never>] = [:]
     @ObservationIgnored private var backgroundTask: Task<Void, Never>?
-    @ObservationIgnored private var powerObserver: NSObjectProtocol?
+    @ObservationIgnored private var observers: [any NSObjectProtocol] = []
 
     init(center: AICenter) {
         self.center = center
-        powerObserver = NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil,
-                                                               queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.pump() }
+        let names: [Notification.Name] = [.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification]
+        for name in names {
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.pump() }
+            })
         }
     }
 
     isolated deinit {
-        if let powerObserver { NotificationCenter.default.removeObserver(powerObserver) }
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
         backgroundTask?.cancel()
         for task in running.values { task.cancel() }
     }
@@ -59,6 +64,7 @@ public final class ThreadLineSummaries {
     public func request(_ thread: ThreadKey) {
         foreground.insert(thread)
         queue.removeAll { $0 == thread }
+        guard running[thread] == nil else { return }
         queue.insert(thread, at: 0)
         pump()
     }
@@ -67,16 +73,25 @@ public final class ThreadLineSummaries {
         guard let center, await isEnabled(), running[thread] == nil, !Task.isCancelled else { return false }
         guard let context = await center.context(for: thread, trigger: .automatic),
               let newest = context.messageKeys.last, !Task.isCancelled else { return false }
+        return await prepare(thread, context: context, newest: newest)
+    }
+
+    func prepare(_ thread: ThreadKey, context: AIThreadContext, newest: MessageKey) async -> Bool {
+        guard let center, await isEnabled(), running[thread] == nil, !Task.isCancelled else { return false }
         if let known = lines[thread], known.newest == newest {
             if states[thread] == nil { states[thread] = .ready(known.text) }
+            touchCache(thread)
             return false
         }
         do {
             let line = try await center.features.summarizeLine(context.input)
-            guard !Task.isCancelled else { return true }
-            lines[thread] = (newest, line.text)
-            states[thread] = .ready(line.text)
+            guard !Task.isCancelled else { return false }
+            recordLine(line.text, for: thread, newest: newest)
             return !line.fromCache
+        } catch is CancellationError {
+            return false
+        } catch AIError.cancelled, AIError.unavailable {
+            return false
         } catch {
             return true
         }
@@ -117,6 +132,7 @@ public final class ThreadLineSummaries {
         queue = []
         foreground = []
         lines = [:]
+        cacheOrder = []
         states = [:]
     }
 
@@ -136,7 +152,6 @@ public final class ThreadLineSummaries {
     }
 
     func pump() {
-        isPausedForPower = false
         while running.count < maxConcurrent, let index = queue.firstIndex(where: { canStart($0) }) {
             let thread = queue.remove(at: index)
             running[thread] = Task { [weak self] in
@@ -146,11 +161,31 @@ public final class ThreadLineSummaries {
                 self.pump()
             }
         }
-        if queue.contains(where: { !foreground.contains($0) }), isConstrained() { isPausedForPower = true }
+        let paused = queue.contains(where: { !foreground.contains($0) }) && isConstrained()
+        if isPausedForPower != paused { isPausedForPower = paused }
     }
 
     private func canStart(_ thread: ThreadKey) -> Bool {
         foreground.contains(thread) || !isConstrained()
+    }
+
+    private func recordLine(_ text: String, for thread: ThreadKey, newest: MessageKey) {
+        lines[thread] = (newest, text)
+        states[thread] = .ready(text)
+        touchCache(thread)
+    }
+
+    private func touchCache(_ thread: ThreadKey) {
+        cacheOrder.removeAll { $0 == thread }
+        cacheOrder.append(thread)
+        while cacheOrder.count > Self.capacity {
+            guard let evictIndex = cacheOrder.firstIndex(where: { !foreground.contains($0) && running[$0] == nil }) else {
+                break
+            }
+            let old = cacheOrder.remove(at: evictIndex)
+            lines[old] = nil
+            states[old] = nil
+        }
     }
 
     private func run(_ thread: ThreadKey) async {
@@ -160,26 +195,30 @@ public final class ThreadLineSummaries {
         }
         guard let context = await center.context(for: thread, trigger: .automatic),
               let newest = context.messageKeys.last, !Task.isCancelled else {
-            if !Task.isCancelled { states[thread] = .unavailable }
+            if !Task.isCancelled {
+                states[thread] = .unavailable
+                touchCache(thread)
+            }
             return
         }
         if let known = lines[thread], known.newest == newest {
             states[thread] = .ready(known.text)
+            touchCache(thread)
             return
         }
         states[thread] = .generating
         do {
             let line = try await center.features.summarizeLine(context.input)
             guard !Task.isCancelled else { return }
-            lines[thread] = (newest, line.text)
-            states[thread] = .ready(line.text)
+            recordLine(line.text, for: thread, newest: newest)
         } catch {
             guard !Task.isCancelled else { return }
             states[thread] = .unavailable
+            touchCache(thread)
         }
     }
 
-    private func isEnabled() async -> Bool {
+    func isEnabled() async -> Bool {
         guard let center, center.settings.enabled else { return false }
         guard let settings = center.environment?.settings,
               let stored = try? await settings.get(AppSettings.aiSummarizeEveryConversation) else {

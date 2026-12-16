@@ -139,6 +139,7 @@ public final class ReaderWebKit {
     private let imagesIdentifier: String
     private var configurations: [Mode: WKWebViewConfiguration] = [:]
     private var preparing: Task<Void, Never>?
+    private var memoryPressure: (any DispatchSourceMemoryPressure)?
     let cidHandler = CIDSchemeHandler()
     let heightRouter = HeightMessageRouter()
     let linkRouter = LinkMessageRouter()
@@ -158,9 +159,15 @@ public final class ReaderWebKit {
         self.imagesIdentifier = imagesIdentifier
     }
 
+    isolated deinit {
+        preparing?.cancel()
+        memoryPressure?.cancel()
+    }
+
     public var isPrepared: Bool { ruleList != nil || compileError != nil }
 
     public func prepare() async {
+        watchMemoryPressure()
         if isPrepared { return }
         if let preparing { return await preparing.value }
         let task = Task { @MainActor in
@@ -177,6 +184,25 @@ public final class ReaderWebKit {
         }
         preparing = task
         await task.value
+    }
+
+    func handleMemoryPressure() {
+        pool.drain()
+        ReaderWebView.heightCache.removeAll()
+    }
+
+    // Started from prepare(), not init, so a ReaderWebKit made in a test stays inert until it is used
+    private func watchMemoryPressure() {
+        guard memoryPressure == nil else { return }
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.handleMemoryPressure()
+            }
+        }
+        source.resume()
+        memoryPressure = source
     }
 
     private static func compile(_ rules: String, identifier: String) async throws -> WKContentRuleList {

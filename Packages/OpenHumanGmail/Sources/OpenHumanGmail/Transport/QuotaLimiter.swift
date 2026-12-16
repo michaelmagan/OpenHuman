@@ -59,8 +59,12 @@ public actor QuotaLimiter {
     }
 
     public func release() {
-        if let index = Self.bestIndex(slotWaiters.map(\.priority)) {
-            slotWaiters.remove(at: index).continuation.resume()
+        if !slotWaiters.isEmpty {
+            var best = 0
+            for index in 1..<slotWaiters.count where slotWaiters[index].priority > slotWaiters[best].priority {
+                best = index
+            }
+            slotWaiters.remove(at: best).continuation.resume()
         } else {
             slotsInUse = max(0, slotsInUse - 1)
         }
@@ -83,14 +87,6 @@ public actor QuotaLimiter {
     var waiting: Int { slotWaiters.count + tokenWaiters.count }
 
     var chargedUnits: [Int] { usage.map(\.units) }
-
-    private static func bestIndex(_ priorities: [RequestPriority]) -> Int? {
-        var best: Int?
-        for (index, priority) in priorities.enumerated() where best == nil || priority > priorities[best!] {
-            best = index
-        }
-        return best
-    }
 
     private func acquireSlot(priority: RequestPriority) async throws {
         if slotsInUse < maxConcurrent {
@@ -146,13 +142,52 @@ public actor QuotaLimiter {
 
     private func dispatch() {
         refill()
+        guard !tokenWaiters.isEmpty else {
+            arm(nil)
+            return
+        }
         let now = clock.now
         let paused = pausedUntil.map { now < $0 } ?? false
+        if tokenWaiters.count == 1 {
+            let waiter = tokenWaiters[0]
+            let interactive = waiter.priority == .interactive
+            let deadline = waiter.started.addingTimeInterval(Self.interactiveMaxWait.timeInterval)
+            let need = min(Double(waiter.units), capacity)
+            if interactive, now >= deadline {
+                if tokens + Self.epsilon < need {
+                    Log(.gmail).notice("quota: interactive request sent after \(Self.interactiveMaxWait) without tokens")
+                }
+            } else if !interactive, paused, let until = pausedUntil {
+                arm(until)
+                return
+            } else {
+                var ready = now
+                let deficit = need - tokens
+                if deficit > Self.epsilon { ready = now.addingTimeInterval(deficit / refillPerSecond) }
+                if waiter.priority == .backfill {
+                    let floorDeficit = capacity * Self.backfillFloor + Self.epsilon - tokens
+                    if floorDeficit > 0 { ready = max(ready, now.addingTimeInterval(floorDeficit / refillPerSecond)) }
+                }
+                if ready > now {
+                    var wake = max(ready, now.addingTimeInterval(0.001))
+                    if interactive { wake = min(wake, deadline) }
+                    arm(wake)
+                    return
+                }
+            }
+            tokens -= Double(waiter.units)
+            record(waiter.units, at: now)
+            tokenWaiters.removeAll(keepingCapacity: true)
+            arm(nil)
+            waiter.continuation.resume()
+            return
+        }
+
         let order = tokenWaiters.indices.sorted {
             let (a, b) = (tokenWaiters[$0], tokenWaiters[$1])
             return a.priority != b.priority ? a.priority > b.priority : a.id < b.id
         }
-        var served = Set<Int>()
+        var served: Set<Int> = []
         var next: Date?
         func want(_ date: Date) { next = next.map { min($0, date) } ?? date }
         for index in order {
@@ -188,8 +223,18 @@ public actor QuotaLimiter {
             served.insert(waiter.id)
         }
         if !served.isEmpty {
-            let done = tokenWaiters.filter { served.contains($0.id) }
-            tokenWaiters.removeAll { served.contains($0.id) }
+            var done: [TokenWaiter] = []
+            done.reserveCapacity(served.count)
+            var remaining: [TokenWaiter] = []
+            remaining.reserveCapacity(tokenWaiters.count - served.count)
+            for waiter in tokenWaiters {
+                if served.contains(waiter.id) {
+                    done.append(waiter)
+                } else {
+                    remaining.append(waiter)
+                }
+            }
+            tokenWaiters = remaining
             for waiter in done { waiter.continuation.resume() }
         }
         arm(next)

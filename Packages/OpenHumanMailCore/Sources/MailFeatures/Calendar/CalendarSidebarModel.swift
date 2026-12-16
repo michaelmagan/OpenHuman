@@ -127,6 +127,7 @@ public final class CalendarSidebarModel {
     }
 
     isolated deinit {
+        if let storeObserver { eventStore.stopObserving(storeObserver) }
         followTask?.cancel()
         for follower in followers.values { follower.cancel() }
     }

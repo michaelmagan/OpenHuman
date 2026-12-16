@@ -27,7 +27,14 @@ public actor MailEngine {
     var inBackground = false
     static let maintenanceEvery: TimeInterval = 600
     var lastMaintenanceAt: Date?
+    private(set) var activationLabelRefreshes: Set<ObjectIdentifier> = []
+    struct MessageBodyFetchKey: Hashable {
+        let account: AccountID
+        let message: GmailMessageID
+    }
+
     var threadBodyFetches: [ThreadRowID: Task<Int, Error>] = [:]
+    var messageBodyFetches: [MessageBodyFetchKey: Task<Bool, Error>] = [:]
     var background: [Task<Void, Never>] = []
     var draftDebouncer: DraftSaveDebouncer?
 
@@ -281,8 +288,7 @@ public actor MailEngine {
             for runtime in runtimes.values {
                 if resumes { await runtime.syncer.resumeBackfill() }
                 await runtime.setActive(true)
-                let syncer = runtime.syncer
-                Task { try? await syncer.refreshLabels() }
+                refreshLabelsOnActivation(runtime.syncer)
             }
         case .didResignActive:
             isActive = false
@@ -310,6 +316,28 @@ public actor MailEngine {
         case .willTerminate:
             break
         }
+    }
+
+    private func refreshLabelsOnActivation(_ syncer: AccountSyncer) {
+        guard reachability.isReachable else { return }
+        let id = ObjectIdentifier(syncer)
+        // Keep one activation task per syncer so a shared failure is logged once.
+        guard activationLabelRefreshes.insert(id).inserted else { return }
+        Task { [weak self, log] in
+            do {
+                try await syncer.refreshLabelsIfStale(maxAge: ScheduleGuard.labelsMaxAge)
+            } catch {
+                let code = AccountSyncer.code(error)
+                if code != "cancelled" {
+                    log.notice("account \(syncer.account.rawValue): activation label refresh failed (\(code))")
+                }
+            }
+            await self?.activationLabelRefreshFinished(id)
+        }
+    }
+
+    private func activationLabelRefreshFinished(_ id: ObjectIdentifier) {
+        activationLabelRefreshes.remove(id)
     }
 
     func pokeAllSyncs() async {

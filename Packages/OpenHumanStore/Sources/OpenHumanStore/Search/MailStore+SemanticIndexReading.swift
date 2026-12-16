@@ -104,8 +104,7 @@ extension MailStore: SemanticIndexReading {
             let complete = try Bool.fetchOne(db, sql: "SELECT body_backfill_complete FROM sync_state WHERE account_id = ?",
                                              arguments: [account.rawValue]) ?? false
             if let cap {
-                let stored = try Int.fetchOne(db, sql: "SELECT count(*) FROM messages WHERE account_id = ? AND body_state = 2",
-                                              arguments: [account.rawValue]) ?? 0
+                let stored = try Int.fetchOne(db.cached(Self.storedBodyCountSQL), arguments: [account.rawValue]) ?? 0
                 if stored >= cap { return .capped }
             }
             return complete ? .complete : .downloading
@@ -114,10 +113,18 @@ extension MailStore: SemanticIndexReading {
 
     public func indexableCount(account: AccountID) throws -> Int {
         try read { db in
-            try Int.fetchOne(db, sql: "SELECT count(*) FROM messages WHERE account_id = ? AND is_draft = 0 AND in_spam = 0",
-                             arguments: [account.rawValue]) ?? 0
+            try Int.fetchOne(db.cached(Self.indexableCountSQL), arguments: [account.rawValue]) ?? 0
         }
     }
+
+    // Both counts are index-only (SchemaV3). is_draft and in_spam are NOT NULL and hold 0 or 1, so
+    // all - (draft or spam) equals count(is_draft = 0 AND in_spam = 0) without reading message rows.
+    // The predicates must repeat the partial indexes' WHERE terms exactly.
+    static let indexableCountSQL = """
+        SELECT (SELECT count(*) FROM messages WHERE account_id = ?1)
+             - (SELECT count(*) FROM messages WHERE account_id = ?1 AND (is_draft = 1 OR in_spam = 1))
+        """
+    static let storedBodyCountSQL = "SELECT count(*) FROM messages WHERE account_id = ?1 AND body_state = 2"
 
     private static func indexable(_ row: Row) -> IndexableMessage {
         let at: Int64 = row["internal_date"]

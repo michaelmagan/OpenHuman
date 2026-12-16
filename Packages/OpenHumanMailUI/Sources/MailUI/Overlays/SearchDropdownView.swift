@@ -419,24 +419,39 @@ struct SearchTipsLayout: Layout {
 
     var minRowHeight: CGFloat
 
+    struct Cache {
+        var examples: [CGSize] = []
+        var maxExampleWidth: CGFloat = 0
+    }
+
     struct Row: Equatable {
         let example: CGRect
         let meaning: CGRect
         let shown: Bool
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let examples = Self.examples(subviews)
-        let exampleWidth = examples.map(\.width).max() ?? 0
+    func makeCache(subviews: Subviews) -> Cache {
+        let sizes = Self.examples(subviews)
+        return Cache(examples: sizes, maxExampleWidth: sizes.map(\.width).max() ?? 0)
+    }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        let sizes = Self.examples(subviews)
+        cache = Cache(examples: sizes, maxExampleWidth: sizes.map(\.width).max() ?? 0)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
+        let exampleWidth = cache.maxExampleWidth
         let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
             ?? exampleWidth + Self.columnSpacing + (Self.meanings(subviews, width: nil).map(\.width).max() ?? 0)
         if let height = proposal.height, height.isFinite { return CGSize(width: width, height: height) }
-        let natural = layoutRows(subviews, width: width, height: .infinity)
+        let natural = layoutRows(subviews, examples: cache.examples, maxExampleWidth: exampleWidth, width: width, height: .infinity)
         return CGSize(width: width, height: natural.map { max($0.example.maxY, $0.meaning.maxY) }.max() ?? 0)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        for (index, row) in layoutRows(subviews, width: bounds.width, height: bounds.height).enumerated() {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        for (index, row) in layoutRows(subviews, examples: cache.examples, maxExampleWidth: cache.maxExampleWidth,
+                                       width: bounds.width, height: bounds.height).enumerated() {
             // Below the column, out of sight once it clips
             let offset = row.shown ? CGPoint(x: bounds.minX, y: bounds.minY) : CGPoint(x: bounds.minX, y: bounds.maxY + 1000)
             for (subview, frame) in [(subviews[2 * index], row.example), (subviews[2 * index + 1], row.meaning)] {
@@ -446,9 +461,9 @@ struct SearchTipsLayout: Layout {
         }
     }
 
-    private func layoutRows(_ subviews: Subviews, width: CGFloat, height: CGFloat) -> [Row] {
-        let examples = Self.examples(subviews)
-        let exampleWidth = min(examples.map(\.width).max() ?? 0, width)
+    private func layoutRows(_ subviews: Subviews, examples: [CGSize], maxExampleWidth: CGFloat,
+                            width: CGFloat, height: CGFloat) -> [Row] {
+        let exampleWidth = min(maxExampleWidth, width)
         let meaningWidth = max(width - exampleWidth - Self.columnSpacing, 0)
         return Self.rows(examples: examples, meanings: Self.meanings(subviews, width: meaningWidth),
                          exampleWidth: exampleWidth, meaningWidth: meaningWidth, height: height, minRowHeight: minRowHeight)

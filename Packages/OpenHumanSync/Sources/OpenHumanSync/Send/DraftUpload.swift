@@ -39,7 +39,8 @@ struct DraftUpload: Sendable {
             break
         }
         do {
-            let message = try await context.message(for: draft)
+            let build = try await context.build(draft)
+            let message = build.message
             let raw = try message.raw(forSend: false)
             let thread = draft.gmailThreadID?.rawValue
             var saved: GmailDraft
@@ -62,11 +63,26 @@ struct DraftUpload: Sendable {
                 saved = try await create(raw, draft: draft, attempts: op.attempts, messageID: message.messageID,
                                          report: &report)
             }
+            let previousMessageID = draft.gmailMessageID
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
-            await applyMarkers(message.markerLabels, to: returned, draft: draft, report: &report)
-            return .init(.complete(.draftSaved(gmailDraftID: GmailDraftID(saved.id), gmailMessageID: GmailMessageID(returned.id),
+            context.noteUploaded(build, draft: draft.id, gmailMessageID: returned.id)
+            let markers = await applyMarkers(message.markerLabels, to: returned, draft: draft, report: &report)
+            let gmailDraftID = GmailDraftID(saved.id)
+            let gmailMessageID = GmailMessageID(returned.id)
+            let echo: OperationDrainer.DraftEcho?
+            if let markers, let threadID = returned.threadId ?? draft.gmailThreadID?.rawValue {
+                let entry = GmailMapper.uploadedDraftEcho(
+                    gmailDraftID: gmailDraftID, message: returned, threadID: threadID, labelIDs: markers.labelIDs,
+                    historyID: markers.historyID, draftMessage: message, rawSize: raw.count,
+                    appliedLabelAdd: markers.added, appliedLabelRemove: markers.removed)
+                echo = .uploaded(draftID: draft.id, entry: entry, replacedMessageID: previousMessageID)
+            } else {
+                echo = nil
+            }
+            return .init(.complete(.draftSaved(gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
                                                version: draft.localVersion,
-                                               gmailThreadID: returned.threadId.map { GmailThreadID($0) })))
+                                               gmailThreadID: returned.threadId.map { GmailThreadID($0) })),
+                         draftEcho: echo)
         } catch {
             return OperationDrainer.classify(error, now: now)
         }
@@ -98,27 +114,43 @@ struct DraftUpload: Sendable {
         return nil
     }
 
+    private struct MarkerResult: Sendable {
+        let labelIDs: [String]
+        let added: Set<String>
+        let removed: Set<String>
+        let historyID: HistoryID?
+    }
+
     private func applyMarkers(_ wanted: [String], to message: GmailMessage, draft: DraftListItem,
-                              report: inout OperationDrainer.PassReport) async {
+                              report: inout OperationDrainer.PassReport) async -> MarkerResult? {
         do {
             var current = message.labelIds
             let mayHaveMarkers = !wanted.isEmpty || DraftMessage.needsMarkerStrip(draft, currentLabelNames: [])
             if current == nil {
-                guard mayHaveMarkers else { return }
+                guard mayHaveMarkers else {
+                    return MarkerResult(labelIDs: ["DRAFT"], added: [], removed: [], historyID: message.historyIDValue)
+                }
                 report.gmailCalls += 1
                 current = try await context.api.getMessage(id: message.id, format: .minimal, metadataHeaders: [],
                                                            priority: .queue).labelIds
             }
-            let currentByName = try context.labels.names(of: current ?? [])
+            let baseLabels = current ?? ["DRAFT"]
+            let currentByName = try context.labels.names(of: baseLabels)
             let missing = wanted.filter { currentByName[$0] == nil }
             let stale = currentByName.filter { DraftMessage.isMarkerLabel($0.key) && !wanted.contains($0.key) }
                 .sorted { $0.key < $1.key }.map(\.value)
-            guard !missing.isEmpty || !stale.isEmpty else { return }
+            guard !missing.isEmpty || !stale.isEmpty else {
+                return MarkerResult(labelIDs: baseLabels, added: [], removed: [], historyID: message.historyIDValue)
+            }
             let add = try await context.labels.ensure(missing, report: &report)
             report.gmailCalls += 1
-            _ = try await context.api.modifyMessage(id: message.id, add: add, remove: stale)
+            let modified = try await context.api.modifyMessage(id: message.id, add: add, remove: stale)
+            let finalLabels = modified.labelIds ?? Array(Set(baseLabels).union(add).subtracting(stale)).sorted()
+            return MarkerResult(labelIDs: finalLabels, added: Set(add), removed: Set(stale),
+                                historyID: modified.historyIDValue ?? message.historyIDValue)
         } catch {
             context.log.notice("draft \(draft.id.rawValue): marker labels not applied (\(OperationDrainer.code(error)))")
+            return nil
         }
     }
 }

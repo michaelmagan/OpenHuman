@@ -53,12 +53,12 @@ struct FakeSession: LocalModelSession {
     func unload() async { owner.recordUnload() }
 }
 
-func makeManifest(declaredContext: Int? = 2048) -> (ModelManifest, Data) {
+func makeManifest(id: String = "tiny-test", declaredContext: Int? = 2048) -> (ModelManifest, Data) {
     let body = Data("fake weights".utf8)
     let digest = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
     let manifest = ModelManifest(
-        id: "tiny-test", displayName: "Tiny test model", sourceURL: URL(string: "https://models.example.test/tiny")!,
-        revision: "rev1", files: [.init(path: "w.bin", url: URL(string: "https://models.example.test/tiny/w.bin")!, sizeBytes: Int64(body.count), sha256: digest)],
+        id: id, displayName: "Tiny test model", sourceURL: URL(string: "https://models.example.test/\(id)")!,
+        revision: "rev1", files: [.init(path: "w.bin", url: URL(string: "https://models.example.test/\(id)/w.bin")!, sizeBytes: Int64(body.count), sha256: digest)],
         license: "test", format: .mlx, declaredContextTokens: declaredContext)
     return (manifest, body)
 }
@@ -119,7 +119,9 @@ func sampleRequest() -> AIRequest {
         defer { try? FileManager.default.removeItem(at: root) }
         let (manifest, body) = makeManifest()
         let store = await installed(manifest, body, root: root)
-        let provider = LocalModelProvider(manifest: manifest, store: store, allowsModelLoading: { true })
+        let provider = LocalModelProvider(
+            manifest: manifest, store: store, allowsModelLoading: { true },
+            residency: ModelResidencyCoordinator())
         await #expect(throws: AIError.unavailable(.other("This build does not include the local model runtime"))) {
             _ = try await collectText(provider.run(sampleRequest()))
         }
@@ -131,7 +133,9 @@ func sampleRequest() -> AIRequest {
         let (manifest, body) = makeManifest()
         let store = await installed(manifest, body, root: root)
         let runtime = FakeRuntime(answer: { system, input in "SYS[\(system)] IN[\(input.contains("Synthetic text.") ? "ok" : "missing")]" })
-        let provider = LocalModelProvider(manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true })
+        let provider = LocalModelProvider(
+            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true },
+            residency: ModelResidencyCoordinator())
         #expect(runtime.loads == 0)
         let first = try await collectText(provider.run(sampleRequest()))
         #expect(first.contains("SYS[Summarize.]"))
@@ -147,7 +151,9 @@ func sampleRequest() -> AIRequest {
         let (manifest, body) = makeManifest(declaredContext: 2048)
         let store = await installed(manifest, body, root: root)
         let runtime = FakeRuntime(contextSize: 16_384)
-        let provider = LocalModelProvider(manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true })
+        let provider = LocalModelProvider(
+            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true },
+            residency: ModelResidencyCoordinator())
         #expect(await provider.capabilities().contextTokens == 2048)
         #expect(await provider.capabilities().tokenCounting == .heuristic)
         _ = try await collectText(provider.run(sampleRequest()))
@@ -163,7 +169,9 @@ func sampleRequest() -> AIRequest {
         let (manifest, body) = makeManifest()
         let store = await installed(manifest, body, root: root)
         let runtime = FakeRuntime()
-        let provider = LocalModelProvider(manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true })
+        let provider = LocalModelProvider(
+            manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true },
+            residency: ModelResidencyCoordinator())
         _ = try await collectText(provider.run(sampleRequest()))
         #expect(await provider.isLoaded)
         await provider.handleMemoryPressure()
@@ -182,7 +190,7 @@ func sampleRequest() -> AIRequest {
         let sleeper = Hold<Void>()
         let provider = LocalModelProvider(
             manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { true }, idleTimeout: .milliseconds(150),
-            sleep: { _ in await sleeper.park() })
+            residency: ModelResidencyCoordinator(), sleep: { _ in await sleeper.park() })
         _ = try await collectText(provider.run(sampleRequest()))
         await sleeper.waitForArrivals(1)
         #expect(runtime.unloads == 0)
@@ -198,6 +206,7 @@ func sampleRequest() -> AIRequest {
         let store = await installed(manifest, body, root: root)
         let provider = LocalModelProvider(manifest: manifest, store: store)
         #expect(await provider.holder.idleTimeout == .seconds(60))
+        #expect(provider.residency === ModelResidencyCoordinator.shared)
     }
 
     @Test func theMemoryPressureSourceCanBeStartedAndDropped() async throws {
@@ -205,7 +214,9 @@ func sampleRequest() -> AIRequest {
         defer { try? FileManager.default.removeItem(at: root) }
         let (manifest, body) = makeManifest()
         let store = await installed(manifest, body, root: root)
-        let provider = LocalModelProvider(manifest: manifest, store: store, runtime: FakeRuntime(), allowsModelLoading: { true })
+        let provider = LocalModelProvider(
+            manifest: manifest, store: store, runtime: FakeRuntime(), allowsModelLoading: { true },
+            residency: ModelResidencyCoordinator())
         provider.startMonitoringMemoryPressure()
         provider.startMonitoringMemoryPressure()
     }
@@ -346,13 +357,14 @@ func eventually(_ condition: @Sendable () async -> Bool) async -> Bool {
 }
 
 func scriptedProvider(
-    _ runtime: ScriptedRuntime, root: URL, enabled: Flag = Flag(true), sleep: @escaping SessionHolder.Sleeper = neverWakes
+    _ runtime: ScriptedRuntime, root: URL, id: String = "tiny-test", enabled: Flag = Flag(true),
+    residency: ModelResidencyCoordinator = ModelResidencyCoordinator(), sleep: @escaping SessionHolder.Sleeper = neverWakes
 ) async -> LocalModelProvider {
-    let (manifest, body) = makeManifest()
+    let (manifest, body) = makeManifest(id: id)
     let store = await installed(manifest, body, root: root)
     return LocalModelProvider(
         manifest: manifest, store: store, runtime: runtime, allowsModelLoading: { enabled.value }, idleTimeout: .seconds(60),
-        sleep: sleep)
+        residency: residency, sleep: sleep)
 }
 
 func startRun(_ provider: LocalModelProvider) -> Task<String, Error> {
@@ -547,7 +559,9 @@ func startRun(_ provider: LocalModelProvider) -> Task<String, Error> {
 
     @Test func aRequestAdmittedBeforeADeleteFailsAfterTheBarrierReopens() async throws {
         let runtime = ScriptedRuntime()
-        let holder = SessionHolder(runtime: runtime, manifest: makeManifest().0, idleTimeout: .seconds(60), sleep: neverWakes)
+        let holder = SessionHolder(
+            runtime: runtime, manifest: makeManifest().0, idleTimeout: .seconds(60),
+            residency: ModelResidencyCoordinator(), sleep: neverWakes)
         let directory = FileManager.default.temporaryDirectory // temp-ok: only passed to a scripted runtime, nothing is written
         let admitted = try await holder.admissionEpoch()
         await holder.closeAdmission()

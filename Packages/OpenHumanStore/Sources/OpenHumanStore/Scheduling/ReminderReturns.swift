@@ -5,6 +5,11 @@ import OpenHumanCore
 enum ReminderReturns {
     static let key = "reminders.returned"
 
+    struct Boost {
+        let boost: Int64
+        let lastMessageAt: Int64
+    }
+
     private struct Boosted {
         let tid: Int64
         let thread: String
@@ -22,13 +27,21 @@ enum ReminderReturns {
     static func record(account: Int64, gmailThreadID: String, at time: Int64, in db: Database) throws {
         var entries = try load(account: account, in: db)
         entries[gmailThreadID] = time
+        let threadIDs = Array(entries.keys)
+        var activeBoosts: [String: Int64] = [:]
+        for start in stride(from: 0, to: threadIDs.count, by: 500) {
+            let chunk = Array(threadIDs[start..<min(start + 500, threadIDs.count)])
+            for row in try Row.fetchAll(db.cached("""
+                SELECT gmail_thread_id, sort_boost_at FROM threads
+                WHERE account_id = ? AND in_inbox = 1 AND sort_boost_at IS NOT NULL
+                  AND gmail_thread_id IN (SELECT value FROM json_each(?))
+                """), arguments: [account, SQLJSON.stringArray(chunk)]) {
+                activeBoosts[row[0] as String] = row[1] as Int64
+            }
+        }
         var kept: [String: Int64] = [:]
-        for (thread, at) in entries {
-            let tagged = try Bool.fetchOne(db.cached("""
-                SELECT EXISTS (SELECT 1 FROM threads WHERE account_id = ? AND gmail_thread_id = ? AND in_inbox = 1
-                               AND sort_boost_at = ?)
-                """), arguments: [account, thread, at]) ?? false
-            if tagged { kept[thread] = at }
+        for (thread, at) in entries where activeBoosts[thread] == at {
+            kept[thread] = at
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
@@ -39,16 +52,20 @@ enum ReminderReturns {
     static func decorate(_ items: [ThreadListItem], in db: Database) throws -> [ThreadListItem] {
         guard !items.isEmpty else { return items }
         let tids = items.map(\.id.rawValue)
-        var boosts: [Int64: (boost: Int64, lastMessageAt: Int64)] = [:]
+        var boosts: [Int64: Boost] = [:]
         for chunk in chunks(tids) {
-            for row in try Row.fetchAll(db, sql: """
+            for row in try Row.fetchAll(db.cached("""
                 SELECT tid, sort_boost_at, last_message_at FROM threads
-                WHERE tid IN (\(marks(chunk.count))) AND in_inbox = 1 AND sort_boost_at IS NOT NULL AND reminder_at IS NULL
-                """, arguments: StatementArguments(chunk)) {
-                boosts[row[0] as Int64] = (row[1] as Int64, row[2] as Int64)
+                WHERE tid IN (SELECT value FROM json_each(?)) AND in_inbox = 1 AND sort_boost_at IS NOT NULL AND reminder_at IS NULL
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                boosts[row[0] as Int64] = Boost(boost: row[1] as Int64, lastMessageAt: row[2] as Int64)
             }
         }
-        guard !boosts.isEmpty else { return items }
+        return try decorate(items, boosts: boosts, in: db)
+    }
+
+    static func decorate(_ items: [ThreadListItem], boosts: [Int64: Boost], in db: Database) throws -> [ThreadListItem] {
+        guard !items.isEmpty, !boosts.isEmpty else { return items }
         var byAccount: [Int64: [Boosted]] = [:]
         for item in items {
             guard let found = boosts[item.id.rawValue] else { continue }
@@ -56,6 +73,7 @@ enum ReminderReturns {
                 Boosted(tid: item.id.rawValue, thread: item.ref.gmailThreadID.rawValue, boost: found.boost,
                         lastMessageAt: found.lastMessageAt))
         }
+        guard !byAccount.isEmpty else { return items }
         var returned = Set<Int64>()
         for account in byAccount.keys.sorted() {
             let recorded = try load(account: account, in: db)
@@ -82,26 +100,37 @@ enum ReminderReturns {
         ThreadPage(items: try decorate(page.items, in: db), nextCursor: page.nextCursor)
     }
 
+    static func decorate(_ page: ThreadPage, boosts: [Int64: Boost], in db: Database) throws -> ThreadPage {
+        ThreadPage(items: try decorate(page.items, boosts: boosts, in: db), nextCursor: page.nextCursor)
+    }
+
     static func decorate(_ item: ThreadListItem, in db: Database) throws -> ThreadListItem {
         try decorate([item], in: db)[0]
+    }
+
+    static func decorate(_ item: ThreadListItem, boost: Boost?, in db: Database) throws -> ThreadListItem {
+        guard let boost else { return item }
+        return try decorate([item], boosts: [item.id.rawValue: boost], in: db)[0]
     }
 
     private static func superhumanReturns(account: Int64, candidates: [Boosted], in db: Database) throws -> Set<Int64> {
         guard !candidates.isEmpty else { return [] }
         let rule = try SuperhumanReminderRule.load(account: account, in: db)
         guard rule.isActive else { return [] }
-        let senders = rule.senders.sorted()
+        let sendersJSON = SQLJSON.stringArray(rule.senders.sorted())
         var fromSender = Set<Int64>()
         for chunk in chunks(candidates.map(\.tid)) {
-            let arguments = chunk.map(\.databaseValue) + senders.map(\.databaseValue)
-            fromSender.formUnion(try Int64.fetchAll(db, sql: """
+            fromSender.formUnion(try Int64.fetchAll(db.cached("""
                 SELECT DISTINCT tid FROM messages
-                WHERE tid IN (\(marks(chunk.count))) AND lower(trim(from_email)) IN (\(marks(senders.count)))
-                """, arguments: StatementArguments(arguments)))
+                WHERE tid IN (SELECT value FROM json_each(?)) AND lower(trim(from_email)) IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk), sendersJSON]))
         }
+        let matched = candidates.filter { fromSender.contains($0.tid) || rule.returned[$0.thread] != nil }
+        guard !matched.isEmpty else { return [] }
+        let messagesByThread = try ThreadAggregator.loadMessagesByThread(tids: matched.map(\.tid), in: db)
         var result = Set<Int64>()
-        for candidate in candidates where fromSender.contains(candidate.tid) || rule.returned[candidate.thread] != nil {
-            let messages = try ThreadAggregator.loadMessages(tid: candidate.tid, in: db).map { SuperhumanReminderRule.Candidate($0) }
+        for candidate in matched {
+            let messages = (messagesByThread[candidate.tid] ?? []).map { SuperhumanReminderRule.Candidate($0) }
             guard let back = rule.returnAt(messages, hidden: rule.hiddenMids(messages), gmailThreadID: candidate.thread),
                   back > candidate.lastMessageAt, back == candidate.boost else { continue }
             result.insert(candidate.tid)
@@ -111,9 +140,5 @@ enum ReminderReturns {
 
     private static func chunks(_ ids: [Int64]) -> [[Int64]] {
         stride(from: 0, to: ids.count, by: 500).map { Array(ids[$0..<min($0 + 500, ids.count)]) }
-    }
-
-    private static func marks(_ count: Int) -> String {
-        Array(repeating: "?", count: count).joined(separator: ", ")
     }
 }

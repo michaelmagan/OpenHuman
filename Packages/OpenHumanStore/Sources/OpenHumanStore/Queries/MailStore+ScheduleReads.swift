@@ -6,13 +6,14 @@ private func date(_ ms: Int64) -> Date { Date(timeIntervalSince1970: Double(ms) 
 
 extension MailStore {
     static func snoozeInfo(tid: Int64, in db: Database) throws -> SnoozeInfo? {
-        guard let r = try Row.fetchOne(db, sql: "SELECT * FROM snoozes WHERE tid = ?", arguments: [tid]) else { return nil }
+        guard let r = try Row.fetchOne(db.cached("SELECT * FROM snoozes WHERE tid = ?"), arguments: [tid]) else { return nil }
         let wake: Int64? = r["wake_at"]
         return SnoozeInfo(wakeAt: wake.map(date), labelName: r["label_name"], stampLabelCount: r["stamp_label_count"])
     }
 
     static func reminderInfo(tid: Int64, in db: Database) throws -> ReminderInfo? {
-        try Row.fetchOne(db, sql: "SELECT * FROM reminders WHERE tid = ? AND state = 'active'", arguments: [tid]).map(reminderInfo)
+        try Row.fetchOne(db.cached("SELECT * FROM reminders WHERE tid = ? AND state = 'active'"), arguments: [tid])
+            .map(reminderInfo)
     }
 
     static func reminderInfo(_ r: Row) -> ReminderInfo {

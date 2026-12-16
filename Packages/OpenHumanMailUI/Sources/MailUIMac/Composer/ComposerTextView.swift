@@ -14,6 +14,7 @@ public final class ComposerTextView: NSTextView {
     public var onEscape: (() -> Void)?
     public var onFiles: (([URL]) -> Void)?
     public var onTyped: ((String, Int) -> Void)?
+    var onTypedCaret: ((Int) -> Void)?
     public var pickerKeys: ((PickerKey) -> Bool)?
     public var suggestionKeys: ((InstantReplyModel.Key) -> Bool)?
     public var onInlineImageFile: ((URL) -> InlineImageRef?)?
@@ -22,6 +23,7 @@ public final class ComposerTextView: NSTextView {
     public var inlineImageProvider: ((InlineImageRef) -> InlineImageContent?)?
     public var onPasteCleaned: ((ComposePaste.Report) -> Void)?
     public var onReload: (() -> Void)?
+    public var onLeavingWindow: (() -> Void)?
     public var pastedImageSize: InlineImageSize = .pastedDefault
 
     public enum PickerKey { case up, down, choose, close }
@@ -142,16 +144,31 @@ public final class ComposerTextView: NSTextView {
 
     static let verticalInset: CGFloat = 8
 
-    private var undoObservers: [NSObjectProtocol] = []
+    private(set) var undoObservers: [NSObjectProtocol] = []
+    // Where undo and redo are announced; set before the view joins a window
+    var undoNotifications = NotificationCenter.default
+
+    isolated deinit {
+        undoObservers.forEach(undoNotifications.removeObserver)
+        dateScan?.cancel()
+    }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        // The text is still here; the view may not come back to read it again
+        if newWindow == nil, window != nil { onLeavingWindow?() }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     // Programmatic undo/redo changes text without telling the delegate, so report it like typing
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        undoObservers.forEach(NotificationCenter.default.removeObserver)
+        undoObservers.forEach(undoNotifications.removeObserver)
         undoObservers = []
         guard window != nil else { return }
         undoObservers = [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange].map {
-            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil) { [weak self] note in
+            undoNotifications.addObserver(forName: $0, object: nil, queue: nil) { [weak self] note in
+                // Any undo manager in the process posts here, some off the main thread; this editor's never does
+                guard Thread.isMainThread else { return }
                 let sender = note.object.map { ObjectIdentifier($0 as AnyObject) }
                 MainActor.assumeIsolated {
                     guard let self, let manager = self.undoManager, sender == ObjectIdentifier(manager) else { return }
@@ -177,10 +194,10 @@ public final class ComposerTextView: NSTextView {
             if !dateSpans.isEmpty { dateSpans = []; applyDateMarks() }
             return
         }
-        let text = string
         dateScan = Task { [weak self] in
             if delay > .zero { try? await Task.sleep(for: delay) }
-            guard !Task.isCancelled else { return }
+            // Copied only once typing pauses, not on every keystroke
+            guard !Task.isCancelled, let text = self?.string else { return }
             let spans = await Task.detached(priority: .utility) {
                 CalendarDateMentions.spans(in: text, timeZone: zone)
             }.value
@@ -291,6 +308,11 @@ public final class ComposerTextView: NSTextView {
         scheduleImageOverlay()
     }
 
+    // TextKit's running estimate: no layout, so cheap enough for every keystroke
+    var estimatedContentHeight: CGFloat {
+        (textLayoutManager?.usageBoundsForTextContainer.height ?? 0) + textContainerInset.height * 2
+    }
+
     public func contentHeight(forWidth width: CGFloat) -> CGFloat {
         let padding = textContainer?.lineFragmentPadding ?? 0
         let available = max(width - textContainerInset.width * 2, 1)
@@ -348,7 +370,9 @@ public final class ComposerTextView: NSTextView {
         super.insertText(string, replacementRange: replacementRange)
         guard !hasMarkedText() else { return }
         if Self.typed(string) == " " { autoListAfterSpace() }
-        onTyped?(self.string, selectedRange().location)
+        let caret = selectedRange().location
+        onTypedCaret?(caret)
+        if let onTyped { onTyped(self.string, caret) }
     }
 
     static func typed(_ value: Any) -> String? {
@@ -780,9 +804,13 @@ public final class ComposerTextView: NSTextView {
         updateHint()
     }
 
+    // Converts the whole body; typing never calls this, only reads that need the body (save, send, AI)
     public var document: RichTextDocument {
-        bridge.document(textStorage ?? NSAttributedString())
+        documentReads += 1
+        return bridge.document(textStorage ?? NSAttributedString())
     }
+
+    private(set) var documentReads = 0
 
     static let pasteTypes: [NSPasteboard.PasteboardType] = [.fileURL, .html, .rtfd, .rtf, .png, .tiff, .string]
 

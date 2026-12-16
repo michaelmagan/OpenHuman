@@ -160,9 +160,9 @@ public actor CloudSync: CloudDatabaseDelegate {
                 try sidecar.setEngineState(nil)
                 try sidecar.clearSyncState(zone: nil)
                 try sidecar.clearZones()
-                for id in try sidecar.documentIDs() {
-                    guard let version = try sidecar.document(id)?.document.version else { continue }
-                    if try sidecar.zoneState(id.zone) == nil { try sidecar.setZoneState(id.zone, .pending) }
+                var pendingZones: Set<CloudZoneID> = []
+                for (id, version) in try sidecar.documentVersions() {
+                    if pendingZones.insert(id.zone).inserted { try sidecar.setZoneState(id.zone, .pending) }
                     try sidecar.putOutbox(OutboxRow(id: id, hlc: version, operation: .save, state: .ready, forceAsset: false))
                 }
             }
@@ -194,7 +194,9 @@ public actor CloudSync: CloudDatabaseDelegate {
     }
 
     public func send() async {
-        for _ in 0..<3 {
+        var refetchAttempts = 0
+        var splitAttempts = 0
+        while refetchAttempts < 3 && splitAttempts < 16 {
             guard let db = database else { return }
             do {
                 try await db.sendChanges()
@@ -203,11 +205,13 @@ public actor CloudSync: CloudDatabaseDelegate {
                 note(.sendFailed, code: failure.code)
                 guard failure == .limitExceeded, batchLimit > 1 else { return }
                 batchLimit = max(1, batchLimit / 2)
+                splitAttempts += 1
                 note(.batchSplit, count: batchLimit)
                 continue
             }
             guard needsRefetch, isCurrent(db) else { return }
             needsRefetch = false
+            refetchAttempts += 1
             do {
                 try await db.fetchChanges()
             } catch {
@@ -312,7 +316,7 @@ public actor CloudSync: CloudDatabaseDelegate {
     }
 
     public func waitingRecordCount() -> Int {
-        (try? sidecar.parkedRows())?.count ?? 0
+        (try? sidecar.parkedCount()) ?? 0
     }
 
     public func knownKeyIDs() -> [String] {
@@ -329,6 +333,7 @@ public actor CloudSync: CloudDatabaseDelegate {
         let limit = configuration.limits.maxBatchBytes
         var batch = CloudBatch()
         var bytes = 0
+        var cachedWritingKey: CloudKey?
         let ordered = pending.sorted { ($0.id, $0.isSave ? 0 : 1) < ($1.id, $1.isSave ? 0 : 1) }
         building: for change in ordered {
             if batch.saves.count + batch.deletes.count >= batchLimit { break }
@@ -350,18 +355,23 @@ public actor CloudSync: CloudDatabaseDelegate {
                 continue
             }
             let key: CloudKey
-            do {
-                let writing = try keyring.writingKey()
-                if writing.created { note(.keyCreated) }
-                key = writing.key
-            } catch {
-                note(.keychainFailed, code: Self.code(error))
-                break building
+            if let cachedWritingKey {
+                key = cachedWritingKey
+            } else {
+                do {
+                    let writing = try keyring.writingKey()
+                    if writing.created { note(.keyCreated) }
+                    key = writing.key
+                    cachedWritingKey = key
+                } catch {
+                    note(.keychainFailed, code: Self.code(error))
+                    break building
+                }
             }
             let record: CloudRecord
             do {
                 record = try codec.encode(stored.document, id: change.id, type: stored.type, key: key, writer: deviceID,
-                                          systemFields: (try? sidecar.mirror(change.id))?.systemFields,
+                                          systemFields: try? sidecar.mirrorSystemFields(change.id),
                                           forceAsset: row.forceAsset)
             } catch {
                 note(.encodeFailed, code: Self.code(error))
@@ -432,16 +442,18 @@ public actor CloudSync: CloudDatabaseDelegate {
     }
 
     private func zonesSent(saved: [CloudZoneID], deleted: [CloudZoneID], failed: [CloudZoneFailure]) async {
-        for zone in saved where (try? sidecar.zoneState(zone)) == .pending {
-            try? sidecar.setZoneState(zone, .active)
-        }
-        for zone in deleted { markZoneDeleted(zone, here: true) }
-        for failure in failed {
-            if failure.isDelete, failure.error == .zoneNotFound {
-                markZoneDeleted(failure.zone, here: true)
-                continue
+        try? sidecar.transaction {
+            for zone in saved where (try? sidecar.zoneState(zone)) == .pending {
+                try? sidecar.setZoneState(zone, .active)
             }
-            note(failure.isDelete ? .zoneDeleteFailed : .zoneSaveFailed, code: failure.error.code)
+            for zone in deleted { markZoneDeleted(zone, here: true) }
+            for failure in failed {
+                if failure.isDelete, failure.error == .zoneNotFound {
+                    markZoneDeleted(failure.zone, here: true)
+                    continue
+                }
+                note(failure.isDelete ? .zoneDeleteFailed : .zoneSaveFailed, code: failure.error.code)
+            }
         }
         await haltIfNoZonesLeft()
     }
@@ -466,8 +478,7 @@ public actor CloudSync: CloudDatabaseDelegate {
             try sidecar.transaction {
                 try sidecar.clearSyncState(zone: zone)
                 try sidecar.setZoneState(zone, .pending)
-                for id in try sidecar.documentIDs(in: zone) {
-                    guard let version = try sidecar.document(id)?.document.version else { continue }
+                for (id, version) in try sidecar.documentVersions(in: zone) {
                     try sidecar.putOutbox(OutboxRow(id: id, hlc: version, operation: .save, state: .ready, forceAsset: false))
                     changes.append(.saveRecord(id))
                 }
@@ -501,58 +512,132 @@ public actor CloudSync: CloudDatabaseDelegate {
     private func recordsFetched(_ modified: [CloudRecord], _ deleted: [CloudRecordID], unreadable: Int) async {
         if unreadable > 0 { note(.unreadableRecords, count: unreadable) }
         var parked: [ParkReason: Int] = [:]
-        for record in modified.sorted(by: { $0.id < $1.id }) {
-            if case .parked(let reason) = await ingest(record) { parked[reason, default: 0] += 1 }
+        var toUpload: [CloudPendingChange] = []
+        var toApply: [CloudRecordID] = []
+        if !modified.isEmpty {
+            let sorted = modified.sorted(by: { $0.id < $1.id })
+            do {
+                try sidecar.transaction {
+                    for record in sorted {
+                        let result = ingestIntoStore(record)
+                        if case .parked(let reason) = result.outcome { parked[reason, default: 0] += 1 }
+                        if result.needsUpload { toUpload.append(.saveRecord(record.id)) }
+                        if result.needsApply { toApply.append(record.id) }
+                    }
+                }
+            } catch {
+                note(.storeFailed, code: Self.code(error))
+                toUpload.removeAll()
+                toApply.removeAll()
+            }
+            if !toUpload.isEmpty { await database?.addRecordChanges(toUpload) }
+            for id in toApply { await applyLocally(id) }
         }
-        for id in deleted.sorted() { await hardDeleted(id) }
+        if !deleted.isEmpty {
+            var resave: [CloudPendingChange] = []
+            var applyDeletes: [(CloudRecordID, String)] = []
+            let sorted = deleted.sorted()
+            do {
+                try sidecar.transaction {
+                    for id in sorted {
+                        if let row = try? sidecar.outbox(id), row.operation == .save {
+                            try? sidecar.deleteMirror(id)
+                            resave.append(.saveRecord(id))
+                            continue
+                        }
+                        let stored = try? sidecar.document(id)
+                        do {
+                            try sidecar.transaction {
+                                try sidecar.deleteMirror(id)
+                                try sidecar.deleteOutbox(id)
+                                try sidecar.deleteParked(id)
+                                try sidecar.deleteDocument(id)
+                            }
+                        } catch {
+                            note(.storeFailed, code: Self.code(error))
+                            continue
+                        }
+                        if let stored, !stored.document.isDeleted {
+                            applyDeletes.append((id, stored.type))
+                        }
+                    }
+                }
+            } catch {
+                note(.storeFailed, code: Self.code(error))
+                resave.removeAll()
+                applyDeletes.removeAll()
+            }
+            if !resave.isEmpty { await database?.addRecordChanges(resave) }
+            for (id, type) in applyDeletes {
+                do {
+                    try await local.apply(CloudLocalChange(id: id, type: type, values: [:], isDeleted: true))
+                } catch {
+                    note(.applyFailed)
+                }
+            }
+        }
         if let count = parked[.key] { note(.waitingForKey, count: count) }
         if let count = parked[.format] { note(.unsupportedFormat, count: count) }
         if let count = parked[.type] { note(.unknownType, count: count) }
     }
 
     private func ingest(_ record: CloudRecord) async -> IngestOutcome {
+        let result = ingestIntoStore(record)
+        if result.needsUpload { await database?.addRecordChanges([.saveRecord(record.id)]) }
+        if result.needsApply { await applyLocally(record.id) }
+        return result.outcome
+    }
+
+    private func ingestIntoStore(_ record: CloudRecord) -> (outcome: IngestOutcome, needsUpload: Bool, needsApply: Bool) {
         let id = record.id
         let zoneState = try? sidecar.zoneState(id.zone)
-        if let zoneState, !zoneState.syncs { return .skipped }
-        guard let type = types[record.type] else { return park(record, .type) }
-        guard record.format <= CloudRecordCodec.currentFormat else { return park(record, .format) }
+        if let zoneState, !zoneState.syncs { return (.skipped, false, false) }
+        guard let type = types[record.type] else { return (park(record, .type), false, false) }
+        guard record.format <= CloudRecordCodec.currentFormat else { return (park(record, .format), false, false) }
         let key: CloudKey?
         do {
             key = try keyring.key(id: record.keyID)
         } catch {
             note(.keychainFailed, code: Self.code(error))
-            return park(record, .key)
+            return (park(record, .key), false, false)
         }
-        guard let key else { return park(record, .key) }
+        guard let key else { return (park(record, .key), false, false) }
         let remote: CloudDocument
         do {
             remote = try codec.decode(record, key: key)
         } catch CloudCodecError.payloadUnavailable {
-            return .unavailable
+            return (.unavailable, false, false)
         } catch {
             note(.decodeFailed, code: Self.code(error))
-            return .failed
+            return (.failed, false, false)
         }
         observe(record.hlc)
         let stored = try? sidecar.document(id)
         if let stored, stored.type != record.type {
             note(.decodeFailed, code: "typeMismatch")
-            return .failed
+            return (.failed, false, false)
         }
         let localDocument = stored?.document
         let merged = localDocument.map { type.merge($0, remote) } ?? remote
         let changedHere = Self.visible(merged) != Self.visible(localDocument)
-        let pendingApply = (try? sidecar.parked(id))?.reason == .apply
+        let pendingApply = (try? sidecar.parkedReason(id)) == .apply
         let uploads = merged != remote
+        let remoteEncoded = try? sidecar.encodeCanonical(remote)
+        let digest = remoteEncoded.map(CloudCanonical.digest(encoded:)) ?? Data()
         do {
             try sidecar.transaction {
                 if zoneState == nil { try sidecar.setZoneState(id.zone, .active) }
                 try sidecar.putMirror(id, MirrorRow(type: record.type, hlc: record.hlc, device: record.device,
                                                     deleted: record.deleted, keyID: record.keyID,
-                                                    systemFields: record.systemFields,
-                                                    digest: (try? CloudCanonical.digest(remote)) ?? Data()))
+                                                    systemFields: record.systemFields, digest: digest))
                 try sidecar.deleteParked(id)
-                if merged != localDocument { try sidecar.putDocument(id, type: record.type, merged) }
+                if merged != localDocument {
+                    if !uploads, let remoteEncoded {
+                        try sidecar.putDocument(id, type: record.type, encoded: remoteEncoded)
+                    } else {
+                        try sidecar.putDocument(id, type: record.type, merged)
+                    }
+                }
                 let previous = try sidecar.outbox(id)
                 if uploads, let version = merged.version {
                     try sidecar.putOutbox(OutboxRow(id: id, hlc: version, operation: .save, state: .ready,
@@ -564,11 +649,9 @@ public actor CloudSync: CloudDatabaseDelegate {
             }
         } catch {
             note(.storeFailed, code: Self.code(error))
-            return .failed
+            return (.failed, false, false)
         }
-        if uploads { await database?.addRecordChanges([.saveRecord(id)]) }
-        if changedHere || pendingApply { await applyLocally(id) }
-        return changedHere ? .applied : .unchanged
+        return (changedHere ? .applied : .unchanged, uploads, changedHere || pendingApply)
     }
 
     private func park(_ record: CloudRecord, _ reason: ParkReason) -> IngestOutcome {
@@ -602,32 +685,6 @@ public actor CloudSync: CloudDatabaseDelegate {
         }
     }
 
-    private func hardDeleted(_ id: CloudRecordID) async {
-        if let row = try? sidecar.outbox(id), row.operation == .save {
-            try? sidecar.deleteMirror(id)
-            await database?.addRecordChanges([.saveRecord(id)])
-            return
-        }
-        let stored = try? sidecar.document(id)
-        do {
-            try sidecar.transaction {
-                try sidecar.deleteMirror(id)
-                try sidecar.deleteOutbox(id)
-                try sidecar.deleteParked(id)
-                try sidecar.deleteDocument(id)
-            }
-        } catch {
-            note(.storeFailed, code: Self.code(error))
-            return
-        }
-        guard let stored, !stored.document.isDeleted else { return }
-        do {
-            try await local.apply(CloudLocalChange(id: id, type: stored.type, values: [:], isDeleted: true))
-        } catch {
-            note(.applyFailed)
-        }
-    }
-
     private func retryParked() async {
         _ = try? keyring.reload()
         guard let rows = try? sidecar.parkedRows(), !rows.isEmpty else { return }
@@ -656,14 +713,21 @@ public actor CloudSync: CloudDatabaseDelegate {
                              failedDeletes: [CloudFailure]) async {
         var resend: [CloudPendingChange] = []
         var zoneSaves: [CloudZoneID] = []
-        var limited: [CloudRecordID] = []
+        var limitedSaves: [CloudRecordID] = []
+        var limitedDeletes: [CloudRecordID] = []
         var conflicts = 0
         var failures: [String: Int] = [:]
-        for record in saved.sorted(by: { $0.id < $1.id }) {
-            if confirmSaved(record) { resend.append(.saveRecord(record.id)) }
-        }
-        for id in deleted.sorted() {
-            if forgetDeleted(id) { resend.append(.saveRecord(id)) }
+        if !saved.isEmpty || !deleted.isEmpty {
+            let sortedSaved = saved.sorted(by: { $0.id < $1.id })
+            let sortedDeleted = deleted.sorted()
+            try? sidecar.transaction {
+                for record in sortedSaved {
+                    if confirmSaved(record) { resend.append(.saveRecord(record.id)) }
+                }
+                for id in sortedDeleted {
+                    if forgetDeleted(id) { resend.append(.saveRecord(id)) }
+                }
+            }
         }
         for failure in failedSaves.sorted(by: { $0.id < $1.id }) {
             let id = failure.id
@@ -688,22 +752,31 @@ public actor CloudSync: CloudDatabaseDelegate {
                 try? sidecar.deleteMirror(id)
                 resend.append(.saveRecord(id))
             case .limitExceeded:
-                limited.append(id)
+                limitedSaves.append(id)
             case .batchRequestFailed:
                 resend.append(.saveRecord(id))
             default:
                 failures[failure.error.code, default: 0] += 1
             }
         }
-        for failure in failedDeletes.sorted(by: { $0.id < $1.id }) {
-            switch failure.error {
-            case .unknownItem, .zoneNotFound:
-                if forgetDeleted(failure.id) { resend.append(.saveRecord(failure.id)) }
-            default:
-                note(.recordDeleteFailed, code: failure.error.code)
+        if !failedDeletes.isEmpty {
+            let sortedFailedDeletes = failedDeletes.sorted(by: { $0.id < $1.id })
+            try? sidecar.transaction {
+                for failure in sortedFailedDeletes {
+                    switch failure.error {
+                    case .unknownItem, .zoneNotFound:
+                        if forgetDeleted(failure.id) { resend.append(.saveRecord(failure.id)) }
+                    case .limitExceeded:
+                        limitedDeletes.append(failure.id)
+                    case .batchRequestFailed:
+                        resend.append(.deleteRecord(failure.id))
+                    default:
+                        note(.recordDeleteFailed, code: failure.error.code)
+                    }
+                }
             }
         }
-        resend += splitAfterLimit(limited)
+        resend += splitAfterLimit(saves: limitedSaves, deletes: limitedDeletes)
         if conflicts > 0 { note(.conflictMerged, count: conflicts) }
         for (code, count) in failures.sorted(by: { $0.key < $1.key }) {
             note(code == CloudError.quotaExceeded.code ? .quotaExceeded : .recordSaveFailed, code: code, count: count)
@@ -719,13 +792,13 @@ public actor CloudSync: CloudDatabaseDelegate {
         let id = record.id
         let uploaded = try? openOwn(record)
         let current = try? sidecar.document(id)
+        let digest = uploaded.flatMap { try? sidecar.encodeCanonical($0) }.map(CloudCanonical.digest(encoded:)) ?? Data()
         var resend = false
         do {
             try sidecar.transaction {
                 try sidecar.putMirror(id, MirrorRow(type: record.type, hlc: record.hlc, device: record.device,
                                                     deleted: record.deleted, keyID: record.keyID,
-                                                    systemFields: record.systemFields,
-                                                    digest: uploaded.flatMap { try? CloudCanonical.digest($0) } ?? Data()))
+                                                    systemFields: record.systemFields, digest: digest))
                 if try sidecar.zoneState(id.zone) == .pending { try sidecar.setZoneState(id.zone, .active) }
                 guard let row = try sidecar.outbox(id), row.operation == .save, row.state == .ready else { return }
                 let sentCurrent: Bool
@@ -779,12 +852,17 @@ public actor CloudSync: CloudDatabaseDelegate {
     }
 
     // Why: the server can lower its limits at any time; halving converges on what it accepts
-    private func splitAfterLimit(_ ids: [CloudRecordID]) -> [CloudPendingChange] {
-        guard let first = ids.first else { return [] }
-        if ids.count > 1 {
-            batchLimit = max(1, ids.count / 2)
+    private func splitAfterLimit(saves: [CloudRecordID], deletes: [CloudRecordID]) -> [CloudPendingChange] {
+        let total = saves.count + deletes.count
+        guard total > 0 else { return [] }
+        if total > 1 {
+            batchLimit = max(1, total / 2)
             note(.batchSplit, count: batchLimit)
-            return ids.map { CloudPendingChange.saveRecord($0) }
+            return saves.map { CloudPendingChange.saveRecord($0) } + deletes.map { CloudPendingChange.deleteRecord($0) }
+        }
+        guard let first = saves.first else {
+            note(.recordDeleteFailed, code: CloudError.limitExceeded.code)
+            return []
         }
         guard var row = try? sidecar.outbox(first) else { return [] }
         if !row.forceAsset {
@@ -811,17 +889,12 @@ public actor CloudSync: CloudDatabaseDelegate {
         let zones = (try? sidecar.zones()) ?? [:]
         let pendingZones = zones.filter { $0.value == .pending }.keys.sorted()
         if !pendingZones.isEmpty { await db.addZoneChanges(pendingZones.map { CloudPendingZoneChange.saveZone($0) }) }
-        let rows = ((try? sidecar.outboxRows()) ?? []).filter { $0.state == .ready && (zones[$0.id.zone]?.syncs ?? true) }
+        let rows = ((try? sidecar.outboxRows(state: .ready)) ?? []).filter { zones[$0.id.zone]?.syncs ?? true }
         if !rows.isEmpty { await db.addRecordChanges(rows.map(\.pending)) }
     }
 
     private func requeue(state: OutboxState) async {
-        let rows = ((try? sidecar.outboxRows()) ?? []).filter { $0.state == state }
-        guard !rows.isEmpty else { return }
-        for var row in rows {
-            row.state = .ready
-            try? sidecar.putOutbox(row)
-        }
+        guard let rows = try? sidecar.requeueOutbox(from: state), !rows.isEmpty else { return }
         await database?.addRecordChanges(rows.map(\.pending))
     }
 
@@ -835,12 +908,14 @@ public actor CloudSync: CloudDatabaseDelegate {
         let cutoff = HLCClock.millis(clock.now.addingTimeInterval(-configuration.tombstoneRetention))
         guard let rows = try? sidecar.deletedMirrorRows() else { return }
         var count = 0
-        for (id, mirror) in rows where mirror.hlc.millis < cutoff {
-            guard (try? sidecar.outbox(id)) == nil, let stored = try? sidecar.document(id), stored.document.isDeleted else {
-                continue
+        try? sidecar.transaction {
+            for (id, mirror) in rows where mirror.hlc.millis < cutoff {
+                guard (try? sidecar.outbox(id)) == nil, let stored = try? sidecar.document(id), stored.document.isDeleted else {
+                    continue
+                }
+                try? sidecar.putOutbox(OutboxRow(id: id, hlc: mirror.hlc, operation: .delete, state: .ready, forceAsset: false))
+                count += 1
             }
-            try? sidecar.putOutbox(OutboxRow(id: id, hlc: mirror.hlc, operation: .delete, state: .ready, forceAsset: false))
-            count += 1
         }
         if count > 0 { note(.tombstonesPurged, count: count) }
     }

@@ -38,30 +38,35 @@ enum ReminderCache {
     ///   until `ReminderLabelMigration` has written its label.
     /// - Rows that already finished (fired, satisfied, cancelled) are never revived by a label that is still visible:
     ///   the label removal that finishes a reminder may not have reached every install yet.
+    ///
+    /// Returns whether it may have changed the active row, so a caller that read the reminders before this ran knows
+    /// to read them again.
+    @discardableResult
     static func apply(_ derived: ScheduleDerivation.Reminder?, tid: Int64, account: Int64, gmailThreadID: String,
-                      messages: [ThreadAggregator.Message], in db: Database) throws {
+                      messages: [ThreadAggregator.Message], in db: Database) throws -> Bool {
         let active = try Row.fetchOne(db.cached("SELECT reminder_id FROM reminders WHERE tid = ? AND state = 'active'"),
                                       arguments: [tid]).map { $0["reminder_id"] as String }
         guard let derived else {
             if let active, ReminderIdentity.isDerived(active) {
                 try db.cached("UPDATE reminders SET state = 'cancelled' WHERE reminder_id = ?").execute(arguments: [active])
+                return true
             }
-            return
+            return false
         }
         guard let email = try String.fetchOne(db.cached("SELECT email FROM accounts WHERE account_id = ?"),
-                                              arguments: [account]) else { return }
+                                              arguments: [account]) else { return false }
         let id = ReminderIdentity.id(accountEmail: email, gmailThreadID: gmailThreadID, labelName: derived.labelName)
         if let active {
             if active == id {
                 try db.cached("""
                     UPDATE reminders SET due_at = ?, condition = ? WHERE reminder_id = ? AND (due_at <> ? OR condition <> ?)
                     """).execute(arguments: [derived.dueAt, derived.condition.rawValue, id, derived.dueAt, derived.condition.rawValue])
-                return
+                return db.changesCount > 0
             }
             try db.cached("UPDATE reminders SET state = 'cancelled' WHERE reminder_id = ?").execute(arguments: [active])
         }
         if try Bool.fetchOne(db.cached("SELECT EXISTS (SELECT 1 FROM reminders WHERE reminder_id = ?)"),
-                             arguments: [id]) == true { return }
+                             arguments: [id]) == true { return true }
         let setAt = derived.setAt ?? nowMillis()
         try db.cached("""
             INSERT INTO reminders (reminder_id, tid, account_id, gmail_thread_id, set_at, due_at, condition,
@@ -69,6 +74,7 @@ enum ReminderCache {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')
             """).execute(arguments: [id, tid, account, gmailThreadID, setAt, derived.dueAt, derived.condition.rawValue,
                                      anchor(derived, messages: messages)])
+        return true
     }
 
     /// The message a reply is measured against. For if-no-reply the latest message that existed by the end of the set
