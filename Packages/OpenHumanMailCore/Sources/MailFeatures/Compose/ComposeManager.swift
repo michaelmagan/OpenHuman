@@ -31,6 +31,8 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored public var calendar: Calendar = .current
     @ObservationIgnored public var locale: Locale = .current
     @ObservationIgnored public var batchPacing = BatchSendPacing()
+    // Where composers mark their drafts open; the send-later scheduler reads the same registry
+    @ObservationIgnored var openDrafts: OpenDraftRegistry = .shared
 
     @ObservationIgnored unowned let environment: AppEnvironment
     @ObservationIgnored let handler: ComposeActionHandler
@@ -426,7 +428,8 @@ public final class ComposeManager: ActionPresenting {
                 guard let commands = environment?.commands else { return }
                 Task { try? await commands.recordSnippetUse(id) }
             },
-            draftOpened: { [weak self] _ in self?.updateOpenDrafts() })
+            draftOpened: { [weak self] _ in self?.updateOpenDrafts() },
+            openDrafts: openDrafts)
     }
 
     private func rememberFrom(_ email: String, thread: ThreadKey, settings: (any SettingsPort)?) {

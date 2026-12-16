@@ -112,19 +112,22 @@ import UniformTypeIdentifiers
 
     @Test func closingKeepsTheDraftMarkedOpenUntilItsLastWordsAreSaved() async throws {
         let f = ComposeFixture()
+        // Every fixture's first draft has the same key, and suites running alongside leave theirs open in `.shared`
+        let registry = OpenDraftRegistry()
+        f.compose.openDrafts = registry
         await f.loaded()
         let session = try #require(f.compose.openNew(placement: .modal))
         session.to.text = "Dana Ruiz <dana@acme.example>,"
         session.updateBody(doc("First words"))
         await soon { session.draftKey != nil && session.saveState == .saved }
         let key = try #require(session.draftKey)
-        #expect(OpenDraftRegistry.shared.isOpen(key))
+        #expect(registry.isOpen(key))
 
         session.updateBody(doc("Final words"))
         f.compose.close(session)
-        #expect(OpenDraftRegistry.shared.isOpen(key), "a scheduled send still waits while the close saves")
+        #expect(registry.isOpen(key), "a scheduled send still waits while the close saves")
         await f.compose.settle()
-        #expect(!OpenDraftRegistry.shared.isOpen(key))
+        #expect(!registry.isOpen(key))
         let row = try #require(await f.draftRow(key))
         #expect(row.fields.bodyHTML.contains("Final words"))
     }
@@ -146,8 +149,9 @@ import UniformTypeIdentifiers
         #expect(width == PastedImage.maximumPixelSide && height == PastedImage.maximumPixelSide * 3 / 4)
     }
 
-    // A synthetic photo-like bitmap saved as TIFF, the type a copied photo arrives as: deterministic noise at an
-    // eighth of the size, scaled up smoothly so neighbouring pixels differ
+    // A synthetic photo-like bitmap saved as TIFF, the type a copied photo arrives as: smooth colour gradients with
+    // mild deterministic grain at an eighth of the size, scaled up smoothly so neighbouring pixels differ and it
+    // compresses about as a photo does (pure noise would not)
     static func photo(width: Int, height: Int) -> Data {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let (smallWidth, smallHeight) = (width / 8, height / 8)
@@ -156,9 +160,17 @@ import UniformTypeIdentifiers
                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         let bytes = noise.data!.bindMemory(to: UInt8.self, capacity: smallWidth * smallHeight * 4)
         var seed: UInt32 = 0x9E37_79B9
-        for index in 0..<(smallWidth * smallHeight * 4) {
-            seed = seed &* 1_664_525 &+ 1_013_904_223
-            bytes[index] = UInt8(truncatingIfNeeded: seed >> 24)
+        for y in 0..<smallHeight {
+            for x in 0..<smallWidth {
+                let (u, v) = (Double(x) / Double(smallWidth), Double(y) / Double(smallHeight))
+                let base = [60 + 150 * v + 30 * sin(7 * u + 3 * v), 80 + 120 * u + 25 * sin(5 * v + 2 * u),
+                            210 - 150 * v + 30 * cos(6 * u)]
+                for channel in 0..<3 {
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    let grain = Double(Int(seed >> 24) % 25 - 12)
+                    bytes[(y * smallWidth + x) * 4 + channel] = UInt8(max(0, min(255, base[channel] + grain)))
+                }
+            }
         }
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!

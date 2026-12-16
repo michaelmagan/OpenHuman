@@ -5,10 +5,11 @@ import Testing
 import UniformTypeIdentifiers
 @testable import MailRender
 
-// Synthetic bitmaps drawn here: a photo-like picture of smooth noise, and a text-like screenshot of flat colours
+// Synthetic bitmaps drawn here: a photo-like picture of soft colour with grain, and a text-like screenshot of flat colours
 enum SyntheticBitmap {
-    // Deterministic noise at an eighth of the size, scaled up smoothly: every pixel differs from its neighbours,
-    // as in a photo. `alphaChannel` saves it with an alpha channel; `transparentCorner` also clears a corner
+    // Smooth colour gradients with mild deterministic grain at an eighth of the size, scaled up smoothly: every pixel
+    // differs from its neighbours and the picture compresses about as a photo does (pure noise would not).
+    // `alphaChannel` saves it with an alpha channel; `transparentCorner` also clears a corner
     static func photo(width: Int, height: Int, type: UTType, alphaChannel: Bool = false,
                       transparentCorner: Bool = false) -> Data {
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -17,11 +18,7 @@ enum SyntheticBitmap {
                               bytesPerRow: smallWidth * 4, space: space,
                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         let bytes = noise.data!.bindMemory(to: UInt8.self, capacity: smallWidth * smallHeight * 4)
-        var seed: UInt32 = 0x2545_F491
-        for index in 0..<(smallWidth * smallHeight * 4) {
-            seed = seed &* 1_664_525 &+ 1_013_904_223
-            bytes[index] = UInt8(truncatingIfNeeded: seed >> 24)
-        }
+        photoPixels(bytes, width: smallWidth, height: smallHeight, seed: 0x2545_F491)
         let info = alphaChannel || transparentCorner ? CGImageAlphaInfo.premultipliedLast : .noneSkipLast
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: space, bitmapInfo: info.rawValue)!
@@ -29,6 +26,23 @@ enum SyntheticBitmap {
         context.draw(noise.makeImage()!, in: CGRect(x: 0, y: 0, width: width, height: height))
         if transparentCorner { context.clear(CGRect(x: 0, y: 0, width: width / 5, height: height / 5)) }
         return encode(context.makeImage()!, type: type)
+    }
+
+    // Soft gradients and gentle waves of colour, plus grain of up to 12 levels per channel
+    static func photoPixels(_ bytes: UnsafeMutablePointer<UInt8>, width: Int, height: Int, seed start: UInt32) {
+        var seed = start
+        for y in 0..<height {
+            for x in 0..<width {
+                let (u, v) = (Double(x) / Double(width), Double(y) / Double(height))
+                let base = [60 + 150 * v + 30 * sin(7 * u + 3 * v), 80 + 120 * u + 25 * sin(5 * v + 2 * u),
+                            210 - 150 * v + 30 * cos(6 * u)]
+                for channel in 0..<3 {
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    let grain = Double(Int(seed >> 24) % 25 - 12)
+                    bytes[(y * width + x) * 4 + channel] = UInt8(max(0, min(255, base[channel] + grain)))
+                }
+            }
+        }
     }
 
     // White page, a coloured title bar and rows of dark "words": a few exact colours in large flat areas
