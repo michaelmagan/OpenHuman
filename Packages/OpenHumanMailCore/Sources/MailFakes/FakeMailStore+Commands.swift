@@ -43,7 +43,15 @@ extension FakeMailStore {
         return try mutate { s in
             try checkWritable(&s)
             var (fields, thread, replyTo) = try s.skeleton(input)
-            if let content = input.content { fields = FakeReplySkeleton.overlay(content, on: fields) }
+            if let content = input.content {
+                if input.carriesQuote {
+                    let from = content.from ?? fields.from
+                    fields = content
+                    fields.from = from
+                } else {
+                    fields = FakeReplySkeleton.overlay(content, on: fields)
+                }
+            }
             let id = s.ids.nextDraft()
             s.drafts[id] = FakeDraft(id: id, account: input.account, thread: thread, mode: input.mode, replyTo: replyTo,
                                      fields: fields, source: .user, review: .none, status: .editing, version: 1,
@@ -54,6 +62,10 @@ extension FakeMailStore {
             }
             return (id, 1)
         }
+    }
+
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        state.withLock { $0.remoteDraftAttachments[key] ?? [] }
     }
 
     public func draftSkeleton(_ input: DraftInput) async throws -> DraftFields? {

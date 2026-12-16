@@ -166,6 +166,82 @@ import Testing
                 "a prefix match is not a reference; brackets are dropped; a Content-ID the builder refuses goes as a file")
     }
 
+    @Test func forwardedPicturesMatchReferencesTheWayTheReaderDecodesThem() {
+        func part(_ id: Int64, _ cid: String, inline: Bool) -> AttachmentItem {
+            AttachmentItem(id: id, messageRowID: MessageRowID(rawValue: 1), partID: "\(id)", filename: "p\(id).png",
+                           mimeType: "image/png", size: 1, contentID: cid, isInline: inline)
+        }
+        let html = "<img src=\"cid:a%40b\"><img src=\"cid:x&amp;y\"><img src=\"cid:%3Cbracketed%3E\">"
+        let out = DraftSkeleton.forwardedAttachments(
+            [part(1, "<a@b>", inline: false), part(2, "x&y", inline: true), part(3, "bracketed", inline: true),
+             part(4, "unshown", inline: false)],
+            html: html)
+        #expect(out.map(\.isInline) == [true, true, true, false],
+                "a percent-encoded or &amp; reference shows the part, whatever its disposition")
+        #expect(out.map(\.contentID) == ["a@b", "x&y", "bracketed", nil])
+    }
+
+    @Test func aKeptDraftThatAlreadyCarriesItsQuoteIsNotQuotedAgain() async throws {
+        let h = try await EngineHarness()
+        let (_, newest) = try await conversation(h)
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let first = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user)
+        let quote = try #require(first.skeleton).quotedHTML
+        let quoteText = try #require(first.skeleton).quotedText
+
+        let whole = DraftContent(to: [], cc: [], bcc: [], subject: "Re: kept", bodyHTML: "<p>x</p>" + quote,
+                                 bodyText: "x\n\n" + quoteText, attachments: [])
+        let kept = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user,
+                                             initial: whole, carriesQuote: true)
+        let stored = try #require(try h.store.draft(kept.id))
+        #expect(occurrences("data-oh-quote", in: stored.content.bodyHTML) == 1)
+        #expect(stored.content.bodyHTML == whole.bodyHTML && stored.content.bodyText == whole.bodyText)
+        #expect(stored.content.to.isEmpty && stored.content.subject == "Re: kept", "nothing is filled in from the original")
+        #expect(stored.extraHeaders["In-Reply-To"] != nil, "the reply still threads")
+
+        // Plain text has no HTML marker; the flag alone keeps the quote single
+        let plain = DraftContent(to: [], cc: [], bcc: [], subject: "Re: kept", bodyHTML: "",
+                                 bodyText: "x\n\n" + quoteText, attachments: [])
+        let keptPlain = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user,
+                                                  initial: plain, carriesQuote: true)
+        let storedPlain = try #require(try h.store.draft(keptPlain.id)).content
+        #expect(storedPlain.bodyHTML.isEmpty && storedPlain.bodyText == plain.bodyText)
+
+        // Without the flag, content that already holds our quote marker is still not quoted twice
+        let marked = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user,
+                                               initial: whole)
+        #expect(occurrences("data-oh-quote", in: try #require(try h.store.draft(marked.id)).content.bodyHTML) == 1)
+        await engine.stop()
+    }
+
+    @Test func aDraftsGmailOnlyPartsAreReadForAKeptCopy() async throws {
+        let h = try await EngineHarness()
+        let file = FakeGmailAttachment(filename: "plan.pdf", mimeType: "application/pdf",
+                                       data: Data("Synthetic PDF bytes".utf8))
+        let sentElsewhere = await h.gmail.seedDraft(subject: "Sent elsewhere", attachments: [file])
+        let deletedElsewhere = await h.gmail.seedDraft(subject: "Deleted elsewhere", attachments: [file])
+        _ = try await AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock).refreshDrafts()
+        let sent = try #require(try h.store.draft(account: h.account, gmailDraftID: GmailDraftID(sentElsewhere.draftID)))
+        let deleted = try #require(try h.store.draft(account: h.account,
+                                                     gmailDraftID: GmailDraftID(deletedElsewhere.draftID)))
+        let engine = h.engine()
+
+        let parts = try await engine.draftRemoteAttachments(sent.id)
+        #expect(parts.map(\.attachment.filename) == ["plan.pdf"] && parts.first?.data == file.data)
+
+        // Gmail web sends the draft: the draft is gone, the message it became still holds the file
+        await h.gmail.setSendKeepsMessageID(true)
+        _ = try await h.gmail.sendDraft(id: sentElsewhere.draftID)
+        #expect(try await engine.draftRemoteAttachments(sent.id).first?.data == file.data)
+
+        // Deleted elsewhere: nothing holds the bytes, and the part says so rather than vanishing
+        try await h.gmail.deleteDraft(id: deletedElsewhere.draftID)
+        let gone = try await engine.draftRemoteAttachments(deleted.id)
+        #expect(gone.map(\.attachment.filename) == ["plan.pdf"] && gone.first?.data == nil)
+    }
+
     @Test func remoteSavesAreDebouncedFiveSecondsAndFlushedAtOnce() async throws {
         let h = try await EngineHarness()
         let engine = h.engine()

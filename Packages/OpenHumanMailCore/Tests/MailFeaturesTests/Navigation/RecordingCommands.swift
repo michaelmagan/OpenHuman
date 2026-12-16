@@ -73,6 +73,9 @@ final class RecordingCommands: MailCommanding {
     func cancelScheduledSend(_ key: DraftKey) async throws {
         record("cancelScheduledSend"); try await store.cancelScheduledSend(key)
     }
+    func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        try await store.draftRemoteAttachments(key)
+    }
     func fetchDraftNow(_ account: AccountID, gmailDraftID: GmailDraftID) async throws -> DraftKey? {
         record("fetchDraftNow"); return try await store.fetchDraftNow(account, gmailDraftID: gmailDraftID)
     }

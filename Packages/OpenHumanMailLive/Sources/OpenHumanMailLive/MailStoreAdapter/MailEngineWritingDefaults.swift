@@ -13,4 +13,8 @@ extension MailEngineWriting {
     public func discardDrafts(in threads: [ThreadRef]) async throws {
         throw MailPortError.unsupported("deleting drafts by conversation")
     }
+
+    public func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart] {
+        throw MailPortError.unsupported("reading a draft's Gmail attachments")
+    }
 }

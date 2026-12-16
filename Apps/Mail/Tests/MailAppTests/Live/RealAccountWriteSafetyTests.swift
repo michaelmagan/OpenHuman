@@ -28,7 +28,7 @@ private final class RecordingEngine: MailEngineWriting {
         record("createLabel"); return Self.receipt
     }
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
-                  initial: DraftContent?) async throws -> NewDraft {
+                  initial: DraftContent?, carriesQuote: Bool) async throws -> NewDraft {
         record("newDraft"); return NewDraft(id: DraftID("d1"), version: 1)
     }
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int { record("saveDraft"); return 2 }

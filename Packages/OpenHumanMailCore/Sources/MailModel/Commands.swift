@@ -66,6 +66,8 @@ public protocol MailCommanding: MailUndoing {
     func scheduleSend(_ key: DraftKey, at: Date, condition: SendLaterCondition) async throws
     func cancelScheduledSend(_ key: DraftKey) async throws
     func fetchDraftNow(_ account: AccountID, gmailDraftID: GmailDraftID) async throws -> DraftKey?
+    /// The bytes of the draft's attachments that exist only in its Gmail copy, in the draft's order.
+    func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment]
     func fetchThreadNow(_ account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadKey?
 
     func createLabel(_ account: AccountID, name: String, applyTo: [ThreadKey]) async throws -> UndoToken
@@ -99,6 +101,13 @@ extension MailCommanding {
 extension MailCommanding {
     public func discardDrafts(in threads: [ThreadKey]) async throws {
         throw MailPortError.unsupported("deleting drafts by conversation")
+    }
+}
+
+extension MailCommanding {
+    /// The bytes of the draft's attachments that exist only in its Gmail copy, in the draft's order.
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        throw MailPortError.unsupported("reading a draft's Gmail attachments")
     }
 }
 

@@ -41,9 +41,21 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         let initial = input.content.map(MailStoreAdapter.content)
         let made = try await Self.mapping("the draft") {
             try await engine().newDraft(account: input.account, mode: mode, replyTo: input.replyTo?.gmailMessageID,
-                                        origin: .user, initial: initial)
+                                        origin: .user, initial: initial, carriesQuote: input.carriesQuote)
         }
         return (made.id, made.version)
+    }
+
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        let parts = try await Self.mapping("the draft") { try await engine().draftRemoteAttachments(key) }
+        return parts.map { part in
+            let a = part.attachment
+            return RemoteDraftAttachment(
+                attachment: DraftAttachmentInfo(localPath: a.localPath, sourceAttachmentID: a.sourceAttachmentID,
+                                                filename: a.filename, mimeType: a.mimeType, size: a.size,
+                                                contentID: a.contentID, isInline: a.isInline),
+                data: part.data)
+        }
     }
 
     public func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {
@@ -249,7 +261,8 @@ public protocol MailEngineWriting: Sendable {
     func undo(_ receipt: ActionReceipt) async throws -> ActionReceipt?
     func createLabel(account: AccountID, name: String, applyTo: [ThreadRef]) async throws -> ActionReceipt
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
-                  initial: DraftContent?) async throws -> NewDraft
+                  initial: DraftContent?, carriesQuote: Bool) async throws -> NewDraft
+    func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart]
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int
     func flushDraft(_ id: DraftID) async throws
     func discardDraft(_ id: DraftID) async throws

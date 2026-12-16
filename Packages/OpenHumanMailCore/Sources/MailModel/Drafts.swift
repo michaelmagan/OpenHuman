@@ -67,14 +67,29 @@ public struct DraftInput: Sendable, Hashable {
     public var replyTo: MessageKey?
     public var content: DraftFields?
     public var extraHeaders: [String: String]
+    /// The content is a whole message that already holds its quote and forwarded files, so nothing from the original
+    /// is added to it; only the threading headers come from the message replied to.
+    public var carriesQuote: Bool
 
     public init(account: AccountID, mode: DraftMode, replyTo: MessageKey? = nil, content: DraftFields? = nil,
-                extraHeaders: [String: String] = [:]) {
+                extraHeaders: [String: String] = [:], carriesQuote: Bool = false) {
         self.account = account
         self.mode = mode
         self.replyTo = replyTo
         self.content = content
         self.extraHeaders = extraHeaders
+        self.carriesQuote = carriesQuote
+    }
+}
+
+/// An attachment whose bytes exist only in a draft's Gmail copy. `data` is nil when they could not be fetched.
+public struct RemoteDraftAttachment: Sendable, Hashable {
+    public var attachment: DraftAttachmentInfo
+    public var data: Data?
+
+    public init(attachment: DraftAttachmentInfo, data: Data?) {
+        self.attachment = attachment
+        self.data = data
     }
 }
 
