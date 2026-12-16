@@ -45,8 +45,12 @@ struct DrainContext: Sendable {
         if let remote { cache?.begin(messageID: remote.messageID) }
         let source = RemoteSource(parts: remote, cached: cached?.data ?? [:], cache: cache)
         defer { if remote != nil, let cache { dropCacheIfDraftGone(draft.id, cache) } }
+        // Why: `make` asks for the attachments in order; counting the calls tells two equal attachments apart, where
+        // looking the value up again would give both the first one's position and bytes
+        var position = 0
         let message = try await DraftMessage.make(draft, account: item, date: clock.now) { attachment in
-            try await self.attachmentData(attachment, of: draft, source: source)
+            position += 1
+            return try await self.attachmentData(attachment, of: draft, source: source, index: position)
         }
         return DraftBuild(message: message, remoteSource: cached?.messageID ?? remote?.messageID, remoteKeys: keys)
     }
@@ -91,8 +95,8 @@ struct DrainContext: Sendable {
     }
 
     static func remoteKeys(of draft: DraftListItem) -> Set<DraftRemoteCache.Key> {
-        Set(draft.content.attachments.filter(isRemote).map { attachment in
-            remoteKey(attachment, of: draft, index: (draft.content.attachments.firstIndex(of: attachment) ?? 0) + 1)
+        Set(draft.content.attachments.enumerated().filter { isRemote($0.element) }.map { offset, attachment in
+            remoteKey(attachment, of: draft, index: offset + 1)
         })
     }
 
@@ -117,9 +121,9 @@ struct DrainContext: Sendable {
         return GmailDraftParts(messageID: message.id, attachments: parsed.attachments)
     }
 
+    // `index` is the attachment's 1-based position in the draft
     func attachmentData(_ attachment: DraftAttachment, of draft: DraftListItem,
-                        source: RemoteSource) async throws -> Data {
-        let index = (draft.content.attachments.firstIndex(of: attachment) ?? 0) + 1
+                        source: RemoteSource, index: Int) async throws -> Data {
         if Self.isRemote(attachment) {
             return try await draftAttachmentData(attachment, of: draft, source: source, index: index)
         }

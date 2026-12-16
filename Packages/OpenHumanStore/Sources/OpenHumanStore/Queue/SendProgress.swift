@@ -1,0 +1,108 @@
+import Foundation
+import GRDB
+import OpenHumanCore
+
+// What a send operation has done in Gmail. It is kept in the operation's payload, so a retry, a relaunch or a
+// requeue after a crash knows whether a drafts.send may already have reached Gmail and which draft versions are its own.
+public struct SendProgress: Hashable, Sendable {
+    // When the last drafts.send that may have reached Gmail was issued; nil while none was
+    public var issuedAt: Date?
+    // drafts.send calls issued so far
+    public var sends: Int
+    // The sent copy Gmail answered with or that was found; recording the send may still have failed
+    public var sentMessageID: String?
+    // Gmail message ids of the draft versions this send wrote
+    public var wroteMessageIDs: [String]
+    // Date headers, in whole seconds since 1970, of the draft versions this send uploaded. Each is recorded before
+    // its upload, so a version whose answer was lost is still known as this send's own.
+    public var wroteDates: [Int64]
+    // Message-IDs and Gmail message ids of an earlier Gmail draft of this draft, looked for in Gmail before sending
+    public var priorMessageIDs: [String]
+    public var priorGmailMessageIDs: [String]
+    // The user sent again after the Gmail draft was found gone: once no sent copy is found, the Gmail draft may be
+    // created again from the text kept here
+    public var recreateGoneDraft: Bool
+
+    public init(issuedAt: Date? = nil, sends: Int = 0, sentMessageID: String? = nil, wroteMessageIDs: [String] = [], wroteDates: [Int64] = [],
+                priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false) {
+        self.issuedAt = issuedAt
+        self.sends = sends
+        self.sentMessageID = sentMessageID
+        self.wroteMessageIDs = wroteMessageIDs
+        self.wroteDates = wroteDates
+        self.priorMessageIDs = priorMessageIDs
+        self.priorGmailMessageIDs = priorGmailMessageIDs
+        self.recreateGoneDraft = recreateGoneDraft
+    }
+}
+
+extension SendProgress {
+    static let payloadKey = "send"
+
+    init(json: Any?) {
+        let d = json as? [String: Any] ?? [:]
+        self.init(issuedAt: (d["issuedAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) },
+                  sends: (d["sends"] as? NSNumber)?.intValue ?? 0,
+                  sentMessageID: d["sentMessageID"] as? String,
+                  wroteMessageIDs: d["wroteMessageIDs"] as? [String] ?? [],
+                  wroteDates: (d["wroteDates"] as? [NSNumber])?.map(\.int64Value) ?? [],
+                  priorMessageIDs: d["priorMessageIDs"] as? [String] ?? [],
+                  priorGmailMessageIDs: d["priorGmailMessageIDs"] as? [String] ?? [],
+                  recreateGoneDraft: (d["recreateGoneDraft"] as? Bool) ?? false)
+    }
+
+    var json: [String: Any] {
+        var d: [String: Any] = ["sends": sends]
+        if let issuedAt { d["issuedAt"] = MailStore.storeMillis(issuedAt) }
+        if let sentMessageID { d["sentMessageID"] = sentMessageID }
+        if !wroteMessageIDs.isEmpty { d["wroteMessageIDs"] = wroteMessageIDs }
+        if !wroteDates.isEmpty { d["wroteDates"] = wroteDates }
+        if !priorMessageIDs.isEmpty { d["priorMessageIDs"] = priorMessageIDs }
+        if !priorGmailMessageIDs.isEmpty { d["priorGmailMessageIDs"] = priorGmailMessageIDs }
+        if recreateGoneDraft { d["recreateGoneDraft"] = true }
+        return d
+    }
+}
+
+extension MailStore {
+    public func sendProgress(_ op: OperationID) throws -> SendProgress {
+        try read { db in try Self.sendProgress(op.rawValue, in: db) }
+    }
+
+    // Changes the progress stored with a send operation and returns it; the change is made in one transaction
+    @discardableResult
+    public func updateSendProgress(_ op: OperationID, _ change: (inout SendProgress) -> Void) throws -> SendProgress {
+        try write { db in
+            var progress = try Self.sendProgress(op.rawValue, in: db)
+            change(&progress)
+            try Self.storeSendProgress(progress, op: op.rawValue, in: db)
+            return progress
+        }
+    }
+
+    static func sendProgress(_ op: Int64, in db: Database) throws -> SendProgress {
+        SendProgress(json: try payloadObject(op, in: db)[SendProgress.payloadKey])
+    }
+
+    // Why: the payload's other keys stay as they are; OperationPayloadCodec ignores this one
+    static func storeSendProgress(_ progress: SendProgress, op: Int64, in db: Database) throws {
+        var object = try payloadObject(op, in: db)
+        object[SendProgress.payloadKey] = progress.json
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+        try db.execute(sql: """
+            UPDATE pending_operations SET payload_json = ?, updated_at = ? WHERE op_id = ? AND kind = 'send_draft'
+            """, arguments: [String(decoding: data, as: UTF8.self), nowMillis(), op])
+    }
+
+    private static func payloadObject(_ op: Int64, in db: Database) throws -> [String: Any] {
+        guard let json = try String.fetchOne(db, sql: """
+            SELECT payload_json FROM pending_operations WHERE op_id = ? AND kind = 'send_draft'
+            """, arguments: [op]) else {
+            throw StoreError.notFound("send operation \(op)")
+        }
+        guard let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
+            throw StoreError.integrity("pending_operations.payload_json is not a JSON object for send_draft")
+        }
+        return object
+    }
+}

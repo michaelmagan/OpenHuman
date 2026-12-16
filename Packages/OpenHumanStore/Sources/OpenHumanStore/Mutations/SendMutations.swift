@@ -38,8 +38,11 @@ enum SendMutations {
         if row.isDirty || row.gmailDraftID == nil {
             upsert = try DraftMutations.enqueueUpsert(row, origin: origin, in: db)
         }
+        let goneBefore = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
+        let prior = goneBefore ? try priorDraft(of: row, in: db) : nil
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)
+        if let prior { try MailStore.storeSendProgress(prior, op: send, in: db) }
         let review = origin == .app && row.review == .pending ? DraftReviewState.approved : row.review
         try db.execute(sql: """
             UPDATE drafts SET state = 'sending', last_error = NULL, review_state = ?, updated_at = ? WHERE draft_uuid = ?
@@ -129,6 +132,39 @@ enum SendMutations {
         _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: .app, in: db)
     }
 
+    // Why: the user sends again after being told the Gmail draft is gone and may have been sent elsewhere. The new
+    // send looks for the old draft's sent copy once more before it creates the Gmail draft again.
+    static func priorDraft(of row: DraftRow, in db: Database) throws -> SendProgress {
+        var progress = SendProgress(recreateGoneDraft: true)
+        if let message = row.gmailMessageID {
+            progress.priorGmailMessageIDs.append(message)
+            if let rfc822 = try String.fetchOne(db, sql: """
+                SELECT rfc822_message_id FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                """, arguments: [row.account, message]) {
+                progress.priorMessageIDs.append(rfc822)
+            }
+        }
+        // The send that failed on the gone draft kept the ids it looked for; the messages above may be gone by now
+        for r in try Row.fetchAll(db, sql: """
+            SELECT op_id, payload_json FROM pending_operations WHERE kind = 'send_draft' ORDER BY op_id DESC
+            """) {
+            guard case let .sendDraft(draft) = try OperationPayloadCodec.decode(kind: .sendDraft, json: r["payload_json"]),
+                  draft.rawValue == row.uuid else { continue }
+            let earlier = try MailStore.sendProgress(r["op_id"], in: db)
+            progress.priorMessageIDs += earlier.priorMessageIDs
+            progress.priorGmailMessageIDs += earlier.priorGmailMessageIDs + earlier.wroteMessageIDs
+            break
+        }
+        progress.priorMessageIDs = unique(progress.priorMessageIDs)
+        progress.priorGmailMessageIDs = unique(progress.priorGmailMessageIDs)
+        return progress
+    }
+
+    private static func unique(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
     static func liveSendOp(for uuid: String, in db: Database) throws -> Int64? {
         for r in try Row.fetchAll(db, sql: """
             SELECT op_id, payload_json FROM pending_operations
@@ -142,6 +178,21 @@ enum SendMutations {
 }
 
 extension MailStore {
+    // The error a send is failed with when the Gmail draft was changed elsewhere after it was queued
+    public static let remoteChangedSendError = "Changed in Gmail after it was queued to send. Check it, then send again."
+    // The error a send is failed with when its Gmail draft was gone and no sent copy was found
+    public static let gmailDraftGoneSendError =
+        "The Gmail draft is gone and may have been sent elsewhere. Check Sent before sending it again."
+    // Earlier builds failed a send whose Gmail draft was gone with this error
+    static let legacyGmailDraftGoneSendError = "the Gmail draft was deleted or sent elsewhere"
+    // The error a send is failed with when none of its tries was confirmed and no sent copy turned up for a day
+    public static let unconfirmedSendError =
+        "Gmail did not confirm this send and no sent copy was found. Check Sent before sending it again."
+
+    public static func isGmailDraftGoneError(_ error: String?) -> Bool {
+        error == gmailDraftGoneSendError || error == legacyGmailDraftGoneSendError
+    }
+
     public func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin) throws -> SendReceipt {
         try write { db in try SendMutations.send(id, undoWindow: undoWindow, origin: origin, in: db) }
     }
@@ -174,5 +225,31 @@ extension MailStore {
 
     public func cancelScheduledSend(_ id: DraftID) throws {
         try write { db in try SendMutations.cancelSchedule(id, in: db) }
+    }
+
+    // A send rewrote the Gmail draft: later checks compare Gmail's copy with this message, not the replaced one
+    public func recordSendRewrite(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE drafts SET gmail_message_id = ?, updated_at = ?
+                WHERE draft_uuid = ? AND gmail_draft_id = ? AND state = 'sending'
+                """, arguments: [gmailMessageID.rawValue, nowMillis(), id.rawValue, gmailDraftID.rawValue])
+        }
+    }
+
+    // A send whose Gmail draft was gone created it again from the text kept here
+    public func attachRecreatedGmailDraft(_ id: DraftID, replacing old: GmailDraftID, gmailDraftID: GmailDraftID,
+                                          gmailMessageID: GmailMessageID, gmailThreadID: GmailThreadID?) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, gmail_thread_id = COALESCE(?, gmail_thread_id),
+                    updated_at = ?
+                WHERE draft_uuid = ? AND gmail_draft_id = ? AND state = 'sending'
+                """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, gmailThreadID?.rawValue, nowMillis(),
+                                 id.rawValue, old.rawValue])
+            guard db.changesCount == 1 else {
+                throw StoreError.conflict("draft \(id.rawValue) is no longer sending from Gmail draft \(old.rawValue)")
+            }
+        }
     }
 }

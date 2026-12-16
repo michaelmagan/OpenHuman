@@ -44,6 +44,8 @@ public actor FakeGmail: GmailAPI {
     var inFlight = 0
     var peakInFlight = 0
     var batchModifyRejectsMissingIDs = false
+    var sendKeepsMessageID = false
+    var sendReplacesMessageIDHeader = false
     var messageFaults: [String: GmailError] = [:]
     var threadFaults: [String: GmailError] = [:]
     var omittedFields: [String: Set<FakeMessageField>] = [:]
@@ -103,6 +105,11 @@ public actor FakeGmail: GmailAPI {
     public func setSendAs(_ identities: [GmailSendAs]) { sendAs = identities }
 
     public func setBatchModifyRejectsMissingIDs(_ on: Bool) { batchModifyRejectsMissingIDs = on }
+
+    // How drafts.send treats the draft's message: Gmail may keep its message id, and may give the sent copy a
+    // Message-ID header of its own instead of the draft's
+    public func setSendKeepsMessageID(_ on: Bool) { sendKeepsMessageID = on }
+    public func setSendReplacesMessageIDHeader(_ on: Bool) { sendReplacesMessageIDHeader = on }
 
     public var callLog: [GmailMethod] { calls }
     public func callCount(_ method: GmailMethod) -> Int { calls.filter { $0 == method }.count }
@@ -420,7 +427,12 @@ public actor FakeGmail: GmailAPI {
                 throw GmailError.notFound("drafts/\(id)")
             }
             removeMessage(mid)
-            m.id = nextID()
+            if !sendKeepsMessageID { m.id = nextID() }
+            if sendReplacesMessageIDHeader, var headers = m.payload.headers,
+               let index = headers.firstIndex(where: { $0.name.lowercased() == "message-id" }) {
+                headers[index].value = "<\(m.id).sent@fake.openhuman.invalid>"
+                m.payload.headers = headers
+            }
             m.labels = m.labels.subtracting(["DRAFT"]).union(["SENT"])
             m.internalDate = nextDate(nil)
             insert(m)

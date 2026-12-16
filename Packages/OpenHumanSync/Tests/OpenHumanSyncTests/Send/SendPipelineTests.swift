@@ -146,10 +146,13 @@ import Testing
         #expect(try !h.store.cancelSend(receipt))
         #expect(try await h.sentOnGmail().isEmpty)
         h.instant.advance(by: OperationDrainer.backoff(attempts: 0))
+        #expect(await drainer.drainOnce().claimed == 0, "an unanswered send is not tried again after a few seconds")
+        h.instant.advance(by: .seconds(SendPipeline.settleDelay))
         #expect(await drainer.drainOnce().succeeded == 1)
         #expect(try await h.sentOnGmail().count == 1)
         #expect(await h.gmail.callCount(.sendDraft) == 2)
-        #expect(await h.gmail.callCount(.getDraft) == 2)
+        #expect(await h.gmail.callCount(.getDraft) == 3)
+        #expect(await h.gmail.callCount(.listMessages) >= 1, "it looked for a sent copy before sending again")
     }
 
     @Test func aFailedCheckRecordsTheAttemptAndLooksAgainBeforeEverResending() async throws {
@@ -158,7 +161,7 @@ import Testing
         let id = try h.newDraft()
         let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
         await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
-        await h.gmail.failNext(.getDraft, with: .transport(.notConnected))
+        await h.gmail.afterNext(.sendDraft) { gmail in gmail.failNext(.getDraft, with: .transport(.notConnected)) }
         h.advancePast(receipt)
         let report = await drainer.drainOnce()
         #expect(report.retried == 1)
@@ -166,7 +169,7 @@ import Testing
         #expect(op.attempts == 1 && op.lastErrorCode == "send_unconfirmed")
         #expect(try !h.store.cancelSend(receipt))
         await h.gmail.failNext(.getDraft, with: .transport(.notConnected))
-        h.instant.advance(by: OperationDrainer.unconfirmedRetry)
+        h.instant.advance(by: .seconds(SendPipeline.settleDelay))
         #expect(await drainer.drainOnce().released == 1)
         op = try #require(try h.store.operation(receipt.sendOperationID))
         #expect(op.status == .pending && op.attempts == 1)
@@ -182,6 +185,7 @@ import Testing
         let events = EventLog()
         let probe = ProbeGmail(h.gmail)
         probe.hideSentLookups(true)
+        await h.gmail.setSendReplacesMessageIDHeader(true)
         let applied = Counter()
         let drainer = h.drainer(api: probe, events: events, applied: applied)
         let id = try h.newDraft()
@@ -191,7 +195,7 @@ import Testing
         await drainer.drainOnce()
         let appliedSoFar = applied.current
         var looks = 0
-        while try h.store.operation(receipt.sendOperationID)?.status == .pending, looks < 10 {
+        while try h.store.operation(receipt.sendOperationID)?.status == .pending, looks < 20 {
             h.instant.advance(by: OperationDrainer.unconfirmedRetry)
             await drainer.drainOnce()
             looks += 1
@@ -214,8 +218,10 @@ import Testing
         try await h.upload(id, drainer: drainer)
         await h.gmail.resetAccounting()
         await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
-        await h.gmail.failNext(.getDraft, with: .badRequest(reason: "failedPrecondition", message: "synthetic refusal"),
-                               count: 10_000)
+        await h.gmail.afterNext(.sendDraft) { gmail in
+            gmail.failNext(.getDraft, with: .badRequest(reason: "failedPrecondition", message: "synthetic refusal"),
+                           count: 10_000)
+        }
         let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
         h.advancePast(receipt)
         await drainer.drainOnce()
@@ -328,7 +334,7 @@ import Testing
         let receipt = try h.store.send(draft, undoWindow: .zero, origin: .app)
         h.advancePast(receipt)
         #expect(await drainer.drainOnce().retried == 1)
-        h.instant.advance(by: OperationDrainer.backoff(attempts: 0))
+        h.instant.advance(by: .seconds(SendPipeline.settleDelay))
         let gate = probe.pauseNext(.sendDraft)
         let pass = Task { await drainer.drainOnce() }
         try await eventually("send #2 held after the existence check") { gate.reached }
@@ -355,7 +361,7 @@ import Testing
         #expect(try h.draft(draft).state == .sent)
         #expect(try await h.sentOnGmail().count == 1)
         #expect(events.sent.map(\.0) == [draft] && events.sendFailures.isEmpty)
-        #expect(await h.gmail.callCount(.sendDraft) == 2)
+        #expect(await h.gmail.callCount(.sendDraft) == 1, "the check before sending found it gone; no send was tried")
     }
 
     @Test func aDraftDeletedElsewhereIsNotSentAndReopensForTheUser() async throws {
@@ -368,9 +374,127 @@ import Testing
         try await h.gmail.deleteDraft(id: try #require(uploaded.gmailDraftID).rawValue)
         h.advancePast(receipt)
         await drainer.drainOnce()
-        #expect(try h.draft(id).state == .failed)
+        let failed = try h.draft(id)
+        #expect(failed.state == .failed && failed.content.subject == "Synthetic draft")
+        #expect(failed.lastError == MailStore.gmailDraftGoneSendError)
+        #expect(failed.gmailDraftID == uploaded.gmailDraftID && failed.gmailMessageID == uploaded.gmailMessageID,
+                "the dead Gmail ids are kept for the next look")
         #expect(events.sendFailures.map(\.0) == [id])
         #expect(try await h.sentOnGmail().isEmpty)
+
+        try await h.syncer.refreshDrafts()
+        let kept = try h.draft(id)
+        #expect(kept.state == .failed && kept.gmailDraftID == uploaded.gmailDraftID,
+                "the drafts sweep keeps the text and ids of a failed send")
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        #expect(again.upsertOperationID == nil, "the send looks for a sent copy before saving the Gmail draft again")
+        h.advancePast(again)
+        await drainer.drainOnce()
+        #expect(try h.draft(id).state == .sent)
+        #expect(await h.gmail.callCount(.createDraft) == 2, "the Gmail draft was created again once")
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent.count == 1)
+        #expect(lines(try await h.rawOnGmail(try #require(sent.first)), startingWith: "subject:") == ["Subject: Synthetic draft"])
+    }
+
+    @Test func aSendThatTimedOutWhileGmailStillListsTheDraftIsNeverSentAgain() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe, events: events)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
+        probe.keepListingNextSentDraft(looks: 2)
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().retried == 1)
+        #expect(try await h.sentOnGmail().count == 1, "Gmail sent it; only the answer was lost")
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(op.status == .pending && op.attempts == 1)
+
+        h.instant.advance(by: OperationDrainer.backoff(attempts: 0))
+        #expect(await drainer.drainOnce().claimed == 0, "a draft Gmail still lists is not trusted at once")
+        h.instant.advance(by: .seconds(SendPipeline.settleDelay))
+        #expect(await drainer.drainOnce().succeeded == 1)
+
+        #expect(await h.gmail.callCount(.sendDraft) == 1, "the sent copy was found before any second drafts.send")
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(try h.draft(id).state == .sent)
+        #expect(events.sent.map(\.0) == [id] && events.sendFailures.isEmpty)
+    }
+
+    @Test func aDraftEditedElsewhereSinceItWasSavedIsHeldNotSent() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let gmailDraftID = try #require(try await h.upload(id, drainer: drainer).gmailDraftID).rawValue
+        _ = try await h.gmail.updateDraft(id: gmailDraftID,
+                                          rawRFC822: rawDraft(subject: "Edited on the phone", to: "bob@example.com",
+                                                              body: "Synthetic phone edit", headers: [:]),
+                                          threadID: nil)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().failed == 1)
+
+        #expect(await h.gmail.callCount(.updateDraft) == 0, "the edit made elsewhere is not overwritten")
+        #expect(await h.gmail.callCount(.sendDraft) == 0, "text nobody here has seen is not sent")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.remoteChangedSendError)
+        #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "remote_changed")
+        #expect(events.sendFailures.map(\.0) == [id])
+        #expect(try await h.sentOnGmail().isEmpty)
+        let onGmail = try await h.gmail.getDraft(id: gmailDraftID, format: .metadata)
+        #expect(SendPipeline.header("Subject", of: onGmail) == "Edited on the phone")
+
+        try await h.syncer.refreshDrafts()
+        let refreshed = try h.draft(id)
+        #expect(refreshed.content.subject == "Edited on the phone")
+        #expect(refreshed.state == .failed && refreshed.lastError == MailStore.remoteChangedSendError,
+                "still held until the user sends it again")
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(again)
+        await drainer.drainOnce()
+        #expect(try h.draft(id).state == .sent)
+        let sent = try #require(try await h.sentOnGmail().first)
+        #expect(lines(try await h.rawOnGmail(sent), startingWith: "subject:") == ["Subject: Edited on the phone"])
+    }
+
+    @Test func aDraftSavedAnHourAgoGoesOutDatedWhenItIsSent() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        let savedAt = h.clock.now
+        h.instant.advance(by: .seconds(3_600))
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().succeeded == 1)
+
+        func date(_ raw: String) -> Date? {
+            lines(raw, startingWith: "date:").first
+                .flatMap { MIMEDate.parse($0.dropFirst(5).trimmingCharacters(in: .whitespaces)) }
+        }
+        let upload = try #require(probe.lastUploadBeforeSend)
+        let stamped = try #require(date(upload))
+        #expect(abs(stamped.timeIntervalSince(h.clock.now)) < 5, "Date is the time of sending")
+        #expect(stamped.timeIntervalSince(savedAt) > 3_000)
+        #expect(await h.gmail.callCount(.updateDraft) == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sent = try #require(try await h.sentOnGmail().first)
+        let delivered = try await h.rawOnGmail(sent)
+        #expect(date(delivered) == stamped)
+        #expect(lines(delivered, startingWith: "message-id:") == lines(upload, startingWith: "message-id:"))
+        #expect(try h.draft(id).state == .sent)
     }
 
     @Test func bccReachesGmailButNoRecipientCopy() async throws {
@@ -430,9 +554,13 @@ import Testing
         #expect(op.status == .pending && op.attempts == 1)
         await h.gmail.latency(.sendDraft, .zero)
         let next = h.drainer(api: h.gmail)
+        #expect(await next.drainOnce().released == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1, "an interrupted send is not tried again before the wait")
+        clock.advance(to: clock.now.addingTimeInterval(SendPipeline.settleDelay))
         #expect(await next.drainOnce().succeeded == 1)
         #expect(try await h.sentOnGmail().count == 1)
-        #expect(await h.gmail.callCount(.getDraft) == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 2)
+        #expect(await h.gmail.callCount(.getDraft) == 2, "one look before the first send, one before the next")
     }
 
     @Test(.timeLimit(.minutes(1))) func aSendCancelledAfterGmailSentItIsConfirmedNotSentAgain() async throws {
@@ -457,6 +585,8 @@ import Testing
         #expect(interrupted.lastErrorCode == "send_interrupted")
         #expect(try h.draft(id).state == .sending)
         #expect(try await h.sentOnGmail().count == 1, "Gmail sent it before the answer was lost")
+        #expect(await drainer.drainOnce().released == 1, "nothing is looked at or sent again before the wait")
+        h.instant.advance(by: .seconds(SendPipeline.settleDelay))
 
         let resumed = await drainer.drainOnce()
 

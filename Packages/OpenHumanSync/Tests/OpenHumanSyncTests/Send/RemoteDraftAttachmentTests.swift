@@ -45,8 +45,10 @@ import Testing
         let report = await drainer.drainOnce()
         #expect(report.succeeded == 1 && report.failed == 0)
         #expect(await h.gmail.callCount(.sendDraft) == 1)
-        #expect(await h.gmail.callCount(.getDraft) == 0)
-        #expect(await h.gmail.callCount(.getAttachment) == 0)
+        #expect(await h.gmail.callCount(.getDraft) == 1, "only the metadata look before the send")
+        #expect(await h.gmail.callCount(.getAttachment) == 0, "no attachment is downloaded")
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.createDraft) == 0)
         #expect(try h.draft(draft.id).state == .sent)
     }
 

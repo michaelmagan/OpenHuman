@@ -64,11 +64,15 @@ extension MailStore {
                 if changed {
                     let tid = try threadRow(account: account, thread: remote.gmailThreadID, now: now, in: db)
                     tids.insert(tid)
-                    let schedule = try ScheduleDerivation.deriveScheduledSend(.init(
-                        isDirty: false,
-                        current: .init(state: state, sendAt: row["send_at"], lastError: row["last_error"]),
+                    let current = ScheduleDerivation.DraftSchedule(state: state, sendAt: row["send_at"],
+                                                                   lastError: row["last_error"])
+                    var schedule = try ScheduleDerivation.deriveScheduledSend(.init(
+                        isDirty: false, current: current,
                         header: DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: remote.extraHeaders),
                         labelNames: names, remoteChanged: true))
+                    // Why: a send held because Gmail's copy changed stays held with the new text, so nothing sends
+                    // (or schedules again) until the user has seen it
+                    if state == .failed, current.lastError == Self.remoteChangedSendError { schedule = current }
                     sets += Self.contentColumns(remote.content) + [
                         ("gmail_message_id", remote.gmailMessageID.rawValue.databaseValue),
                         ("gmail_thread_id", remote.gmailThreadID.rawValue.databaseValue),
@@ -99,9 +103,11 @@ extension MailStore {
 
             if complete {
                 for row in try Row.fetchAll(db, sql: """
-                    SELECT draft_uuid, gmail_draft_id, tid, local_version, synced_version FROM drafts
+                    SELECT draft_uuid, gmail_draft_id, tid, local_version, synced_version, state, last_error FROM drafts
                     WHERE account_id = ? AND gmail_draft_id IS NOT NULL AND state IN ('editing', 'scheduled', 'failed')
                     """, arguments: [a]) where !seen.contains(row["gmail_draft_id"]) {
+                    // Its Gmail ids stay: "Send again" looks for the old draft's sent copy before creating it again
+                    if Self.keptAfterFailedSend(row) { continue }
                     let uuid: String = row["draft_uuid"]
                     if let tid: Int64 = row["tid"] { tids.insert(tid) }
                     if (row["local_version"] as Int) > (row["synced_version"] as Int) {
@@ -123,6 +129,11 @@ extension MailStore {
                 try? FileManager.default.removeItem(at: location.draftsDirectory.appendingPathComponent(uuid, isDirectory: true))
             }
         }
+    }
+
+    // Why: a send that found its Gmail draft gone left the user's text here, which may be the only copy
+    private static func keptAfterFailedSend(_ row: Row) -> Bool {
+        (row["state"] as String) == DraftState.failed.rawValue && isGmailDraftGoneError(row["last_error"])
     }
 
     private func insertRemoteDraft(_ remote: RemoteDraftUpsert, account: AccountID, labelNames: [String],

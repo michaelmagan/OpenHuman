@@ -139,6 +139,8 @@ import Testing
         #expect(r[1].body == nil && r[1].headers["Content-Type"] == nil)
         #expect(String(decoding: r[5].body ?? Data(), as: UTF8.self).contains("\"name\":\"Projects\\/Alpha\""))
         #expect(String(decoding: r[6].body ?? Data(), as: UTF8.self) == #"{"id":"r1"}"#)
+        #expect(r[6].timeout == .seconds(180), "a large send gets time to finish before its outcome becomes unknown")
+        #expect(r[0].timeout == .seconds(30))
         #expect(r[7].body == nil)
     }
 

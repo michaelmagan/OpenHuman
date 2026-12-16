@@ -316,6 +316,36 @@ import Testing
         #expect(await h.gmail.callCount(.sendDraft) == 2)
     }
 
+    @Test func aScheduledDraftEditedElsewhereBeforeItsTimeIsHeldNotOverwritten() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraftID = try #require(try h.draft(id).gmailDraftID).rawValue
+        _ = try await h.gmail.updateDraft(id: gmailDraftID,
+                                          rawRFC822: rawDraft(subject: "Fixed a typo", to: "bob@example.com",
+                                                              body: "Synthetic edit from the phone", headers: [:]),
+                                          threadID: nil)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .scheduler)
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().failed == 1)
+
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "remote_changed")
+        #expect(events.sendFailures.map(\.0) == [id])
+        let onGmail = try await h.gmail.getDraft(id: gmailDraftID, format: .metadata)
+        #expect(SendPipeline.header("Subject", of: onGmail) == "Fixed a typo")
+
+        try await h.syncer.refreshDrafts()
+        let held = try h.draft(id)
+        #expect(held.content.subject == "Fixed a typo")
+        #expect(held.state == .failed && held.lastError == MailStore.remoteChangedSendError)
+        #expect(try await h.sentOnGmail().isEmpty)
+    }
+
     @Test func aStaleSendLaterOpIsHandedBackToTheRunnerWithoutTouchingGmail() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let drainer = h.drainer(api: h.gmail)

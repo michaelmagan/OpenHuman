@@ -29,6 +29,21 @@ import Testing
             .appendingPathComponent(DraftRemoteCache.folderName, isDirectory: true)
     }
 
+    @Test func twoAttachmentsWithTheSameNameAndSizeEachSendTheirOwnBytes() async throws {
+        let h = try await WriteHarness(onDisk: true)
+        let first = FakeGmailAttachment(filename: "scan.pdf", mimeType: "application/pdf", data: Data("Synthetic scan one".utf8))
+        let second = FakeGmailAttachment(filename: "scan.pdf", mimeType: "application/pdf", data: Data("Synthetic scan two".utf8))
+        let (gmailDraftID, _) = await h.gmail.seedDraft(subject: "Two scans", attachments: [first, second])
+        try await h.syncer.refreshDrafts()
+        let draft = try #require(try h.store.draft(account: h.account, gmailDraftID: GmailDraftID(gmailDraftID)))
+        #expect(draft.content.attachments.map(\.filename) == ["scan.pdf", "scan.pdf"])
+        let context = DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        for build in ["from Gmail", "from the local copy"] {
+            let built = try await context.message(for: draft)
+            #expect(built.outgoing.attachments.map(\.data) == [first.data, second.data], "\(build)")
+        }
+    }
+
     @Test func repeatedAutosavesDoNotDownloadTheGmailDraftAttachmentAgain() async throws {
         let h = try await WriteHarness(onDisk: true)
         let drainer = h.drainer(api: try h.client)

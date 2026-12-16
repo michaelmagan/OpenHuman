@@ -195,4 +195,42 @@ import Testing
         _ = try f.store.send(id, undoWindow: .seconds(5), origin: .app)
         #expect(try f.draftRow(id)["review_state"] as String == "approved")
     }
+    @Test func sendingAgainAfterTheGmailDraftWasGoneLooksForTheOldDraftFirst() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        let message = try #require(f.draftRow(id)["gmail_message_id"] as String?)
+        let first = try f.store.send(id, undoWindow: .zero, origin: .app)
+        try f.store.updateSendProgress(first.sendOperationID) {
+            $0.issuedAt = nil
+            $0.priorMessageIDs = ["old.synthetic@example.com"]
+            $0.priorGmailMessageIDs = ["dm-old"]
+        }
+        #expect(try f.op(first.sendOperationID).payload == .sendDraft(draftID: id), "the progress leaves the payload as it is")
+        try f.store.fail(first.sendOperationID, code: "draft_gone", message: MailStore.gmailDraftGoneSendError, retryAt: nil)
+        #expect(try f.draftRow(id)["state"] as String == "failed")
+
+        let again = try f.store.send(id, undoWindow: .zero, origin: .app)
+        #expect(again.upsertOperationID == nil, "no Gmail draft is created before the send has looked again")
+        let progress = try f.store.sendProgress(again.sendOperationID)
+        #expect(progress.recreateGoneDraft && progress.issuedAt == nil && progress.sends == 0)
+        #expect(progress.priorMessageIDs.contains("old.synthetic@example.com"))
+        #expect(Set(progress.priorGmailMessageIDs) == [message, "dm-old"])
+        #expect(try f.op(again.sendOperationID).payload == .sendDraft(draftID: id))
+    }
+
+    @Test func sendProgressRoundTripsAndAPlainSendStartsEmpty() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        let receipt = try f.store.send(id, undoWindow: .zero, origin: .app)
+        #expect(try f.store.sendProgress(receipt.sendOperationID) == SendProgress())
+        let issued = Date(timeIntervalSince1970: 1_790_000_000.25)
+        let written = try f.store.updateSendProgress(receipt.sendOperationID) {
+            $0.issuedAt = issued
+            $0.sends = 2
+            $0.wroteMessageIDs = ["dm2"]
+            $0.wroteDates = [1_790_000_000]
+        }
+        #expect(try f.store.sendProgress(receipt.sendOperationID) == written)
+        #expect(written.issuedAt == issued && written.sends == 2 && written.wroteDates == [1_790_000_000])
+    }
 }
