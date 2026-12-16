@@ -7,6 +7,9 @@ import Observation
 public final class SelectionModel {
     public private(set) var checked: Set<ThreadKey> = []
     public private(set) var anchor: ThreadKey?
+    /// Set when every checked conversation left the list by a change the user did not make here (another device, a
+    /// rule). The next action must not fall back to the cursor row instead.
+    public private(set) var checksVanished = false
     public internal(set) var pendingCursor: ThreadKey?
     public var scrollTop: ThreadKey?
     public var scrollOffset: Double = 0
@@ -14,11 +17,13 @@ public final class SelectionModel {
     public init() {}
 
     public func toggle(_ key: ThreadKey) {
+        checksVanished = false
         if checked.remove(key) == nil { checked.insert(key) }
         anchor = key
     }
 
     public func extend(to key: ThreadKey, from start: ThreadKey?, in rows: [ThreadKey]) {
+        checksVanished = false
         let origin = anchor ?? start ?? key
         guard let a = rows.firstIndex(of: origin), let b = rows.firstIndex(of: key) else {
             checked.insert(key)
@@ -29,6 +34,7 @@ public final class SelectionModel {
     }
 
     func extend(to key: ThreadKey, from start: ThreadKey?, in list: ThreadListModel) {
+        checksVanished = false
         let origin = anchor ?? start ?? key
         guard let a = list.index(of: origin), let b = list.index(of: key) else {
             checked.insert(key)
@@ -40,11 +46,13 @@ public final class SelectionModel {
     }
 
     func restoreChecked(_ keys: [ThreadKey]) {
+        checksVanished = false
         checked = Set(keys)
         anchor = keys.last
     }
 
     public func clearChecked() {
+        checksVanished = false
         checked.removeAll()
         anchor = nil
         checkBeforeHintDismissed = false
@@ -117,9 +125,15 @@ public final class SelectionModel {
         return rows.allSatisfy { checked.contains($0.id) } ? .all : .some
     }
 
-    public func prune(keeping present: Set<ThreadKey>) {
+    public func prune(keeping present: Set<ThreadKey>, vanished: Bool = false) {
+        let had = !checked.isEmpty
         checked.formIntersection(present)
         if let anchor, !present.contains(anchor) { self.anchor = nil }
+        if vanished, had, checked.isEmpty { checksVanished = true }
+    }
+
+    public func acknowledgeVanishedChecks() {
+        if checksVanished { checksVanished = false }
     }
 
     public func targets(cursor: ThreadKey?, order rows: [ThreadKey]) -> [ThreadKey] {
