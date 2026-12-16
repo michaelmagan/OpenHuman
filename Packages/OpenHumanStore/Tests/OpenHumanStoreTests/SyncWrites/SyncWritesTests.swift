@@ -25,6 +25,28 @@ import Testing
         #expect(fresh.inserted == 1)
     }
 
+    @Test func aGuardedDeleteKeepsRowsWrittenAfterTheSnapshot() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([.fixture("m1", thread: "t1", history: 10), .fixture("m2", thread: "t1", minutes: 1, history: 11)],
+                                     account: account, generation: 1)
+        let versions = try store.messageVersions(account: account, gmailThreadIDs: [GmailThreadID("t1")])
+        let snapshot = try #require(versions[GmailThreadID("t1")])
+        #expect(Set(snapshot.map(\.gmailMessageID.rawValue)) == ["m1", "m2"])
+        _ = try store.upsertMessages([.fixture("m2", thread: "t1", minutes: 1, history: 14),
+                                      .fixture("m3", thread: "t1", minutes: 2, history: 15)], account: account, generation: 1)
+
+        let r = try store.deleteMessagesIfUnchanged(snapshot, account: account, historyID: HistoryID(12))
+
+        #expect(r.updated == 1)
+        let t1 = try #require(try store.thread(account: account, gmailThreadID: GmailThreadID("t1")))
+        #expect(try store.threadDetail(t1.rowID)?.messages.map(\.gmailMessageID.rawValue) == ["m2", "m3"])
+        let again = try store.upsertMessages([.fixture("m2", thread: "t1", minutes: 1, history: 16)], account: account,
+                                             generation: 1)
+        #expect(again.skippedTombstoned == 0 && again.updated == 1)
+        let gone = try store.upsertMessages([.fixture("m1", thread: "t1", history: 11)], account: account, generation: 1)
+        #expect(gone.skippedTombstoned == 1)
+    }
+
     @Test func labelDeltasApplyAddRemoveFullSetAndHonorTheHistoryGuard() throws {
         let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
         _ = try store.upsertMessages([.fixture("m1", thread: "t1", labels: ["INBOX", "UNREAD"], history: 10)],

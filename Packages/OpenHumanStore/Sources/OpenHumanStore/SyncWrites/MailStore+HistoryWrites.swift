@@ -6,57 +6,105 @@ extension MailStore {
     public func deleteMessages(_ ids: [GmailMessageID], account: AccountID, historyID: HistoryID) throws -> UpsertResult {
         try write { db in
             try requireAccount(account, in: db)
-            let uniqueIDs = Set(ids).sorted(by: { $0.rawValue < $1.rawValue })
-            guard !uniqueIDs.isEmpty else {
-                return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
-                                    touchedThreads: [], unknownLabelIDs: [])
+            return try Self.deleteRows(ids, account: account, historyID: historyID, in: db)
+        }
+    }
+
+    public func messageVersions(account: AccountID,
+                                gmailThreadIDs: [GmailThreadID]) throws -> [GmailThreadID: [StoredMessageVersion]] {
+        guard !gmailThreadIDs.isEmpty else { return [:] }
+        return try read { db in
+            var out: [GmailThreadID: [StoredMessageVersion]] = [:]
+            let rawIDs = Array(Set(gmailThreadIDs.map(\.rawValue))).sorted()
+            for start in stride(from: 0, to: rawIDs.count, by: 500) {
+                let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
+                for row in try Row.fetchAll(db.cached("""
+                    SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at
+                    FROM threads t JOIN messages m ON m.tid = t.tid
+                    WHERE t.account_id = ? AND t.gmail_thread_id IN (SELECT value FROM json_each(?))
+                    """), arguments: [account.rawValue, SQLJSON.stringArray(chunk)]) {
+                    let thread = GmailThreadID(row["gmail_thread_id"] as String)
+                    let history: Int64 = row["history_id"]
+                    out[thread, default: []].append(StoredMessageVersion(
+                        gmailMessageID: GmailMessageID(row["gmail_message_id"] as String), rowID: row["mid"],
+                        historyID: HistoryID(UInt64(max(history, 0))), writtenAt: row["updated_at"]))
+                }
             }
-            let a = account.rawValue
-            let h = Int64(clamping: historyID.rawValue)
-            let now = nowMillis()
-            let encoder = StoreJSON.encoder
-            for id in uniqueIDs {
-                try db.cached("""
-                    INSERT INTO deleted_messages (account_id, gmail_message_id, history_id, deleted_at) VALUES (?, ?, ?, ?)
-                    ON CONFLICT (account_id, gmail_message_id) DO UPDATE SET
-                        history_id = max(history_id, excluded.history_id), deleted_at = excluded.deleted_at
-                    """).execute(arguments: [a, id.rawValue, h, now])
+            return out
+        }
+    }
+
+    public func deleteMessagesIfUnchanged(_ versions: [StoredMessageVersion], account: AccountID,
+                                          historyID: HistoryID) throws -> UpsertResult {
+        try write { db in
+            try requireAccount(account, in: db)
+            var unchanged: [GmailMessageID] = []
+            for version in versions {
+                guard let row = try Row.fetchOne(db.cached("""
+                    SELECT mid, history_id, updated_at FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [account.rawValue, version.gmailMessageID.rawValue]) else { continue }
+                // Why: a row rewritten or re-created after the snapshot was stored from news newer than the fetch
+                guard (row["mid"] as Int64) == version.rowID,
+                      (row["history_id"] as Int64) == Int64(clamping: version.historyID.rawValue),
+                      (row["updated_at"] as Int64) == version.writtenAt else { continue }
+                unchanged.append(version.gmailMessageID)
             }
-            var tids = Set<Int64>()
-            var mids: [Int64] = []
-            if uniqueIDs.count == 1, let id = uniqueIDs.first {
-                if let row = try Row.fetchOne(db.cached("""
-                    SELECT mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                    """), arguments: [a, id.rawValue]) {
+            return try Self.deleteRows(unchanged, account: account, historyID: historyID, in: db)
+        }
+    }
+
+    private static func deleteRows(_ ids: [GmailMessageID], account: AccountID, historyID: HistoryID,
+                                   in db: Database) throws -> UpsertResult {
+        let uniqueIDs = Set(ids).sorted(by: { $0.rawValue < $1.rawValue })
+        guard !uniqueIDs.isEmpty else {
+            return UpsertResult(inserted: 0, updated: 0, skippedStale: 0, skippedTombstoned: 0,
+                                touchedThreads: [], unknownLabelIDs: [])
+        }
+        let a = account.rawValue
+        let h = Int64(clamping: historyID.rawValue)
+        let now = nowMillis()
+        let encoder = StoreJSON.encoder
+        for id in uniqueIDs {
+            try db.cached("""
+                INSERT INTO deleted_messages (account_id, gmail_message_id, history_id, deleted_at) VALUES (?, ?, ?, ?)
+                ON CONFLICT (account_id, gmail_message_id) DO UPDATE SET
+                    history_id = max(history_id, excluded.history_id), deleted_at = excluded.deleted_at
+                """).execute(arguments: [a, id.rawValue, h, now])
+        }
+        var tids = Set<Int64>()
+        var mids: [Int64] = []
+        if uniqueIDs.count == 1, let id = uniqueIDs.first {
+            if let row = try Row.fetchOne(db.cached("""
+                SELECT mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                """), arguments: [a, id.rawValue]) {
+                mids.append(row["mid"])
+                tids.insert(row["tid"])
+            }
+        } else {
+            let rawIDs = uniqueIDs.map(\.rawValue)
+            for start in stride(from: 0, to: rawIDs.count, by: 500) {
+                let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
+                for row in try Row.fetchAll(db.cached("""
+                    SELECT mid, tid FROM messages
+                    WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                    """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
                     mids.append(row["mid"])
                     tids.insert(row["tid"])
                 }
-            } else {
-                let rawIDs = uniqueIDs.map(\.rawValue)
-                for start in stride(from: 0, to: rawIDs.count, by: 500) {
-                    let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
-                    for row in try Row.fetchAll(db.cached("""
-                        SELECT mid, tid FROM messages
-                        WHERE account_id = ? AND gmail_message_id IN (SELECT value FROM json_each(?))
-                        """), arguments: [a, SQLJSON.stringArray(chunk, encoder: encoder)]) {
-                        mids.append(row["mid"])
-                        tids.insert(row["tid"])
-                    }
-                }
             }
-            if !mids.isEmpty {
-                let ops = try OperationTargets.linkedOperations(mids: mids, in: db)
-                for start in stride(from: 0, to: mids.count, by: 500) {
-                    let chunk = mids[start..<min(start + 500, mids.count)]
-                    try db.cached("DELETE FROM messages WHERE mid IN (SELECT value FROM json_each(?))")
-                        .execute(arguments: [SQLJSON.int64Array(chunk)])
-                }
-                try OperationTargets.cancelOrphans(ops, in: db)
-                try ThreadAggregator.refresh(tids: tids, in: db)
-            }
-            return UpsertResult(inserted: 0, updated: mids.count, skippedStale: 0, skippedTombstoned: 0,
-                                touchedThreads: Set(tids.map { ThreadRowID(rawValue: $0) }), unknownLabelIDs: [])
         }
+        if !mids.isEmpty {
+            let ops = try OperationTargets.linkedOperations(mids: mids, in: db)
+            for start in stride(from: 0, to: mids.count, by: 500) {
+                let chunk = mids[start..<min(start + 500, mids.count)]
+                try db.cached("DELETE FROM messages WHERE mid IN (SELECT value FROM json_each(?))")
+                    .execute(arguments: [SQLJSON.int64Array(chunk)])
+            }
+            try OperationTargets.cancelOrphans(ops, in: db)
+            try ThreadAggregator.refresh(tids: tids, in: db)
+        }
+        return UpsertResult(inserted: 0, updated: mids.count, skippedStale: 0, skippedTombstoned: 0,
+                            touchedThreads: Set(tids.map { ThreadRowID(rawValue: $0) }), unknownLabelIDs: [])
     }
 
     public func applyLabelDeltas(_ deltas: [LabelDelta], account: AccountID) throws -> UpsertResult {

@@ -114,6 +114,43 @@ import Testing
         #expect(Set(try h.fullInbox().map(\.ref.gmailThreadID.rawValue)) == Set(try await serverThreads(h.gmail, label: "INBOX")))
     }
 
+    @Test func aReplyStoredWhileTheResyncWalkWaitsOnGmailSurvivesTheSweep() async throws {
+        let h = try SyncHarness(settings: backfillSettings(pageSize: 100), recording: true)
+        let recorder = try #require(h.recorder)
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        // Why: an archived thread is fetched only by the walk, which sweeps after a resync
+        let target = seeded.threads[5]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        let original = Set(await h.gmail.messageIDs(inThread: target))
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+
+        let syncer = h.syncer, gmail = h.gmail
+        let arrived = Box<String>()
+        recorder.setAfterThreadsHook { call, _ in
+            guard call.priority == .backfill, arrived.value == nil,
+                  call.query?.split(separator: ",").contains(Substring(target)) == true else { return }
+            // The walk's answer for the thread is already read; the reply lands and is synced before it is processed
+            let (reply, _) = await gmail.deliver(from: "Bo Example <bo@example.com>", subject: "Re: Seeded 5",
+                                                 body: "Arrived during the resync.", threadID: target)
+            _ = try? await syncer.sync(reason: "poll")
+            arrived.value = reply
+        }
+        #expect(await h.syncer.runBackfill() == .complete)
+        recorder.setAfterThreadsHook(nil)
+
+        let reply = try #require(arrived.value)
+        #expect(try h.message(reply) != nil)
+        #expect(Set(try #require(try h.thread(target)).messages.map(\.gmailMessageID.rawValue)) == original.union([reply]))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(reply) != nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.status().generation == 2 && h.status().backfillComplete)
+    }
+
     @Test func messagesUpsertedByTheResyncCarryTheNewGeneration() async throws {
         let h = try SyncHarness()
         await h.gmail.seedInbox(count: 2)

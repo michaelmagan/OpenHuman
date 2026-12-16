@@ -66,6 +66,27 @@ extension AccountSyncer {
         failedItems = items
     }
 
+    // Keeps the list bounded: drops skipped items that have failed for `failedItemRetireAfter`, then, past
+    // `failedItemCap`, the skipped items that first failed earliest. Items not yet skipped are never dropped.
+    func retireFailedItems(_ items: inout [String: SyncFailedItem], now: Date) -> Bool {
+        let age = settings.failedItemRetireAfter.timeInterval
+        var retired = items.filter { $0.value.skipped && now.timeIntervalSince($0.value.firstFailedAt) >= age }
+            .map { $0.key }
+        let over = items.count - retired.count - max(settings.failedItemCap, 1)
+        if over > 0 {
+            let expired = Set(retired)
+            retired += items.filter { $0.value.skipped && !expired.contains($0.key) }
+                .sorted { ($0.value.firstFailedAt, $0.key) < ($1.value.firstFailedAt, $1.key) }
+                .prefix(over).map { $0.key }
+        }
+        for key in retired {
+            guard let item = items.removeValue(forKey: key) else { continue }
+            log.notice("account \(account.rawValue): \(item.kind.rawValue) \(item.gmailID) no longer retried after "
+                       + "\(item.attempts) failures (\(item.errorCode))")
+        }
+        return !retired.isEmpty
+    }
+
     // Records the failures and forgets items that came back. Throws the first failure sync still waits on: an account
     // error, or an item that has not yet failed `failedItemAttempts` times in a row. After that the item is skipped
     // (history moves past it) and stays recorded for `retryFailedItems`.
@@ -78,7 +99,6 @@ extension AccountSyncer {
             if items.removeValue(forKey: Self.failedItemKey(kind, id)) != nil { changed = true }
         }
         let now = clock.now
-        var skippedCount = items.values.filter(\.skipped).count
         var blocking: Error?
         for failure in outcomes.failures {
             let key = Self.failedItemKey(failure.kind, failure.id)
@@ -88,11 +108,10 @@ extension AccountSyncer {
             item.attempts += 1
             item.errorCode = code
             item.lastFailedAt = now
-            // Why: past the cap the failures look like an outage, not a few bad items; waiting keeps the history replayable
-            if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1),
-               skippedCount < settings.failedItemCap {
+            // Why: a skipped item is retried by id, so history need not wait for it; holding history on a count of
+            // failures would stall sync for good once enough permanent failures pile up
+            if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1) {
                 item.skipped = true
-                skippedCount += 1
                 log.notice("account \(account.rawValue): \(failure.kind.rawValue) \(failure.id) skipped after "
                            + "\(item.attempts) failures (\(code)); it will be retried")
             }
@@ -100,6 +119,7 @@ extension AccountSyncer {
             items[key] = item
             changed = true
         }
+        if retireFailedItems(&items, now: now) { changed = true }
         if changed { try saveFailedItems(items) }
         if let blocking { throw blocking }
     }
@@ -114,7 +134,9 @@ extension AccountSyncer {
     // Fetches recorded items again, a few per run. Never fails the run: what still fails stays recorded.
     func retryFailedItems(generation: Int, tombstone: HistoryID) async throws -> Counts {
         let now = clock.now
-        let due = try loadFailedItems().values
+        var items = try loadFailedItems()
+        if retireFailedItems(&items, now: now) { try saveFailedItems(items) }
+        let due = items.values
             .filter { failedItemIsDue($0, now: now) }
             .sorted { ($0.lastFailedAt, $0.gmailID) < ($1.lastFailedAt, $1.gmailID) }
             .prefix(max(settings.failedItemRetriesPerRun, 0))

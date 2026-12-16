@@ -28,6 +28,10 @@ extension AccountSyncer {
                           tombstone: HistoryID) async throws -> ThreadFetch {
         var out = ThreadFetch()
         guard !ids.isEmpty else { return out }
+        let deletes = sweep || priority != .interactive
+        // Why: a run that stores a reply while this request waits must not see it deleted by this older answer
+        let before = try deletes ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
+                                 : [:]
         let results = try await api.getThreads(ids: ids, format: .metadata, metadataHeaders: standardMetadataHeaders,
                                                priority: priority)
         var upserts: [MessageUpsert] = []
@@ -64,23 +68,18 @@ extension AccountSyncer {
         if sweep {
             for (id, thread) in out.threads {
                 let present = Set((thread.messages ?? []).map(\.id))
-                let stale = try localMessageIDs(thread: id).filter { !present.contains($0) }
+                let stale = (before[GmailThreadID(id)] ?? []).filter { !present.contains($0.gmailMessageID.rawValue) }
                 if !stale.isEmpty {
                     let h = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) } ?? tombstone
-                    out.counts.deleted += try store.deleteMessages(stale.map { GmailMessageID($0) }, account: account,
-                                                                   historyID: h).updated
+                    out.counts.deleted += try store.deleteMessagesIfUnchanged(stale, account: account, historyID: h).updated
                 }
             }
         }
-        if (sweep || priority != .interactive), !out.gone.isEmpty {
-            var goneMessages: [GmailMessageID] = []
-            for id in out.gone {
-                for messageID in try localMessageIDs(thread: id) {
-                    goneMessages.append(GmailMessageID(messageID))
-                }
-            }
+        if deletes, !out.gone.isEmpty {
+            let goneMessages = out.gone.flatMap { before[GmailThreadID($0)] ?? [] }
             if !goneMessages.isEmpty {
-                out.counts.deleted += try store.deleteMessages(goneMessages, account: account, historyID: tombstone).updated
+                out.counts.deleted += try store.deleteMessagesIfUnchanged(goneMessages, account: account,
+                                                                          historyID: tombstone).updated
             }
         }
         return out
