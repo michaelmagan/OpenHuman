@@ -37,6 +37,7 @@ struct PhoneShell: View {
         }
         .animation(.snappy(duration: 0.25), value: phone.reader == nil)
         .phoneSheetHost(phone)
+        .composeHost(phone)
         .sheet(item: composerBinding) { session in
             ComposeSheet(phone: phone, session: session)
                 .phoneSheetHost(phone, slot: .nested)

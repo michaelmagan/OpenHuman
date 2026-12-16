@@ -1,4 +1,5 @@
 import AppKit
+import MailFeatures
 import MailRender
 import MailTheme
 
@@ -166,7 +167,14 @@ public struct AttributedBridge {
             if out.length > start {
                 let range = NSRange(location: start, length: out.length - start)
                 out.addAttribute(Self.quoteKey, value: true, range: range)
-                if let style = paragraphStyle(lists: lists, quoted: true) { out.addAttribute(.paragraphStyle, value: style, range: range) }
+                // Each run keeps its own lists, so a list inside the quote is still a list
+                var runs: [(NSRange, [NSTextList])] = []
+                out.enumerateAttribute(.paragraphStyle, in: range, options: .longestEffectiveRangeNotRequired) { value, run, _ in
+                    runs.append((run, (value as? NSParagraphStyle)?.textLists ?? lists))
+                }
+                for (run, own) in runs {
+                    if let style = paragraphStyle(lists: own, quoted: true) { out.addAttribute(.paragraphStyle, value: style, range: run) }
+                }
             }
         case .image(let ref):
             out.append(imageCharacter(ref, content: images(ref)))
@@ -216,12 +224,11 @@ public struct AttributedBridge {
     }
 
     static func attachmentName(contentID: String, fileExtension: String) -> String {
-        fileExtension.isEmpty ? contentID : contentID + "." + fileExtension
+        InlineImageNames.attachmentName(contentID: contentID, fileExtension: fileExtension)
     }
 
     static func contentID(fromAttachmentName name: String) -> String? {
-        let base = (name as NSString).deletingPathExtension
-        return base.isEmpty ? nil : base
+        InlineImageNames.contentID(fromAttachmentName: name)
     }
 
     static func uncapLineHeights(in text: NSMutableAttributedString, range: NSRange? = nil) {
@@ -383,7 +390,9 @@ public struct AttributedBridge {
                 if !piece.isEmpty { runs.append(.text(piece, marks)) }
             }
             if let url = Self.link(attrs[.link]), ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
-                if case .link(let previous, let inner)? = out.last, previous == url {
+                if let mention = Self.mention(url, runs: runs, marks: marks) {
+                    out.append(.mention(mention))
+                } else if case .link(let previous, let inner)? = out.last, previous == url {
                     out[out.count - 1] = .link(url, inner + runs)
                 } else {
                     out.append(.link(url, runs))
@@ -393,6 +402,16 @@ public struct AttributedBridge {
             }
         }
         return out
+    }
+
+    // A plain "@name" that links to a mailto: address is a mention, as the HTML importer reads it
+    static func mention(_ url: URL, runs: [RichTextDocument.Inline], marks: RichTextDocument.Marks) -> Mention? {
+        guard marks.isEmpty, url.scheme?.lowercased() == "mailto", runs.count == 1,
+              case .text(let label, _) = runs[0], label.hasPrefix("@"), label.count > 1 else { return nil }
+        let address = String(url.absoluteString.dropFirst(7))
+        let email = address.removingPercentEncoding ?? address
+        let name = String(label.dropFirst())
+        return Mention(name: name == email ? nil : name, email: email)
     }
 
     static func marks(_ attrs: [NSAttributedString.Key: Any]) -> RichTextDocument.Marks {
@@ -414,31 +433,10 @@ public struct AttributedBridge {
         return nil
     }
 
-    struct ListEntry {
-        var lists: [NSTextList]
-        var content: [RichTextDocument.Block]
-    }
+    typealias ListEntry = ComposeListGrouping.Entry<NSTextList>
 
     static func listBlock(_ entries: ArraySlice<ListEntry>, depth: Int) -> RichTextDocument.Block {
-        let own = entries.first.map { $0.lists[min(depth, $0.lists.count - 1)] }
-        var items: [[RichTextDocument.Block]] = []
-        var i = entries.startIndex
-        while i < entries.endIndex {
-            let entry = entries[i]
-            guard entry.lists.count > depth + 1 else {
-                items.append(entry.content)
-                i += 1
-                continue
-            }
-            let nestedTop = entry.lists[depth + 1]
-            var j = i
-            while j < entries.endIndex, entries[j].lists.count > depth + 1, entries[j].lists[depth + 1] === nestedTop { j += 1 }
-            if items.isEmpty { items.append([]) }
-            items[items.count - 1].append(listBlock(entries[i..<j], depth: depth + 1))
-            i = j
-        }
-        let ordered = own.map(isOrdered) ?? false
-        return .list(ordered: ordered, items: items, start: RichTextDocument.listStart(own?.startingItemNumber, ordered: ordered))
+        ComposeListGrouping.block(entries, depth: depth, isOrdered: isOrdered, startingNumber: { $0.startingItemNumber })
     }
 
     // A fresh list from 1, so the shown number never depends on how AppKit applies startingItemNumber
@@ -470,11 +468,7 @@ public struct AttributedBridge {
     }
 
     static func droppingMarker(_ range: NSRange, in ns: NSString) -> NSRange {
-        let line = ns.substring(with: range)
-        guard line.hasPrefix("\t"), let second = line.dropFirst().firstIndex(of: "\t") else { return range }
-        let skip = line.distance(from: line.startIndex, to: line.index(after: second))
-        let utf16Skip = (String(line[..<line.index(line.startIndex, offsetBy: skip)]) as NSString).length
-        return NSRange(location: range.location + utf16Skip, length: max(0, range.length - utf16Skip))
+        ComposeListMarkers.droppingMarker(range, in: ns)
     }
 }
 

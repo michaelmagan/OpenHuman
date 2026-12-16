@@ -84,7 +84,12 @@ targets:
   MailiOSTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests/MailiOSTests]
+    sources:
+      - Tests/MailiOSTests
+      # The Mac's mail fixtures travel inside the test bundle, so the tests never read the host file system
+      - path: ../../Packages/OpenHumanMailCore/Tests/Fixtures/emails
+        includes: ["*.html"]
+        buildPhase: resources
     dependencies: [{ target: MailiOS }]
     settings:
       PRODUCT_NAME: MailiOSTests

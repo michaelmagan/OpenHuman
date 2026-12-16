@@ -1,289 +1,154 @@
+import MailActions
 import MailFeatures
 import MailModel
 import MailRender
+import MailTheme
 import OpenHumanCore
 import SwiftUI
 
 struct ComposeSheet: View {
     let phone: PhoneMail
     @Bindable var session: ComposeSession
-    @State private var text = ""
-    @State private var pushed: String?
+    @State private var formatBar = FormatBarModel()
+    @State private var linkDraft: LinkDraft?
     @FocusState private var focus: Field?
     @Environment(\.touch) private var theme
 
-    enum Field: Hashable { case to, cc, subject, body }
+    enum Field: Hashable { case to, cc, bcc, subject }
+
+    struct LinkDraft: Identifiable {
+        let id = UUID()
+        var text: String
+        var hadLink: Bool
+    }
 
     private var isReply: Bool { session.mode == .reply || session.mode == .replyAll }
 
+    /// A new message starts in To; a reply, or a message with its recipients filled in, starts in the body.
+    private var startsInBody: Bool { isReply || !session.to.tokens.isEmpty }
+
     var body: some View {
         VStack(spacing: 0) {
-            header
-            divider
-            RecipientRow(field: session.to, focus: $focus, focusValue: .to)
-            if session.showsCc || !session.cc.tokens.isEmpty {
-                divider
-                RecipientRow(field: session.cc, focus: $focus, focusValue: .cc)
-            }
-            if session.showsSubject || !isReply {
-                divider
-                HStack(spacing: theme.tokens.space3) {
-                    Text("Subject")
-                        .font(theme.subject)
-                        .foregroundStyle(theme.textTertiary)
-                    TextField("", text: $session.subject)
-                        .font(theme.subject)
-                        .foregroundStyle(theme.textPrimary)
-                        .focused($focus, equals: .subject)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .body }
-                        .accessibilityLabel("Subject")
-                        .accessibilityIdentifier("compose.subject")
+            ComposeTopBar(phone: phone, session: session)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ComposeHeader(phone: phone, session: session, focus: $focus, onSubmitSubject: focusBody)
+                    ComposeBanners(phone: phone, session: session)
+                    editor
+                    ComposeFooter(phone: phone, session: session)
                 }
-                .padding(.horizontal, theme.tokens.space5)
-                .frame(minHeight: 50)
             }
-            divider
-            if let notice = session.notice {
-                Text(notice.text)
-                    .font(theme.snippet)
-                    .foregroundStyle(notice.kind == .error ? theme.textDanger : theme.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, theme.tokens.space5)
-                    .padding(.vertical, theme.tokens.space2)
-            }
-            if session.offersConflictChoice { conflictChoice }
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text(isReply ? "Write your reply" : "Write your message")
-                        .font(theme.body)
-                        .foregroundStyle(theme.textTertiary)
-                        .padding(.top, 8)
-                        .padding(.leading, 5)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-                TextEditor(text: $text)
-                    .font(theme.body)
-                    .foregroundStyle(theme.textPrimary)
-                    .scrollContentBackground(.hidden)
-                    .focused($focus, equals: .body)
-                    .accessibilityLabel("Message")
-                    .accessibilityIdentifier("compose.body")
-            }
-            .padding(.horizontal, theme.tokens.space4)
-            .padding(.top, theme.tokens.space2)
-            toolbar
+            .scrollDismissesKeyboard(.interactively)
+            ComposeActions(phone: phone, session: session)
         }
         .background(theme.card.ignoresSafeArea())
         .presentationBackground(theme.card)
         .presentationDetents([.large])
-        .alert(session.preSendWarning?.title ?? "",
-               isPresented: Binding(get: { session.preSendWarning != nil },
-                                    set: { if !$0 { session.preSendWarning = nil } }),
-               presenting: session.preSendWarning) { warning in
-            Button(PreSendWarning.keepWritingTitle, role: .cancel) { session.cancelPreSendWarning() }
-            Button(warning.confirmTitle) { phone.compose.confirmPreSendWarning(warning, in: session) }
-        } message: { warning in
-            Text(warning.message)
+        .modifier(ComposeAlerts(phone: phone, session: session))
+        .alert("Link", isPresented: linkShown, presenting: linkDraft) { draft in
+            TextField("https://", text: linkText)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            Button("Add") { applyLink(ComposeLink.url(from: linkDraft?.text ?? "")) }
+            if draft.hadLink { Button("Remove link", role: .destructive) { applyLink(nil) } }
+            Button("Cancel", role: .cancel) {}
         }
         .onAppear {
-            loadText()
-            guard !phone.isRendering else { return }
-            focus = session.to.tokens.isEmpty && !isReply ? .to : .body
-        }
-        .onChange(of: session.documentRevision) { _, _ in loadText() }
-        .onChange(of: text) { _, value in
-            guard value != pushed else { return }
-            pushed = value
-            session.updateBody(Self.document(value))
+            formatBar.attach = { phone.presentNested(.attachmentSource(session.id)) }
+            guard !phone.isRendering, !startsInBody else { return }
+            focus = .to
         }
     }
 
-    private var header: some View {
-        HStack(spacing: theme.tokens.space3) {
-            AvatarView(name: session.from.name, email: session.from.email, size: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(session.from.email)
-                    .font(theme.bodyStrong)
-                    .foregroundStyle(theme.textPrimary)
-                Text(session.title)
-                    .font(theme.snippet)
-                    .foregroundStyle(theme.textSecondary)
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-            if let state = session.saveState.text {
-                Text(state)
-                    .font(theme.caption)
-                    .foregroundStyle(theme.textTertiary)
-            }
-            CircleIconButton(systemImage: "xmark", label: "Close and keep the draft", size: 44) {
-                phone.closeComposer(session)
-            }
-            .accessibilityIdentifier("compose.close")
-        }
-        .padding(.horizontal, theme.tokens.space4)
-        .padding(.vertical, theme.tokens.space3)
-    }
-
-    private var conflictChoice: some View {
-        HStack(spacing: theme.tokens.space3) {
-            Text(ComposeSession.conflictText)
-                .font(theme.snippet)
-                .foregroundStyle(theme.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Keep mine") { Task { await session.keepMine() } }
-                .accessibilityIdentifier("compose.conflict.keepMine")
-            Button("Take theirs") { Task { await session.takeTheirs() } }
-                .accessibilityIdentifier("compose.conflict.takeTheirs")
-        }
-        .font(theme.snippet)
-        .buttonStyle(.plain)
-        .foregroundStyle(theme.accent)
-        .frame(minHeight: 44)
-        .padding(.horizontal, theme.tokens.space5)
-    }
-
-    private var divider: some View {
-        Rectangle().fill(theme.hairline).frame(height: theme.tokens.borderWidthHairline)
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: theme.tokens.space3) {
-            PillGroup {
-                PillIconButton(systemImage: "trash", label: "Discard draft") { phone.discard(session) }
-                    .accessibilityIdentifier("compose.discard")
-                if !session.showsCc {
-                    PillIconButton(systemImage: "person.2", label: "Add Cc") { session.showCc() }
-                }
-            }
-            Spacer()
-            Button { phone.send(session) } label: {
-                Image(systemName: "paperplane.fill")
-                    .font(theme.icon)
-                    .foregroundStyle(theme.onAccent)
-                    .frame(width: 56, height: 56)
-                    .background(Circle().fill(canSend ? theme.accent : theme.accent.opacity(0.4)))
-            }
-            .buttonStyle(.plain)
-            .disabled(!canSend)
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("compose.send")
-        }
-        .padding(.horizontal, theme.tokens.space4)
-        .padding(.vertical, theme.tokens.space3)
-    }
-
-    private var canSend: Bool {
-        let fields = [session.to, session.cc, session.bcc]
-        return fields.contains { !$0.tokens.isEmpty || !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-    }
-
-    private func loadText() {
-        let current = ComposeSerializer.plainText(session.document, signature: nil)
-        guard current != pushed else { return }
-        pushed = current
-        text = current
-    }
-
-    static func document(_ text: String) -> RichTextDocument {
-        RichTextDocument(blocks: text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n").map {
-            .paragraph($0.isEmpty ? [] : [.text($0, [])])
-        })
-    }
-}
-
-struct RecipientRow: View {
-    @Bindable var field: RecipientFieldModel
-    var focus: FocusState<ComposeSheet.Field?>.Binding
-    let focusValue: ComposeSheet.Field
-    @Environment(\.touch) private var theme
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .center, spacing: theme.tokens.space3) {
-                Text(field.title)
-                    .font(theme.subject)
-                    .foregroundStyle(theme.textTertiary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: theme.tokens.space2) {
-                        FlowTokens(field: field)
-                        input
-                    }
-                }
-            }
+    private var editor: some View {
+        ComposerEditorView(session: session, manager: phone.compose, theme: theme.tokens, touch: theme,
+                           formatBar: formatBar,
+                           placeholder: isReply ? String(localized: "Write your reply") : String(localized: "Write your message"),
+                           focusOnAppear: startsInBody && !phone.isRendering, minHeight: 220,
+                           onLink: { current in requestLink(current) })
             .padding(.horizontal, theme.tokens.space5)
-            .frame(minHeight: 50)
-            suggestions
-        }
     }
 
-    private var input: some View {
-        TextField("", text: $field.text)
-            .font(theme.subject)
-            .foregroundStyle(theme.textPrimary)
-            .keyboardType(.emailAddress)
-            .textContentType(.emailAddress)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .focused(focus, equals: focusValue)
-            .submitLabel(.next)
-            .onSubmit { field.commit() }
-            .onChange(of: field.text) { _, value in
-                if value.hasSuffix(",") || value.hasSuffix(";") { field.commitText() }
-            }
-            .accessibilityLabel(field.title)
-            .accessibilityIdentifier("compose.\(field.kind.rawValue)")
-            .frame(minWidth: 160)
+    private func focusBody() {
+        session.editor?.focusEditor()
     }
 
-    private var suggestions: some View {
-        ForEach(field.suggestions, id: \.email) { suggestion in
-            Button { field.accept(suggestion) } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(suggestion.name ?? suggestion.email)
-                        .font(theme.bodyStrong)
-                        .foregroundStyle(theme.textPrimary)
-                    if suggestion.name != nil {
-                        Text(suggestion.email)
-                            .font(theme.snippet)
-                            .foregroundStyle(theme.textSecondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, theme.tokens.space5)
-                .frame(minHeight: 48)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+    private var coordinator: ComposerEditorView.Coordinator? {
+        session.editor as? ComposerEditorView.Coordinator
+    }
+
+    private func requestLink(_ current: URL?) {
+        linkDraft = LinkDraft(text: coordinator?.suggestedLink(current: current) ?? "", hadLink: current != nil)
+    }
+
+    private func applyLink(_ url: URL?) {
+        coordinator?.applyLink(url)
+        linkDraft = nil
+    }
+
+    private var linkShown: Binding<Bool> {
+        Binding(get: { linkDraft != nil }, set: { if !$0 { linkDraft = nil } })
+    }
+
+    private var linkText: Binding<String> {
+        Binding(get: { linkDraft?.text ?? "" }, set: { linkDraft?.text = $0 })
+    }
+}
+
+/// An address the writer typed into the link dialog.
+enum ComposeLink {
+    /// http, https and mailto only, like the reader's link rules. A bare "example.com" gets https.
+    static func url(from input: String) -> URL? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return nil }
+        let candidate = text.contains(":") && !text.hasPrefix("localhost") ? text : "https://" + text
+        guard let url = URL(string: candidate), let scheme = url.scheme?.lowercased() else { return nil }
+        switch scheme {
+        case "http", "https": return url.host?.isEmpty == false ? url : nil
+        case "mailto": return url.absoluteString.count > "mailto:".count ? url : nil
+        default: return nil
         }
     }
 }
 
-struct FlowTokens: View {
-    let field: RecipientFieldModel
-    @Environment(\.touch) private var theme
+/// The alerts that guard a send: pre-send warnings, the link-recipients check and the send confirmation.
+struct ComposeAlerts: ViewModifier {
+    let phone: PhoneMail
+    @Bindable var session: ComposeSession
 
-    var body: some View {
-        if !field.tokens.isEmpty {
-            HStack(spacing: theme.tokens.space1) {
-                ForEach(field.tokens, id: \.email) { address in
-                    Button { field.remove(address) } label: {
-                        Text(RecipientParser.displayName(address))
-                            .font(theme.subject)
-                            .foregroundStyle(RecipientParser.isValid(address.email) ? theme.textPrimary : theme.textDanger)
-                            .lineLimit(1)
-                            .padding(.horizontal, theme.tokens.space2)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(theme.accentSubtle))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(address.email)
-                    .accessibilityHint("Removes this recipient")
-                }
+    static func line(_ address: EmailAddress) -> String {
+        address.name.map { "\($0) <\(address.email)>" } ?? address.email
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .alert(session.preSendWarning?.title ?? "",
+                   isPresented: Binding(get: { session.preSendWarning != nil },
+                                        set: { if !$0 { session.preSendWarning = nil } }),
+                   presenting: session.preSendWarning) { warning in
+                Button(PreSendWarning.keepWritingTitle, role: .cancel) { session.cancelPreSendWarning() }
+                Button(warning.confirmTitle) { phone.compose.confirmPreSendWarning(warning, in: session) }
+            } message: { warning in
+                Text(warning.message)
             }
-            .fixedSize(horizontal: false, vertical: true)
-        }
+            .alert("Send to these recipients?", isPresented: $session.isLinkConfirmationShown) {
+                Button("Edit recipients", role: .cancel) { session.editLinkRecipients() }
+                Button(session.linkScheduleDate == nil ? "Send" : "Schedule") {
+                    phone.compose.confirmLinkRecipients(in: session)
+                }
+            } message: {
+                Text((session.linkRecipients ?? []).map(Self.line).joined(separator: "\n"))
+            }
+            .alert(session.sendConfirmation?.title ?? "",
+                   isPresented: Binding(get: { session.sendConfirmation != nil },
+                                        set: { if !$0 { session.cancelSendConfirmation() } }),
+                   presenting: session.sendConfirmation) { card in
+                Button("Cancel", role: .cancel) { session.cancelSendConfirmation() }
+                Button("Don't ask again") { phone.compose.confirmSend(in: session, stopAsking: true) }
+                Button(card.confirmTitle) { phone.compose.confirmSend(in: session) }
+            } message: { card in
+                Text(card.message)
+            }
     }
 }

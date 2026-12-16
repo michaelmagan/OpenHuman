@@ -309,4 +309,16 @@ import Testing
         manager.close(session)
         host.removeFromSuperview()
     }
+
+    @Test func aListInsideAQuoteAndAMentionSurviveTheBridge() {
+        let document = RichTextDocument(blocks: [
+            .paragraph([.text("Hi ", []), .mention(Mention(name: "Dana", email: "dana@example.com")), .text(",", [])]),
+            .quote([
+                .paragraph([.text("before", [])]),
+                .list(ordered: false, items: [[.paragraph([.text("a", [])])], [.paragraph([.text("b", .italic)])]]),
+                .paragraph([.text("after", [])]),
+            ]),
+        ])
+        #expect(bridge.document(bridge.attributedString(document)) == document)
+    }
 }
