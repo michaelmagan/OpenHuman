@@ -29,15 +29,180 @@ public struct RenderLimits: Sendable, Hashable {
 }
 
 enum NestingLimiter {
-    private static let void: Set<String> = [
-        "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
-        "keygen", "basefont", "bgsound", "frame", "image", "isindex",
-    ]
-    private static let optionalEnd: Set<String> = [
-        "p", "li", "dt", "dd", "option", "optgroup", "rb", "rt", "rp", "rtc", "tr", "td", "th", "tbody", "thead",
-        "tfoot", "colgroup", "caption", "html", "head", "body",
-    ]
-    private static let rawText: Set<String> = ["script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title"]
+    struct Kind: OptionSet {
+        let rawValue: UInt8
+        static let void = Kind(rawValue: 1)
+        static let optionalEnd = Kind(rawValue: 2)
+        static let rawText = Kind(rawValue: 4)
+        static let formatting = Kind(rawValue: 8)
+        static let special = Kind(rawValue: 16)
+        static let scope = Kind(rawValue: 32)
+        static let listTransparent = Kind(rawValue: 64)
+    }
+
+    // Why: one lookup per tag gives every category the parser model needs
+    private static let kinds: [String: Kind] = {
+        var kinds: [String: Kind] = [:]
+        func add(_ kind: Kind, _ names: [String]) { for name in names { kinds[name, default: []].insert(kind) } }
+        add(.void, ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+                    "track", "wbr", "keygen", "basefont", "bgsound", "frame", "image", "isindex"])
+        add(.optionalEnd, ["p", "li", "dt", "dd", "option", "optgroup", "rb", "rt", "rp", "rtc", "tr", "td", "th",
+                           "tbody", "thead", "tfoot", "colgroup", "caption", "html", "head", "body"])
+        add(.rawText, ["script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title"])
+        add(.formatting, ["a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt",
+                          "u"])
+        add(.special, ["address", "applet", "area", "article", "aside", "base", "basefont", "bgsound", "blockquote",
+                       "body", "br", "button", "caption", "center", "col", "colgroup", "dd", "details", "dir", "div",
+                       "dl", "dt", "embed", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset",
+                       "h1", "h2", "h3", "h4", "h5", "h6", "head", "header", "hgroup", "hr", "html", "iframe", "img",
+                       "input", "keygen", "li", "link", "listing", "main", "marquee", "menu", "meta", "nav", "noembed",
+                       "noframes", "noscript", "object", "ol", "p", "param", "plaintext", "pre", "script", "search",
+                       "section", "select", "source", "style", "summary", "table", "tbody", "td", "template",
+                       "textarea", "tfoot", "th", "thead", "title", "tr", "track", "ul", "wbr", "xmp"])
+        add(.scope, ["applet", "caption", "marquee", "object", "table", "td", "template", "th"])
+        add(.listTransparent, ["address", "div", "p", "li"])
+        return kinds
+    }()
+
+    // Why: models the parser's open elements so implied closes free depth; when unsure it keeps counting, never less
+    struct OpenElements {
+        struct Entry {
+            let name: String
+            let key: String?
+            let counted: Bool
+            let marker: Bool
+        }
+
+        private(set) var depth = 0
+        private(set) var tableDepth = 0
+        private var entries: [Entry] = []
+        private var positions: [String: [Int]] = [:]
+        private var special: [Int] = []
+        private var scope: [Int] = []
+        private var listStop: [Int] = []
+        private var markers: [Int] = []
+        // Why: formatting elements closed by a block end tag stay in the parser's reopen list until their cell closes
+        private var reopenable: [[String]] = [[]]
+
+        private func last(_ name: String) -> Int { positions[name]?.last ?? -1 }
+        private var lastScope: Int { scope.last ?? -1 }
+
+        mutating func push(_ name: String, kind: Kind, key: String?, counted: Bool) {
+            let index = entries.count
+            let marker = name == "td" || name == "th" || name == "caption"
+            entries.append(Entry(name: name, key: key, counted: counted, marker: marker))
+            positions[name, default: []].append(index)
+            if kind.contains(.special) {
+                special.append(index)
+                if !kind.contains(.listTransparent) { listStop.append(index) }
+            }
+            if kind.contains(.scope) { scope.append(index) }
+            if marker {
+                markers.append(index)
+                reopenable.append([])
+            }
+            if counted {
+                depth += 1
+                if name == "table" { tableDepth += 1 }
+            }
+        }
+
+        mutating func pop(to target: Int) {
+            guard target >= 0, target < entries.count else { return }
+            var lowestMarker = Int.max
+            for m in markers.reversed() {
+                guard m >= target else { break }
+                lowestMarker = m
+            }
+            var reopened: [String] = []
+            while entries.count > target {
+                let index = entries.count - 1
+                let entry = entries.removeLast()
+                positions[entry.name]?.removeLast()
+                if special.last == index { special.removeLast() }
+                if listStop.last == index { listStop.removeLast() }
+                if scope.last == index { scope.removeLast() }
+                if entry.marker {
+                    markers.removeLast()
+                    depth -= reopenable.removeLast().count
+                }
+                if entry.counted {
+                    depth -= 1
+                    if entry.name == "table" { tableDepth -= 1 }
+                }
+                if let key = entry.key, index > target, index < lowestMarker { reopened.append(key) }
+            }
+            for key in reopened.reversed() { keepReopenable(key) }
+        }
+
+        // Why: the parser keeps at most three identical formatting elements to reopen, so a repeated one is capped
+        private mutating func keepReopenable(_ key: String) {
+            let top = reopenable.count - 1
+            var same = 0
+            for k in reopenable[top] where k == key { same += 1 }
+            if same >= 3, let first = reopenable[top].firstIndex(of: key) {
+                reopenable[top].remove(at: first)
+            } else {
+                depth += 1
+            }
+            reopenable[top].append(key)
+        }
+
+        mutating func openOptional(_ name: String, kind: Kind) {
+            switch name {
+            case "td", "th":
+                let table = last("table")
+                guard table >= 0 else { return }
+                let cell = max(last("td"), last("th"))
+                if cell > table { pop(to: cell) }
+            case "tr":
+                let table = last("table")
+                guard table >= 0 else { return }
+                if let open = [last("tr"), last("td"), last("th")].filter({ $0 > table }).min() { pop(to: open) }
+            case "caption":
+                let table = last("table")
+                guard table >= 0 else { return }
+                if table + 1 < entries.count { pop(to: table + 1) }
+            case "li":
+                let item = last("li")
+                if item > (listStop.last ?? -1) { pop(to: item) }
+            case "p":
+                let paragraph = last("p")
+                if paragraph > max(lastScope, last("button")) { pop(to: paragraph) }
+            default:
+                return
+            }
+            push(name, kind: kind, key: nil, counted: false)
+        }
+
+        mutating func close(_ name: String, kind: Kind) {
+            let index = last(name)
+            guard index >= 0 else { return }
+            switch name {
+            case "td", "th", "tr", "caption":
+                if index > last("table") { pop(to: index) }
+            case "table":
+                pop(to: index)
+            case "li":
+                if index > max(lastScope, last("ul"), last("ol")) { pop(to: index) }
+            case "p":
+                if index > max(lastScope, last("button")) { pop(to: index) }
+            case "form":
+                return
+            default:
+                if kind.contains(.formatting) {
+                    // Why: with a block opened inside, the parser moves the block and keeps the depth
+                    if index > lastScope, (special.last ?? -1) < index { pop(to: index) }
+                } else if kind.contains(.scope) {
+                    if index == lastScope { pop(to: index) }
+                } else if kind.contains(.special) {
+                    if index > lastScope { pop(to: index) }
+                } else if (special.last ?? -1) < index {
+                    pop(to: index)
+                }
+            }
+        }
+    }
 
     private static func withUTF8Bytes<R>(_ string: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
         if let result = string.utf8.withContiguousStorageIfAvailable(body) {
@@ -51,9 +216,8 @@ enum NestingLimiter {
         withUTF8Bytes(html) { bytes in
             let n = bytes.count
             var removals: [Range<Int>] = []
-            var depth = 0, tableDepth = 0
+            var open = OpenElements()
             var suppressed: [String: Int] = [:]
-            var open: [String: Int] = [:]
             var i = 0
             @inline(__always) func lower(_ b: UInt8) -> UInt8 { (b >= 65 && b <= 90) ? b + 32 : b }
             @inline(__always) func isAlpha(_ b: UInt8) -> Bool { (b >= 65 && b <= 90) || (b >= 97 && b <= 122) }
@@ -109,20 +273,19 @@ enum NestingLimiter {
                     }
                     guard skipTagRest(&j) else { break }
                     let name = String(decoding: nameBuf[..<nameLen], as: UTF8.self)
+                    let kind = kinds[name] ?? []
                     let range = start..<j
                     if isEnd {
                         if let s = suppressed[name], s > 0 {
                             suppressed[name] = s - 1
                             removals.append(range)
-                        } else if let o = open[name], o > 0 {
-                            open[name] = o - 1
-                            depth -= 1
-                            if name == "table" { tableDepth -= 1 }
+                        } else {
+                            open.close(name, kind: kind)
                         }
                         i = j
                         continue
                     }
-                    if rawText.contains(name) {
+                    if kind.contains(.rawText) {
                         var k = j
                         let needleLen = 2 + nameLen
                         search: while k + needleLen <= n {
@@ -140,15 +303,23 @@ enum NestingLimiter {
                         continue
                     }
                     if name == "plaintext" { break }
-                    if void.contains(name) || optionalEnd.contains(name) { i = j; continue }
-                    let overTable = name == "table" && tableDepth >= maxTableDepth
-                    if depth >= maxDepth || overTable {
+                    if kind.contains(.void) { i = j; continue }
+                    if kind.contains(.optionalEnd) {
+                        open.openOptional(name, kind: kind)
+                        i = j
+                        continue
+                    }
+                    // Why: a new link closes the open one, so links get headroom past the limit and survive a tag flood
+                    let isLink = name == "a"
+                    if isLink || name == "nobr" { open.close(name, kind: kind) }
+                    let overTable = name == "table" && open.tableDepth >= maxTableDepth
+                    let overLimit = isLink ? open.depth / 2 >= maxDepth : open.depth >= maxDepth
+                    if overLimit || overTable {
                         suppressed[name, default: 0] += 1
                         removals.append(range)
                     } else {
-                        depth += 1
-                        open[name, default: 0] += 1
-                        if name == "table" { tableDepth += 1 }
+                        let key = kind.contains(.formatting) ? String(decoding: bytes[range], as: UTF8.self) : nil
+                        open.push(name, kind: kind, key: key, counted: true)
                     }
                     i = j
                 }

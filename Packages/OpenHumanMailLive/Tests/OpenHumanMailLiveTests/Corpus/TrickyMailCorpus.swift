@@ -148,7 +148,7 @@ extension TrickyMail {
         TrickyMail(name: "g4-huge-single-line", snippets: ["Huge line start."],
                    generated: { TrickyMailGenerator.hugeSingleLine(repeats: 100_000) }),
         TrickyMail(name: "g5-unclosed-tag-flood", snippets: ["Status update.", "full specification"],
-                   markup: ["href=\"https://docs.example.com/spec\""], known: [.markup: K.unclosedTags],
+                   markup: ["href=\"https://docs.example.com/spec\""],
                    generated: { TrickyMailGenerator.unclosedTagFlood(spans: 220) }),
     ]
 

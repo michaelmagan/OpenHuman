@@ -44,6 +44,8 @@ public enum LinkAnalyzer {
                 break
             }
         } else {
+            // Why: only web links name a host; for tel: the system shows the number before it calls
+            guard let first = href.utf8.first, first | 0x20 == 104 else { return nil }
             guard let parts = URLPolicy.httpParts(href) else { return nil }
             let host = parts.host
             if parts.hasUserInfo { reasons.append(.credentialsInURL) }

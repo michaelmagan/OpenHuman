@@ -84,6 +84,53 @@ import Testing
     #expect(!NestingLimiter.limit("<div title=\"a>b\"><p>x</p></div>", maxDepth: 1, maxTableDepth: 1).changed)
 }
 
+@Test func impliedClosesDoNotUseUpTheNestingLimit() {
+    let report = "<table>" + String(repeating: "<tr><td><font face=Arial>value</td></tr>", count: 250)
+        + "</table><a href=\"https://x.example\">Open</a>"
+    #expect(!NestingLimiter.limit(report, maxDepth: 200, maxTableDepth: 24).changed)
+    #expect(HTMLSanitizer.sanitize(report).bodyHTML.contains("<a href=\"https://x.example\""))
+
+    let cells = "<table><tr>" + String(repeating: "<td><span><b>cell", count: 300) + "</table><p>end</p>"
+    #expect(!NestingLimiter.limit(cells, maxDepth: 200, maxTableDepth: 24).changed)
+    let items = "<ul>" + String(repeating: "<li><span>item", count: 300) + "</ul><div>after</div>"
+    #expect(!NestingLimiter.limit(items, maxDepth: 200, maxTableDepth: 24).changed)
+    let paragraphs = String(repeating: "<p><font face=Arial>line</p>", count: 300) + "<div><b>x</b></div>"
+    #expect(!NestingLimiter.limit(paragraphs, maxDepth: 200, maxTableDepth: 24).changed)
+    let blocks = String(repeating: "<div><span style=\"color:red\">line</div>", count: 300) + "<div>end</div>"
+    #expect(!NestingLimiter.limit(blocks, maxDepth: 200, maxTableDepth: 24).changed)
+}
+
+@Test func linksSurviveAnInlineTagFlood() {
+    let flood = "<p>Status</p>" + String(repeating: "<span style=\"color:#333\">line<br>", count: 220)
+        + "<p>Read the <a href=\"https://docs.example/spec\">spec</a> now.</p>"
+    let (limited, changed) = NestingLimiter.limit(flood, maxDepth: 200, maxTableDepth: 24)
+    #expect(changed, "the spans themselves are still cut")
+    #expect(limited.components(separatedBy: "<span").count - 1 == 200)
+    #expect(limited.contains("<a href=\"https://docs.example/spec\">spec</a>"))
+    #expect(HTMLSanitizer.sanitize(flood).bodyHTML.contains("href=\"https://docs.example/spec\""))
+
+    let links = String(repeating: "<span>", count: 250) + String(repeating: "<a href=\"https://x.example\">x", count: 1_000)
+    let (cut, _) = NestingLimiter.limit(links, maxDepth: 200, maxTableDepth: 24)
+    #expect(cut.components(separatedBy: "<a ").count - 1 == 1_000, "each link closes the one before it")
+    let reopened = (0..<1_000).map { "<a href=\"https://x.example/\($0)\"><li>x" }.joined()
+    let (bounded, _) = NestingLimiter.limit(reopened, maxDepth: 200, maxTableDepth: 24)
+    #expect(bounded.components(separatedBy: "<a ").count - 1 <= 400, "links the parser reopens still hit a limit")
+}
+
+@Test func misnestedMarkupStillCountsTowardTheLimit() {
+    func kept(_ html: String, _ tag: String) -> Int {
+        NestingLimiter.limit(html, maxDepth: 200, maxTableDepth: 24).html.components(separatedBy: "<\(tag)").count - 1
+    }
+    #expect(kept(String(repeating: "<b><div>x</b>", count: 300), "div") <= 200, "a block inside keeps its depth")
+    #expect(kept(String(repeating: "<span><div>x</span>", count: 300), "div") <= 200, "an inline end cannot close a block")
+    let reopened = (0..<300).map { "<div><font face=\"f\($0)\">x</div>" }.joined()
+    #expect(NestingLimiter.limit(reopened, maxDepth: 200, maxTableDepth: 24).changed, "the parser reopens distinct fonts")
+    #expect(kept(String(repeating: "<li><blockquote>x", count: 300), "blockquote") <= 200, "a list item stops at a block")
+    #expect(kept(String(repeating: "<p><button>x", count: 300), "button") <= 200, "a paragraph stops at a button")
+    #expect(kept(String(repeating: "<td><div>x", count: 300), "div") <= 200, "cells outside a table are ignored")
+    #expect(kept(String(repeating: "<form><div>x</form>", count: 300), "div") <= 200, "a form end tag closes only the form")
+}
+
 @Test func deepMarkupKeepsItsTextAndStaysWithinLimits() throws {
     let html = String(repeating: "<div><span>", count: 3_000) + "deep text" + String(repeating: "</span></div>", count: 3_000)
     guard case .html(let r) = MessageRenderer().render(MessageContent(html: html, text: nil)) else { Issue.record("expected html"); return }

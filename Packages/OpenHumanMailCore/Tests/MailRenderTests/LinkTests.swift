@@ -91,3 +91,51 @@ private func check(_ href: String, _ text: String) -> SuspiciousLink? { LinkAnal
         Issue.record("expected success")
     }
 }
+
+@Test func protocolRelativeImagesAreRemoteHTTPS() {
+    #expect(URLPolicy.classify("//x.example/a.png", context: .image) == .remote("https://x.example/a.png"))
+    #expect(URLPolicy.classify("  //cdn.example/b.gif\n", context: .composeImage) == .remote("https://cdn.example/b.gif"))
+    for raw in ["//", "///x.example/a.png", "//\\x.example/a.png", "// x.example/a.png", "//?q=1", "/x.png"] {
+        #expect(URLPolicy.classify(raw, context: .image) == .reject, "\(raw)")
+    }
+    #expect(URLPolicy.classify("//x.example/page", context: .link) == .reject, "links stay explicit")
+}
+
+@Test func protocolRelativeImagesFollowTheRemoteImageSetting() {
+    let html = "<p>Hi</p><img src=\"//cdn.example/photo.jpg\" width=\"300\" height=\"200\" alt=\"Photo\">"
+        + "<div style=\"background:url(//cdn.example/bg.png)\">x</div>"
+    let blocked = HTMLSanitizer.sanitize(html, options: SanitizerOptions())
+    #expect(!blocked.bodyHTML.contains("cdn.example"))
+    #expect(blocked.blockedRemote == 2)
+    #expect(blocked.remoteReferences == 2)
+    let loaded = HTMLSanitizer.sanitize(html, options: SanitizerOptions(allowRemoteImages: true))
+    #expect(loaded.bodyHTML.contains("<img src=\"https://cdn.example/photo.jpg\""))
+    #expect(loaded.bodyHTML.contains("https://cdn.example/bg.png"))
+    #expect(!loaded.bodyHTML.contains("\"//cdn.example"))
+    let tracker = HTMLSanitizer.sanitize("<img src=\"//cdn.example/o.gif\" width=\"1\" height=\"1\">",
+                                         options: SanitizerOptions(allowRemoteImages: true))
+    #expect(!tracker.bodyHTML.contains("cdn.example"), "pixels are still dropped")
+    #expect(tracker.trackers == 1)
+}
+
+@Test func telLinksAreKeptAndCheckedLikeOtherLinks() {
+    #expect(URLPolicy.classify("tel:+1-555-0100", context: .link) == .allow("tel:+1-555-0100"))
+    #expect(URLPolicy.classify("TEL:+1 (555) 0100;ext=12", context: .link) == .allow("tel:+1%20(555)%200100;ext=12"))
+    #expect(URLPolicy.classify("tel:+1%20555", context: .link) == .allow("tel:+1%20555"))
+    for raw in ["tel:", "tel:call-me", "tel:+1555/../x", "tel:+1555?x=1", "tel:+1555#x", "tel:+1%2", "tel:<1555>"] {
+        #expect(URLPolicy.classify(raw, context: .link) == .reject, "\(raw)")
+    }
+    #expect(URLPolicy.classify("tel:+15550100", context: .image) == .reject)
+    let s = HTMLSanitizer.sanitize("<a href=\"tel:+1-555-0100\">Call 555.0100</a>")
+    #expect(s.bodyHTML.contains("<a href=\"tel:+1-555-0100\" rel=\"noopener noreferrer\">"))
+    #expect(check("tel:+1-555-0100", "Call 555.0100") == nil, "a number is not a domain")
+}
+
+@Test func fragmentAndScriptHrefsStayDropped() {
+    for raw in ["#section", "javascript:alert(1)", "JaVaScRiPt:alert(1)", "java\tscript:alert(1)", "vbscript:x",
+                "data:text/html,hi", "file:///etc/passwd", "tel:javascript:alert(1)"] {
+        #expect(URLPolicy.classify(raw, context: .link) == .reject, "\(raw)")
+    }
+    let s = HTMLSanitizer.sanitize("<a href=\"#top\">Top</a><a href=\"javascript:alert(1)\">x</a>")
+    #expect(!s.bodyHTML.contains("href"))
+}
