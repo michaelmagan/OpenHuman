@@ -258,7 +258,8 @@ enum MislabeledFixture {
         await h.gmail.resetAccounting()
         try await h.syncer.sync(reason: "poll")
         #expect(await getMessageCalls(h) == 1)
-        let stored = try #require(try h.store.body(try #require(try h.message(id)).id))
+        let row = try #require(try h.message(id))
+        let stored = try #require(try h.store.body(row.id))
         #expect(stored.html == fresh.html && stored.text == fresh.text, "the body is what a fresh parse gives")
     }
 
