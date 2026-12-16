@@ -101,6 +101,43 @@ import Testing
         }
     }
 
+    // The user removes the first Gmail file and attaches a file from disk with the same name and size
+    @Test func afterAnUploadASameSizedLocalFileInPlaceOfARemovedOneFailsRatherThanGuess() async throws {
+        let h = try await WriteHarness(onDisk: true)
+        let (uploaded, context) = try await uploadedWithoutCache(h)
+        let replacement = Data("Synthetic scan new".utf8)
+        #expect(replacement.count == first.data.count)
+        let folder = h.store.location.draftsDirectory.appendingPathComponent(uploaded.id.rawValue, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try replacement.write(to: folder.appendingPathComponent("local-scan.pdf"))
+        var content = try h.draft(uploaded.id).content
+        content.attachments.removeFirst()
+        content.attachments.append(DraftAttachment(localPath: "Drafts/\(uploaded.id.rawValue)/local-scan.pdf",
+                                                   filename: "scan.pdf", mimeType: "application/pdf",
+                                                   size: replacement.count, isInline: false))
+        _ = try h.store.updateDraft(uploaded.id, content: content, expectedVersion: nil)
+        let edited = try h.draft(uploaded.id)
+        await #expect(throws: DraftMessage.Failure.self, "the kept Gmail file must not take the removed one's bytes") {
+            _ = try await context.message(for: edited)
+        }
+    }
+
+    // In Gmail on the web the first file was replaced by another of the same name and size while this row was dirty
+    @Test func aGmailCopyChangedElsewhereFailsRatherThanGuess() async throws {
+        let h = try await WriteHarness(onDisk: true)
+        let (uploaded, context) = try await uploadedWithoutCache(h)
+        let other = FakeGmailAttachment(filename: "scan.pdf", mimeType: "application/pdf",
+                                        data: Data("Synthetic scan xyz".utf8))
+        #expect(other.data.count == first.data.count)
+        let (elsewhereDraftID, _) = await h.gmail.seedDraft(subject: "Two scans", attachments: [second, other])
+        var conflicted = try h.draft(uploaded.id)
+        conflicted.gmailDraftID = GmailDraftID(elsewhereDraftID)
+        conflicted.hasRemoteConflict = true
+        await #expect(throws: DraftMessage.Failure.self, "Gmail's copy is not the one uploaded here") {
+            _ = try await context.message(for: conflicted)
+        }
+    }
+
     @Test func afterAnUploadUnchangedSameNamedFilesKeepTheirOrder() async throws {
         let h = try await WriteHarness(onDisk: true)
         let (uploaded, context) = try await uploadedWithoutCache(h)

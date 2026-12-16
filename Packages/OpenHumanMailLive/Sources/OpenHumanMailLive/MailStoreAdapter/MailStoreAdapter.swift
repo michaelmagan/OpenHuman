@@ -221,7 +221,7 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
 
     public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
         guard let item = try store.draft(draft) else { return nil }
-        return switch item.state {
+        let status: DraftStatus = switch item.state {
         case .editing: .editing
         case .scheduled: .scheduled
         case .sending: .sending
@@ -229,6 +229,7 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         case .sent: .sent
         case .discarded: .discarded
         }
+        return status
     }
 
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {

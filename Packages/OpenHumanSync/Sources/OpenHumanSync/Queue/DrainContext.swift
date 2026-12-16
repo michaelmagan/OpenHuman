@@ -136,16 +136,27 @@ struct DrainContext: Sendable {
         let earlier = draft.content.attachments.prefix(index - 1).filter { sameIdentity($0, attachment) }
         let sameSize = sameKind.filter { $0.size == attachment.size }
         if !sameSize.isEmpty {
-            // Why: Gmail's copy was uploaded here since this file came from Gmail, and a file from Gmail can only be
-            // removed here. While the counts agree the order is the upload's; once they differ, nothing is guessed
-            if knowsItsPart, sameSize.count > 1, listed.filter({ $0.size == attachment.size }).count != sameSize.count {
+            let listedSameSize = listed.filter { $0.size == attachment.size }
+            if knowsItsPart, !orderHolds(draft, in: remote, listed: listedSameSize, candidates: sameSize.count) {
                 return nil
             }
             let position = earlier.filter { $0.size == attachment.size }.count
             return position < sameSize.count ? sameSize[position] : nil
         }
-        if knowsItsPart, sameKind.count > 1, listed.count != sameKind.count { return nil }
+        if knowsItsPart, !orderHolds(draft, in: remote, listed: listed, candidates: sameKind.count) { return nil }
         return earlier.count < sameKind.count ? sameKind[earlier.count] : nil
+    }
+
+    // Why: order can only stand in for the part when Gmail still holds the copy this device uploaded last and nothing
+    // changed it elsewhere, and when no file added here or forwarded shares the name and size. Then the only change
+    // since the upload can be removals of Gmail files, so equal counts prove the order. Anything else sends nothing
+    // rather than another file's bytes
+    private static func orderHolds(_ draft: DraftListItem, in remote: GmailDraftParts, listed: [DraftAttachment],
+                                   candidates: Int) -> Bool {
+        guard !draft.hasRemoteConflict, let recorded = draft.gmailMessageID?.rawValue, !recorded.isEmpty,
+              recorded == remote.messageID else { return false }
+        guard listed.allSatisfy(isRemote) else { return false }
+        return listed.count == candidates
     }
 
     // An attachment that arrived with a draft written elsewhere has no local copy; its bytes are in the Gmail draft
