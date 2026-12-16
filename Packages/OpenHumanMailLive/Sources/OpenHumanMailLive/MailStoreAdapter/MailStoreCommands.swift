@@ -39,8 +39,9 @@ public final class MailStoreCommands: MailCommanding, Sendable {
     public func createDraft(_ input: DraftInput) async throws -> (key: DraftKey, version: Int) {
         let mode = MailStoreAdapter.composeMode(input.mode)
         let initial = input.content.map(MailStoreAdapter.content)
+        let replyTo = input.replyTo?.gmailMessageID ?? input.replyToGmailMessageID
         let made = try await Self.mapping("the draft") {
-            try await engine().newDraft(account: input.account, mode: mode, replyTo: input.replyTo?.gmailMessageID,
+            try await engine().newDraft(account: input.account, mode: mode, replyTo: replyTo,
                                         origin: .user, initial: initial, carriesQuote: input.carriesQuote)
         }
         return (made.id, made.version)

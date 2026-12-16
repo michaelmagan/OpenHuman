@@ -45,6 +45,19 @@ import Testing
         return try #require(await f.draftRow(fresh))
     }
 
+    // Closed and opened again from the list: the window knows only the Gmail message the draft answers
+    private func reopened(_ f: ComposeFixture, _ first: ComposeSession, _ key: DraftKey) async throws -> ComposeSession {
+        first.updateBody(doc("Started earlier"))
+        await first.settle()
+        f.compose.close(first)
+        await f.compose.settle()
+        f.compose.recovery.remove(key)
+        let session = try #require(await f.compose.openDraft(key).value)
+        await session.settle()
+        #expect(session.replyTo == nil && session.replyToGmailMessageID != nil)
+        return session
+    }
+
     private func bytes(_ f: ComposeFixture, _ attachment: DraftAttachmentInfo) -> Data? {
         guard let path = attachment.localPath,
               let url = DirectoryAttachmentStaging(directory: f.stagingDirectory.url).fileURL(forLocalPath: path) else {
@@ -133,5 +146,103 @@ import Testing
         #expect(notice.text.contains("ghost.pdf") && notice.text.contains("from-gmail.pdf"),
                 "the user is told which attachments are missing")
         #expect(QuoteSplit.quoteBlockCount(row.fields.bodyHTML) == 1)
+    }
+
+    @Test func aSendDuringWhichTheTextIsKeptAsANewDraftStopsUntilPressedAgain() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        #expect(await f.run(.send, in: session))
+        #expect(!f.recorder.calls.contains("send"), "what was pressed was the old draft; the kept one is shown first")
+        #expect(session.isOpen && session.notice?.kind == .info)
+        let fresh = try #require(session.draftKey)
+        #expect(fresh != old)
+
+        #expect(await f.run(.send, in: session), "the next press sends the kept draft")
+        #expect(f.recorder.calls.contains("send") && f.compose.heldSendCount == 1)
+    }
+
+    @Test func aSendThatLosesAnAttachmentWhileKeepingStopsAndNamesIt() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        session.attachments += [Self.gmailFile]
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        // Gone elsewhere before the composer heard of it; the Gmail-only part can no longer be read
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        #expect(await f.run(.send, in: session))
+        #expect(!f.recorder.calls.contains("send"), "a file the user attached is never left out silently")
+        #expect(session.isOpen && session.attachments.isEmpty)
+        let notice = try #require(session.notice)
+        #expect(notice.kind == .error && notice.text.contains("from-gmail.pdf"))
+
+        #expect(await f.run(.send, in: session), "seen and pressed again: it goes without the file")
+        #expect(f.recorder.calls.contains("send"))
+    }
+
+    @Test func theMissingAttachmentsNoticeStopsTheFirstSend() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        session.attachments += [Self.gmailFile]
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        _ = try await keptDraft(f, session, leaving: old)
+        #expect(session.notice?.kind == .error)
+
+        #expect(await f.run(.send, in: session))
+        #expect(!f.recorder.calls.contains("send"), "the first press names what is missing instead of sending")
+        #expect(session.isOpen && session.notice?.text.contains("from-gmail.pdf") == true)
+        #expect(await f.run(.send, in: session))
+        #expect(f.recorder.calls.contains("send"))
+    }
+
+    @Test func aResumedReplyKeptAsANewDraftStillThreads() async throws {
+        let f = ComposeFixture()
+        let (first, old) = try await reply(f)
+        let original = try #require(first.replyToGmailMessageID)
+        let thread = try #require(await f.draftRow(old)?.thread)
+        let session = try await reopened(f, first, old)
+        session.updateBody(doc("More words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        let row = try await keptDraft(f, session, leaving: old)
+        #expect(row.mode == .reply && row.replyToGmailMessageID == original, "the kept reply still answers the message")
+        #expect(row.thread == thread, "and stays in the conversation")
+        #expect(QuoteSplit.quoteBlockCount(row.fields.bodyHTML) == 1)
+    }
+
+    @Test func aResumedForwardKeptAsANewDraftKeepsTheOriginalsFiles() async throws {
+        let f = ComposeFixture()
+        f.compose.openDrafts = OpenDraftRegistry()
+        await f.loaded()
+        let thread = try #require(f.router.list?.cursor)
+        let first = try #require(f.compose.openReply(thread, mode: .forward))
+        await first.settle()
+        let old = try #require(first.draftKey)
+        let original = try #require(first.replyToGmailMessageID)
+        let forwarded = DraftAttachmentInfo(sourceAttachmentID: 7, filename: "report.pdf", mimeType: "application/pdf",
+                                            size: 20)
+        first.attachments += [forwarded]
+        let session = try await reopened(f, first, old)
+        session.updateBody(doc("More words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        let row = try await keptDraft(f, session, leaving: old)
+        #expect(row.mode == .forward && row.replyToGmailMessageID == original,
+                "the kept forward can still fetch the original's files")
+        #expect(row.fields.attachments == [forwarded])
     }
 }

@@ -253,6 +253,11 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored private var keptMissing: [String] = []
     // The body already holds the quote and forwarded files, so creating the draft must not add them again
     @ObservationIgnored private var keptAsNewDraft = false
+    // How many times this window kept its text as a new draft; a send that sees it change stops, because the message
+    // on screen is no longer the one the user pressed Send on
+    @ObservationIgnored private(set) var keepCount = 0
+    // Files a kept draft lost that no send has stopped for yet
+    @ObservationIgnored private var unacknowledgedDrops: [String] = []
 
     init(account: Account, mode: DraftMode, thread: ThreadKey?, placement: Placement, from: (FromIdentity, FromReason),
          services: ComposeServices) {
@@ -777,7 +782,8 @@ public final class ComposeSession: Identifiable {
             } else {
                 let created = try await commands.createDraft(DraftInput(account: account.id, mode: mode, replyTo: replyTo,
                                                                          content: fields,
-                                                                         carriesQuote: keptAsNewDraft))
+                                                                         carriesQuote: keptAsNewDraft,
+                                                                         replyToGmailMessageID: replyToGmailMessageID))
                 draftKey = created.key
                 version = created.version
                 savedFields = fields
@@ -881,12 +887,26 @@ public final class ComposeSession: Identifiable {
         userEdited = true
         dirty = true
         keptAsNewDraft = true
+        keepCount += 1
         keptMissing = takeOverFiles()
+        unacknowledgedDrops += keptMissing
         keptFrom = attachments.contains(where: Self.isGmailOnly) ? gone : nil
         notice = Notice(.info, sent
             ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
             : String(localized: "This draft was sent or deleted somewhere else. Your changes are kept here as a new draft."))
         if !keptMissing.isEmpty { notice = Self.missingFilesNotice(keptMissing) }
+    }
+
+    /// Names the attachments a kept draft lost that no send has stopped for yet, once: the send that gets this notice
+    /// stops, and the next one goes ahead without them. Files attached again since are left out.
+    func takeDroppedAttachmentsNotice(scheduling: Bool) -> Notice? {
+        let names = unacknowledgedDrops.filter { name in !attachments.contains { $0.filename == name } }
+        unacknowledgedDrops = []
+        guard !names.isEmpty else { return nil }
+        let list = names.joined(separator: ", ")
+        return Notice(.error, scheduling
+            ? String(localized: "Not scheduled. These attachments couldn't be kept: \(list). Attach them again, or schedule again to send without them.")
+            : String(localized: "Not sent. These attachments couldn't be kept: \(list). Attach them again, or press ⌘↵ again to send without them."))
     }
 
     static func missingFilesNotice(_ names: [String]) -> Notice {
@@ -1005,7 +1025,10 @@ public final class ComposeSession: Identifiable {
             return moved
         }
         if kept != attachments { attachments = kept }
-        if missing.count > keptMissing.count { notice = Self.missingFilesNotice(missing) }
+        if missing.count > keptMissing.count {
+            unacknowledgedDrops += missing.dropFirst(keptMissing.count)
+            notice = Self.missingFilesNotice(missing)
+        }
         keptMissing = []
     }
 

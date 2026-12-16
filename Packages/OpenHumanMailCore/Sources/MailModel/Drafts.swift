@@ -70,15 +70,20 @@ public struct DraftInput: Sendable, Hashable {
     /// The content is a whole message that already holds its quote and forwarded files, so nothing from the original
     /// is added to it; only the threading headers come from the message replied to.
     public var carriesQuote: Bool
+    /// The Gmail message replied to or forwarded when `replyTo` is not known, as for a draft reopened from the list:
+    /// a copy kept from it still threads and still finds the forwarded files.
+    public var replyToGmailMessageID: GmailMessageID?
 
     public init(account: AccountID, mode: DraftMode, replyTo: MessageKey? = nil, content: DraftFields? = nil,
-                extraHeaders: [String: String] = [:], carriesQuote: Bool = false) {
+                extraHeaders: [String: String] = [:], carriesQuote: Bool = false,
+                replyToGmailMessageID: GmailMessageID? = nil) {
         self.account = account
         self.mode = mode
         self.replyTo = replyTo
         self.content = content
         self.extraHeaders = extraHeaders
         self.carriesQuote = carriesQuote
+        self.replyToGmailMessageID = replyToGmailMessageID
     }
 }
 

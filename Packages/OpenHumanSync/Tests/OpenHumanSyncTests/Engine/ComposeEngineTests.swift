@@ -181,6 +181,79 @@ import Testing
         #expect(out.map(\.contentID) == ["a@b", "x&y", "bracketed", nil])
     }
 
+    @Test func aForwardedFileTheQuoteLinksToStaysAFileAndIsSent() async throws {
+        let pdf = Data("%PDF-1.4 synthetic linked document".utf8)
+        // `<object>` is cleaned out of the quote; `<a href>` stays in it. Either way the file keeps its chip
+        for html in ["<p>Synthetic report body.</p><object data=\"cid:report@x\"></object>",
+                     "<p>Synthetic report body. <a href=\"cid:report@x\">The report</a></p>"] {
+            let h = try await EngineHarness(onDisk: true)
+            defer { h.cleanup() }
+            let delivered = await h.gmail.deliver(
+                from: "Carol Example <carol@example.com>", subject: "Linked report", body: "Synthetic report body.",
+                html: html,
+                attachments: [FakeGmailAttachment(filename: "report.pdf", mimeType: "application/pdf", data: pdf,
+                                                  contentID: "report@x", isAttachment: true)])
+            let engine = h.engine()
+            await engine.start()
+            try await h.waitForSyncs(engine)
+            let original = GmailMessageID(delivered.messageID)
+            let part = try #require(try h.store.message(account: h.account, gmailMessageID: original)?.attachments.first)
+            #expect(!part.isInline)
+            let initial = DraftContent(to: [EmailAddress(email: "dave@example.com")], cc: [], bcc: [], subject: "",
+                                       bodyHTML: "", attachments: [])
+            let created = try await engine.newDraft(account: h.account, mode: .forward, replyTo: original, origin: .user,
+                                                    initial: initial)
+            let file = DraftAttachment(sourceAttachmentID: part.id, filename: "report.pdf", mimeType: part.mimeType,
+                                       size: part.size, isInline: false)
+            #expect(try #require(try h.store.draft(created.id)).content.attachments == [file],
+                    "a file the sender attached is a file with a chip, not a hidden inline part")
+
+            // The user types; the composer saves its text before the quote it shows
+            let quote = try #require(created.skeleton).quotedHTML
+            var edited = try #require(try h.store.draft(created.id)).content
+            edited.bodyHTML = "<p>FYI</p>" + quote
+            _ = try await engine.saveDraft(created.id, content: edited, expectedVersion: created.version)
+            let draft = try #require(try h.store.draft(created.id))
+            #expect(draft.content.attachments == [file])
+            let outgoing = try await DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+                .message(for: draft)
+            let raw = String(decoding: try outgoing.raw(forSend: true), as: UTF8.self)
+            #expect(raw.contains("report.pdf") && raw.contains(pdf.base64EncodedString()), "the file is sent")
+            #expect(!raw.contains("multipart/related"), "not as an inline part the recipient may not list")
+            await engine.stop()
+        }
+    }
+
+    @Test func aKeptForwardStillSendsTheOriginalsFiles() async throws {
+        let h = try await EngineHarness(onDisk: true)
+        defer { h.cleanup() }
+        let pdf = Data("%PDF-1.4 synthetic kept forward".utf8)
+        let delivered = await h.gmail.deliver(
+            from: "Carol Example <carol@example.com>", subject: "Kept report", body: "Synthetic report body.",
+            attachments: [FakeGmailAttachment(filename: "report.pdf", mimeType: "application/pdf", data: pdf)])
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let original = GmailMessageID(delivered.messageID)
+        let initial = DraftContent(to: [EmailAddress(email: "dave@example.com")], cc: [], bcc: [], subject: "",
+                                   bodyHTML: "", attachments: [])
+        let first = try await engine.newDraft(account: h.account, mode: .forward, replyTo: original, origin: .user,
+                                              initial: initial)
+        // The composer's whole message, quote and forwarded file included, kept as a new draft of the same original
+        let whole = try #require(try h.store.draft(first.id)).content
+        #expect(whole.attachments.contains { $0.sourceAttachmentID != nil })
+        let kept = try await engine.newDraft(account: h.account, mode: .forward, replyTo: original, origin: .user,
+                                             initial: whole, carriesQuote: true)
+        let draft = try #require(try h.store.draft(kept.id))
+        #expect(draft.replyToMessageID == original, "the kept forward still knows where its files come from")
+        #expect(draft.content.attachments == whole.attachments)
+        let outgoing = try await DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+            .message(for: draft)
+        let raw = String(decoding: try outgoing.raw(forSend: true), as: UTF8.self)
+        #expect(raw.contains(pdf.base64EncodedString()), "the file is fetched from the original message")
+        await engine.stop()
+    }
+
     @Test func aKeptDraftThatAlreadyCarriesItsQuoteIsNotQuotedAgain() async throws {
         let h = try await EngineHarness()
         let (_, newest) = try await conversation(h)
@@ -212,7 +285,9 @@ import Testing
         // Without the flag, content that already holds our quote marker is still not quoted twice
         let marked = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user,
                                                initial: whole)
-        #expect(occurrences("data-oh-quote", in: try #require(try h.store.draft(marked.id)).content.bodyHTML) == 1)
+        let markedContent = try #require(try h.store.draft(marked.id)).content
+        #expect(occurrences("data-oh-quote", in: markedContent.bodyHTML) == 1)
+        #expect(markedContent.to.map(\.email) == ["carol@example.com"], "recipients are still filled in")
         await engine.stop()
     }
 

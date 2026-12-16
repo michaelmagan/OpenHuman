@@ -12,7 +12,8 @@ extension MailEngine {
                          carriesQuote: Bool = false) async throws -> NewDraft {
         try checkMailWrite([account], what: "newDraft")
         let skeleton = try await replySkeleton(account: account, mode: mode, replyTo: replyTo)
-        let forwarded = carriesQuote ? [] : try forwardedAttachments(account: account, mode: mode, replyTo: replyTo)
+        let forwarded = carriesQuote ? [] : try forwardedAttachments(account: account, mode: mode, replyTo: replyTo,
+                                                                     quotedHTML: skeleton?.quotedHTML)
         let byAgent = origin != .user
         var headers = ComposeSupport.threadingHeaders(skeleton)
         if byAgent { headers[ComposeSupport.originHeader] = origin.rawValue }
@@ -209,10 +210,11 @@ extension MailEngine {
         return try DraftSkeleton.skeleton(message: message, body: body, store: store, account: account, mode: mode)
     }
 
-    func forwardedAttachments(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?) throws -> [DraftAttachment] {
+    func forwardedAttachments(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?,
+                              quotedHTML: String?) throws -> [DraftAttachment] {
         guard mode == .forward, let replyTo,
               let message = try store.message(account: account, gmailMessageID: replyTo) else { return [] }
-        return DraftSkeleton.forwardedAttachments(message.attachments, html: try store.body(message.id)?.html)
+        return DraftSkeleton.forwardedAttachments(message.attachments, html: quotedHTML)
     }
 
     private func withThread(_ skeleton: ReplySkeleton, of draft: DraftID) throws -> ReplySkeleton {
@@ -314,18 +316,22 @@ public enum DraftSkeleton {
         }
         let body = try store.body(message.id)
         let skeleton = try skeleton(message: message, body: body, store: store, account: account, mode: mode)
-        let forwarded = mode == .forward ? forwardedAttachments(message.attachments, html: body?.html) : []
+        let forwarded = mode == .forward ? forwardedAttachments(message.attachments, html: skeleton?.quotedHTML) : []
         return skeleton.map { ComposeSupport.merge(nil, $0, forwarded: forwarded) }
     }
 
-    // A part whose Content-ID the forwarded HTML shows goes along as an inline part with the same Content-ID, so the
-    // quote's cid: pictures resolve for the recipient; every other part (an inline PDF included) is a file. Why
-    // disposition is not checked: some mailers send a picture the HTML shows as an attachment, and the reader shows
-    // it inline
+    // `html` is the forward's quote as the composer shows it (`ReplySkeleton.quotedHTML`, already cleaned), so a part
+    // counts as shown only where the composer, which keeps an inline part only while its quote refers to it, agrees.
+    // A picture that quote shows goes along as an inline part with the same Content-ID, so it resolves for the
+    // recipient; every other part is a file with a chip. Why disposition is ignored for pictures only: some mailers
+    // send a picture the HTML shows as an attachment, and the reader shows it inline; any other part the sender
+    // marked as an attachment is one the user expects to see and send as a file
     public static func forwardedAttachments(_ attachments: [AttachmentItem], html: String?) -> [DraftAttachment] {
         let shown = referencedContentIDs(html ?? "")
         return attachments.map { item in
-            if let cid = item.contentID.map(bareContentID), isSendableContentID(cid), shown.contains(cid.lowercased()) {
+            let isPicture = item.mimeType.lowercased().hasPrefix("image/")
+            if isPicture || item.isInline, let cid = item.contentID.map(bareContentID), isSendableContentID(cid),
+               shown.contains(cid.lowercased()) {
                 return DraftAttachment(sourceAttachmentID: item.id, filename: item.filename, mimeType: item.mimeType,
                                        size: item.size, contentID: cid, isInline: true)
             }
@@ -402,12 +408,14 @@ enum ComposeSupport {
     static func merge(_ initial: DraftContent?, _ skeleton: ReplySkeleton?,
                       forwarded: [DraftAttachment] = []) -> DraftContent {
         let base = initial ?? DraftContent(to: [], cc: [], bcc: [], subject: "", bodyHTML: "", attachments: [])
-        // Why: content that already holds our quote is a whole message; adding the quote again sends it twice
-        guard let skeleton, !base.bodyHTML.contains(quoteMarker) else { return base }
+        guard let skeleton else { return base }
         var out = base
         if out.to.isEmpty { out.to = skeleton.to }
         if out.cc.isEmpty { out.cc = skeleton.cc }
         if out.subject.isEmpty { out.subject = skeleton.subject }
+        // Why: content that already holds our quote is a whole message; adding the quote or forwarded files again sends
+        // them twice
+        guard !base.bodyHTML.contains(quoteMarker) else { return out }
         out.bodyHTML = base.bodyHTML + skeleton.quotedHTML
         out.bodyText = joinedText(base.bodyText, skeleton.quotedText)
         let present = Set(base.attachments.compactMap(\.sourceAttachmentID))

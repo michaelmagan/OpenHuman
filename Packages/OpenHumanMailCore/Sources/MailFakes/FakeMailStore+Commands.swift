@@ -432,7 +432,10 @@ extension State {
         let from = EmailAddress(name: identity?.name ?? account.account.displayName,
                                 email: identity?.email ?? account.account.email)
         guard input.mode != .new else { return (DraftFields(from: from), nil, nil) }
-        guard let key = input.replyTo, let threadKey = messageIndex[key],
+        let gmailKey = input.replyToGmailMessageID.flatMap { id in
+            messageIndex.keys.first { $0.account == input.account && $0.gmailMessageID == id }
+        }
+        guard let key = input.replyTo ?? gmailKey, let threadKey = messageIndex[key],
               let original = threads[threadKey]?.messages.first(where: { $0.summary.id == key }),
               let subject = threads[threadKey]?.subject else {
             throw MailPortError.notFound("the message to reply to")
