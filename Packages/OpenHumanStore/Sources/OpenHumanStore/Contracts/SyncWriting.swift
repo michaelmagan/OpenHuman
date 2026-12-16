@@ -370,6 +370,39 @@ public struct CharsetRecheckBatch: Hashable, Sendable {
     }
 }
 
+// A message or thread Gmail keeps failing to return. After a few attempts sync stops waiting for it
+// (skipped = true) and moves on; the item stays recorded so a later run fetches it again.
+public struct SyncFailedItem: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable { case message, thread }
+    public var kind: Kind
+    public var gmailID: String
+    public var attempts: Int
+    public var errorCode: String
+    public var firstFailedAt: Date
+    public var lastFailedAt: Date
+    public var skipped: Bool
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        kind: Kind,
+        gmailID: String,
+        attempts: Int,
+        errorCode: String,
+        firstFailedAt: Date,
+        lastFailedAt: Date,
+        skipped: Bool
+    ) {
+        self.kind = kind
+        self.gmailID = gmailID
+        self.attempts = attempts
+        self.errorCode = errorCode
+        self.firstFailedAt = firstFailedAt
+        self.lastFailedAt = lastFailedAt
+        self.skipped = skipped
+    }
+    // end generated-init
+}
+
 public protocol SyncWriting: Sendable {
     func upsertLabels(_ labels: [LabelUpsert], account: AccountID, removeMissing: Bool) throws
     func upsertMessages(_ messages: [MessageUpsert], account: AccountID, generation: Int) throws -> UpsertResult
@@ -394,4 +427,9 @@ public protocol SyncWriting: Sendable {
     func updateSendAs(account: AccountID, identities: [SendAsIdentity]) throws
     func appendSyncLog(_ entry: SyncLogEntry) throws
     func pruneTombstones(account: AccountID, olderThan: Date) throws
+    func syncFailedItems(account: AccountID) throws -> [SyncFailedItem]
+    func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws
+    // Moves these messages, and every message of these threads, into `generation` so a resync sweep keeps them
+    func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
+                          generation: Int) throws
 }

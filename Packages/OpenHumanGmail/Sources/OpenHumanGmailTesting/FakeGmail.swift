@@ -3,6 +3,10 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanMIME
 
+public enum FakeMessageField: Sendable, Hashable {
+    case threadId, historyId, internalDate
+}
+
 public actor FakeGmail: GmailAPI {
     public nonisolated let accountEmail: String
     let clock: any OHClock
@@ -40,6 +44,9 @@ public actor FakeGmail: GmailAPI {
     var inFlight = 0
     var peakInFlight = 0
     var batchModifyRejectsMissingIDs = false
+    var messageFaults: [String: GmailError] = [:]
+    var threadFaults: [String: GmailError] = [:]
+    var omittedFields: [String: Set<FakeMessageField>] = [:]
 
     public static let systemLabelIDs = ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "STARRED", "IMPORTANT", "UNREAD",
                                         "CHAT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS",
@@ -65,6 +72,15 @@ public actor FakeGmail: GmailAPI {
     public func failNext(_ method: GmailMethod, with error: GmailError, count: Int = 1) {
         failures[method, default: []] += Array(repeating: error, count: count)
     }
+
+    // Fails every messages.get of one message until cleared with nil.
+    public func failMessage(_ id: String, with error: GmailError?) { messageFaults[id] = error }
+
+    // Fails every threads.get of one thread until cleared with nil.
+    public func failThread(_ id: String, with error: GmailError?) { threadFaults[id] = error }
+
+    // Renders one message without the named fields, as Gmail sometimes does.
+    public func omitFields(_ fields: Set<FakeMessageField>, ofMessage id: String) { omittedFields[id] = fields }
 
     public func latency(_ method: GmailMethod, _ duration: Duration) { latencies[method] = duration }
 
@@ -216,7 +232,10 @@ public actor FakeGmail: GmailAPI {
 
     public func getThread(id: String, format: MessageFormat, metadataHeaders: [String],
                           priority: RequestPriority) async throws -> GmailThread {
-        try await call(.getThread) { try thread(id, format: format, headers: metadataHeaders) }
+        try await call(.getThread) {
+            if let fault = threadFaults[id] { throw fault }
+            return try thread(id, format: format, headers: metadataHeaders)
+        }
     }
 
     public func getThreads(ids: [String], format: MessageFormat, metadataHeaders: [String],
@@ -276,6 +295,7 @@ public actor FakeGmail: GmailAPI {
                            priority: RequestPriority) async throws -> GmailMessage {
         try await call(.getMessage) {
             guard let m = messages[id] else { throw GmailError.notFound("messages/\(id)") }
+            if let fault = messageFaults[id] { throw fault }
             return render(m, format: format, headers: metadataHeaders)
         }
     }

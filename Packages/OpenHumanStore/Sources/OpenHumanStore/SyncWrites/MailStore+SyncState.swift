@@ -111,6 +111,61 @@ extension MailStore {
         }
     }
 
+    // Why: kept in the settings table so recording them needs no schema change; account removal drops the scope
+    static let syncFailedItemsKey = "sync.failed_items"
+
+    public func syncFailedItems(account: AccountID) throws -> [SyncFailedItem] {
+        let json: String? = try read { db in
+            try String.fetchOne(db, sql: "SELECT value_json FROM settings WHERE scope = ? AND key = ?",
+                                arguments: [Self.scopeString(.account(account)), Self.syncFailedItemsKey])
+        }
+        guard let json else { return [] }
+        do {
+            return try JSONDecoder().decode([SyncFailedItem].self, from: Data(json.utf8))
+        } catch {
+            throw StoreError.integrity("setting \(Self.syncFailedItemsKey) is unreadable")
+        }
+    }
+
+    public func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws {
+        let data: Data
+        do { data = try JSONEncoder().encode(items) } catch {
+            throw StoreError.integrity("setting \(Self.syncFailedItemsKey) is not encodable")
+        }
+        let json = String(decoding: data, as: UTF8.self)
+        try write { db in
+            if items.isEmpty {
+                try db.execute(sql: "DELETE FROM settings WHERE scope = ? AND key = ?",
+                               arguments: [Self.scopeString(.account(account)), Self.syncFailedItemsKey])
+            } else {
+                try Self.upsertSetting(scope: .account(account), key: Self.syncFailedItemsKey, json: json, in: db)
+            }
+        }
+    }
+
+    public func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
+                                 generation: Int) throws {
+        guard !gmailMessageIDs.isEmpty || !gmailThreadIDs.isEmpty else { return }
+        try write { db in
+            for start in stride(from: 0, to: gmailMessageIDs.count, by: 500) {
+                let chunk = gmailMessageIDs[start..<min(start + 500, gmailMessageIDs.count)].map(\.rawValue)
+                try db.execute(sql: """
+                    UPDATE messages SET sync_generation = ?
+                    WHERE account_id = ? AND sync_generation < ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                    """, arguments: [generation, account.rawValue, generation, SQLJSON.stringArray(chunk)])
+            }
+            for start in stride(from: 0, to: gmailThreadIDs.count, by: 500) {
+                let chunk = gmailThreadIDs[start..<min(start + 500, gmailThreadIDs.count)].map(\.rawValue)
+                try db.execute(sql: """
+                    UPDATE messages SET sync_generation = ?
+                    WHERE account_id = ? AND sync_generation < ? AND tid IN (
+                        SELECT tid FROM threads WHERE account_id = ? AND gmail_thread_id IN (SELECT value FROM json_each(?)))
+                    """, arguments: [generation, account.rawValue, generation, account.rawValue,
+                                     SQLJSON.stringArray(chunk)])
+            }
+        }
+    }
+
     static func redactAddresses(_ text: String) -> String {
         guard text.contains("@") else { return text }
         var out = ""

@@ -169,7 +169,7 @@ extension AccountSyncer {
             if fetched.firstError == nil { noteBackfillProgress() }
             counts += fetched.counts
             refreshInboxProgress()
-            if let error = fetched.firstError { throw error }
+            try settleItemOutcomes(fetched.outcomes)
         }
         return counts
     }
@@ -260,18 +260,17 @@ extension AccountSyncer {
         let horizonStart = settings.metadataHorizon.map { clock.now.addingTimeInterval(-$0.timeInterval) }
         var counts = Counts()
         var fetchedThreads = Set<String>()
-        var lastQuery: String?
+        var query: String?
+        var pageToken: String?
         while true {
             if let horizonStart, let cursor, cursor <= horizonStart { break }
             try await yieldToRuns(generation: generation)
-            var query = cursor.map { Self.beforeQuery($0, inclusive: true) }
-            if let q = query, q == lastQuery {
-                query = cursor.map { Self.beforeQuery($0, inclusive: false) }
-            }
-            lastQuery = query
+            if pageToken == nil { query = cursor.map { Self.beforeQuery($0, inclusive: true) } }
             try await pace(BackfillPacer.cost(.listMessages))
-            let page = try await api.listMessages(ListQuery(q: query, maxResults: settings.mailPageSize,
-                                                            includeSpamTrash: false), priority: .backfill)
+            // Why: a resync sweeps what the walk does not touch, so it walks Trash and Spam too
+            let page = try await api.listMessages(ListQuery(q: query, pageToken: pageToken,
+                                                            maxResults: settings.mailPageSize, includeSpamTrash: resync),
+                                                  priority: .backfill)
             let stubs = page.messages ?? []
             if stubs.isEmpty { break }
 
@@ -313,7 +312,7 @@ extension AccountSyncer {
                     }
                 }
                 refreshInboxProgress()
-                if let error = fetched.firstError { throw error }
+                try settleItemOutcomes(fetched.outcomes)
             }
 
             for stub in tail where !tailDated.contains(stub.id) {
@@ -328,23 +327,28 @@ extension AccountSyncer {
                     }
                 }
             }
-            guard let oldest else {
-                throw GmailError.decoding("backfill page without dates")
+            if let oldest {
+                let next = min(oldest, cursor ?? oldest)
+                cursor = next
+                try store.updateSyncState(account: account) { $0.backfillOldestAt = next }
+                broadcaster.update { $0.oldestSynced = next }
             }
-            let next = min(oldest, cursor ?? oldest)
-            cursor = next
-            try store.updateSyncState(account: account) { $0.backfillOldestAt = next }
-            broadcaster.update { $0.oldestSynced = next }
-            if page.nextPageToken == nil { break }
+            guard let token = page.nextPageToken else { break }
+            // Why: when a page ends inside the second the query starts at (more than a page of mail shares one
+            // second), or no stub on it has a date, a fresh query would list the same page again; follow the token
+            let fresh = oldest != nil && cursor.map { Self.beforeQuery($0, inclusive: true) } != query
+            pageToken = fresh ? nil : token
         }
 
         try await yieldToRuns(generation: generation)
         if resync {
+            try retainFailedItems(generation: generation)
             let swept = try store.sweepGeneration(account: account, olderThan: generation, newerThan: horizonStart)
             counts.deleted += swept
             log.notice("account \(account.rawValue): resync sweep removed \(swept) message(s)")
         }
-        try store.pruneTombstones(account: account, olderThan: clock.now)
+        try store.pruneTombstones(account: account,
+                                  olderThan: clock.now.addingTimeInterval(-settings.tombstoneRetention.timeInterval))
         try store.updateSyncState(account: account) {
             $0.backfillComplete = true
             $0.phase = .incremental
