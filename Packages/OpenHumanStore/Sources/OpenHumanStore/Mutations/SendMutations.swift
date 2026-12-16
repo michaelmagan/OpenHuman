@@ -39,10 +39,10 @@ enum SendMutations {
             upsert = try DraftMutations.enqueueUpsert(row, origin: origin, in: db)
         }
         let goneBefore = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
-        let prior = goneBefore ? try priorDraft(of: row, in: db) : nil
+        let prior = try earlierSends(of: row, recreate: goneBefore, in: db)
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)
-        if let prior { try MailStore.storeSendProgress(prior, op: send, in: db) }
+        try MailStore.storeSendProgress(prior, op: send, in: db)
         let review = origin == .app && row.review == .pending ? DraftReviewState.approved : row.review
         try db.execute(sql: """
             UPDATE drafts SET state = 'sending', last_error = NULL, review_state = ?, updated_at = ? WHERE draft_uuid = ?
@@ -132,31 +132,41 @@ enum SendMutations {
         _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: .app, in: db)
     }
 
-    // Why: the user sends again after being told the Gmail draft is gone and may have been sent elsewhere. The new
-    // send looks for the old draft's sent copy once more before it creates the Gmail draft again.
-    static func priorDraft(of row: DraftRow, in db: Database) throws -> SendProgress {
-        var progress = SendProgress(recreateGoneDraft: true)
-        if let message = row.gmailMessageID {
-            progress.priorGmailMessageIDs.append(message)
-            if let rfc822 = try String.fetchOne(db, sql: """
-                SELECT rfc822_message_id FROM messages WHERE account_id = ? AND gmail_message_id = ?
-                """, arguments: [row.account, message]) {
-                progress.priorMessageIDs.append(rfc822)
-            }
-        }
-        // The send that failed on the gone draft kept the ids it looked for; the messages above may be gone by now
+    // Why: an earlier send of this draft may still turn up in Gmail, also after the user edited the draft and sent
+    // again: after the Gmail draft was gone, after a send Gmail never confirmed, or after one it confirmed that was not
+    // recorded here. The new send looks for every earlier send's copy before sending, and knows which versions may
+    // already have gone out. After a gone Gmail draft it may also create the Gmail draft again.
+    static func earlierSends(of row: DraftRow, recreate: Bool, in db: Database) throws -> SendProgress {
+        var progress = SendProgress(recreateGoneDraft: recreate, contentDigest: MailStore.contentDigest(row.content))
+        var hasEarlier = false
         for r in try Row.fetchAll(db, sql: """
-            SELECT op_id, payload_json FROM pending_operations WHERE kind = 'send_draft' ORDER BY op_id DESC
-            """) {
+            SELECT op_id, payload_json FROM pending_operations
+            WHERE kind = 'send_draft' AND instr(payload_json, ?) > 0 ORDER BY op_id DESC
+            """, arguments: [row.uuid]) {
             guard case let .sendDraft(draft) = try OperationPayloadCodec.decode(kind: .sendDraft, json: r["payload_json"]),
                   draft.rawValue == row.uuid else { continue }
+            hasEarlier = true
             let earlier = try MailStore.sendProgress(r["op_id"], in: db)
             progress.priorMessageIDs += earlier.priorMessageIDs
             progress.priorGmailMessageIDs += earlier.priorGmailMessageIDs + earlier.wroteMessageIDs
-            break
+            progress.priorSentDigests += earlier.priorSentDigests
+            if earlier.mayHaveSent { progress.priorSentDigests.append(earlier.contentDigest ?? "") }
+            if progress.priorSentMessageID == nil {
+                progress.priorSentMessageID = earlier.sentMessageID ?? earlier.priorSentMessageID
+            }
+        }
+        // The draft's message as it is now may be the one an earlier send left; its row may be gone by the next look
+        if hasEarlier || recreate, let message = row.gmailMessageID {
+            progress.priorGmailMessageIDs.insert(message, at: 0)
+            if let rfc822 = try String.fetchOne(db, sql: """
+                SELECT rfc822_message_id FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                """, arguments: [row.account, message]) {
+                progress.priorMessageIDs.insert(rfc822, at: 0)
+            }
         }
         progress.priorMessageIDs = unique(progress.priorMessageIDs)
         progress.priorGmailMessageIDs = unique(progress.priorGmailMessageIDs)
+        progress.priorSentDigests = Array(Set(progress.priorSentDigests)).sorted()
         return progress
     }
 
@@ -188,9 +198,21 @@ extension MailStore {
     // The error a send is failed with when none of its tries was confirmed and no sent copy turned up for a day
     public static let unconfirmedSendError =
         "Gmail did not confirm this send and no sent copy was found. Check Sent before sending it again."
+    // The error a send is failed with when Gmail took the draft after a send, but no sent copy turned up
+    public static let sentCopyMissingSendError =
+        "Gmail took this draft for sending, but no sent copy turned up, so it may not have been sent. Check Sent before sending it again."
+    // The error a send is failed with when an earlier version of the draft was already sent; the edits stay here
+    public static let earlierVersionSentError =
+        "An earlier version of this message was already sent, so this one was not. Your changes are kept here. Check Sent, then copy them into a new message if they still need to go out."
 
+    // The Gmail draft is gone after a send: "Send again" looks for a sent copy once more, then creates it again
     public static func isGmailDraftGoneError(_ error: String?) -> Bool {
-        error == gmailDraftGoneSendError || error == legacyGmailDraftGoneSendError
+        error == gmailDraftGoneSendError || error == legacyGmailDraftGoneSendError || error == sentCopyMissingSendError
+    }
+
+    // A failed send whose text may be the only copy left: the drafts sweep keeps it even when its Gmail draft is gone
+    public static func isKeptAfterFailedSendError(_ error: String?) -> Bool {
+        isGmailDraftGoneError(error) || error == unconfirmedSendError || error == earlierVersionSentError
     }
 
     public func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin) throws -> SendReceipt {

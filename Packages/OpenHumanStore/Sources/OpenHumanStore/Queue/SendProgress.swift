@@ -16,15 +16,27 @@ public struct SendProgress: Hashable, Sendable {
     // Date headers, in whole seconds since 1970, of the draft versions this send uploaded. Each is recorded before
     // its upload, so a version whose answer was lost is still known as this send's own.
     public var wroteDates: [Int64]
-    // Message-IDs and Gmail message ids of an earlier Gmail draft of this draft, looked for in Gmail before sending
+    // Message-IDs and Gmail message ids a sent copy of this draft may carry: those of an earlier Gmail draft of it, of
+    // earlier sends of it, and of this send's own drafts.send. They are looked for in Gmail before sending.
     public var priorMessageIDs: [String]
     public var priorGmailMessageIDs: [String]
     // The user sent again after the Gmail draft was found gone: once no sent copy is found, the Gmail draft may be
     // created again from the text kept here
     public var recreateGoneDraft: Bool
+    // Looks that found the Gmail draft gone after a send and no sent copy. Counted apart from the op's attempts,
+    // which also count sends that timed out.
+    public var emptyLooks: Int
+    // A digest of the content this send sends, recorded when it is queued
+    public var contentDigest: String?
+    // Digests of the versions earlier sends of this draft may have delivered; "" for a send that recorded none
+    public var priorSentDigests: [String]
+    // The sent copy Gmail confirmed for an earlier send of this draft whose recording failed
+    public var priorSentMessageID: String?
 
     public init(issuedAt: Date? = nil, sends: Int = 0, sentMessageID: String? = nil, wroteMessageIDs: [String] = [], wroteDates: [Int64] = [],
-                priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false) {
+                priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false,
+                emptyLooks: Int = 0, contentDigest: String? = nil, priorSentDigests: [String] = [],
+                priorSentMessageID: String? = nil) {
         self.issuedAt = issuedAt
         self.sends = sends
         self.sentMessageID = sentMessageID
@@ -33,7 +45,17 @@ public struct SendProgress: Hashable, Sendable {
         self.priorMessageIDs = priorMessageIDs
         self.priorGmailMessageIDs = priorGmailMessageIDs
         self.recreateGoneDraft = recreateGoneDraft
+        self.emptyLooks = emptyLooks
+        self.contentDigest = contentDigest
+        self.priorSentDigests = priorSentDigests
+        self.priorSentMessageID = priorSentMessageID
     }
+
+    // A drafts.send of this op may have reached Gmail, or Gmail confirmed one
+    public var mayHaveSent: Bool { issuedAt != nil || sends > 0 || sentMessageID != nil }
+
+    // An earlier send of this draft may have delivered content other than what this send sends
+    public var earlierVersionMayHaveGone: Bool { priorSentDigests.contains { $0 != contentDigest } }
 }
 
 extension SendProgress {
@@ -48,7 +70,11 @@ extension SendProgress {
                   wroteDates: (d["wroteDates"] as? [NSNumber])?.map(\.int64Value) ?? [],
                   priorMessageIDs: d["priorMessageIDs"] as? [String] ?? [],
                   priorGmailMessageIDs: d["priorGmailMessageIDs"] as? [String] ?? [],
-                  recreateGoneDraft: (d["recreateGoneDraft"] as? Bool) ?? false)
+                  recreateGoneDraft: (d["recreateGoneDraft"] as? Bool) ?? false,
+                  emptyLooks: (d["emptyLooks"] as? NSNumber)?.intValue ?? 0,
+                  contentDigest: d["contentDigest"] as? String,
+                  priorSentDigests: d["priorSentDigests"] as? [String] ?? [],
+                  priorSentMessageID: d["priorSentMessageID"] as? String)
     }
 
     var json: [String: Any] {
@@ -60,11 +86,29 @@ extension SendProgress {
         if !priorMessageIDs.isEmpty { d["priorMessageIDs"] = priorMessageIDs }
         if !priorGmailMessageIDs.isEmpty { d["priorGmailMessageIDs"] = priorGmailMessageIDs }
         if recreateGoneDraft { d["recreateGoneDraft"] = true }
+        if emptyLooks > 0 { d["emptyLooks"] = emptyLooks }
+        if let contentDigest { d["contentDigest"] = contentDigest }
+        if !priorSentDigests.isEmpty { d["priorSentDigests"] = priorSentDigests }
+        if let priorSentMessageID { d["priorSentMessageID"] = priorSentMessageID }
         return d
     }
 }
 
 extension MailStore {
+    // Why: tells whether the user changed the draft between two sends. FNV-1a over the content's JSON with sorted
+    // keys is stable across launches; it guards against a mix-up, not an attacker.
+    public static func contentDigest(_ content: DraftContent) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = (try? encoder.encode(DraftRow.normalized(content))) ?? Data()
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in data {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return String(hash, radix: 16)
+    }
+
     public func sendProgress(_ op: OperationID) throws -> SendProgress {
         try read { db in try Self.sendProgress(op.rawValue, in: db) }
     }

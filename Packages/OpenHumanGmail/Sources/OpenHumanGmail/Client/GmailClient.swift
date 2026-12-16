@@ -189,7 +189,7 @@ public final class GmailClient: GmailAPI {
         return try await send(.sendDraft, "POST", "drafts/send", json: Body(id: id), timeout: Self.sendDraftTimeout)
     }
 
-    static let sendDraftTimeout: Duration = .seconds(180)
+    public static let sendDraftTimeout: Duration = .seconds(180)
 
     public func listHistory(startHistoryID: HistoryID, pageToken: String?, types: [HistoryType], labelID: String?,
                             maxResults: Int, priority: RequestPriority) async throws -> GmailListHistoryResponse {
