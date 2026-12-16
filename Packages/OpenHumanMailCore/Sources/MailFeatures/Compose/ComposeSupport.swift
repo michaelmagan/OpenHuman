@@ -106,9 +106,15 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
         }
     }
 
+    /// Also removes the draft's folder when nothing else is in it.
     public func remove(_ draft: DraftKey) {
         guard let url = url(draft.rawValue) else { return }
-        Self.queue.async { try? FileManager.default.removeItem(at: url) }
+        Self.queue.async {
+            try? FileManager.default.removeItem(at: url)
+            // Why: the Store deletes the folder on its own thread when a draft is sent or discarded, and a save still
+            // on this queue then creates it again. rmdir only removes an empty folder, so staged attachments stay
+            _ = rmdir(url.deletingLastPathComponent().path)
+        }
     }
 
     /// Returns once every save and removal started before the call is on disk.

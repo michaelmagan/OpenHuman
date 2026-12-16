@@ -181,6 +181,28 @@ import Testing
         let mode = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
         #expect(mode == 0o600)
     }
+
+    @Test func removingARecoveryRecordClearsTheFolderAWriteRecreated() throws {
+        let dir = TemporaryDirectory("oh-recovery-remove", isDirectory: true)
+        let recovery = FileDraftRecovery(directory: dir.url)
+        let key = DraftKey("00000000-0000-4000-8000-000000000043")
+        let folder = dir.url.appendingPathComponent(key.rawValue, isDirectory: true)
+        recovery.save(DraftRecoveryRecord(draftID: key.rawValue, version: 1, document: doc("Saved"), quotedText: "",
+                                          includeSignature: true))
+        recovery.remove(key)
+        recovery.waitForPendingWrites()
+        #expect(!FileManager.default.fileExists(atPath: folder.path), "an empty folder goes with the record")
+
+        recovery.save(DraftRecoveryRecord(draftID: key.rawValue, version: 2, document: doc("Saved"), quotedText: "",
+                                          includeSignature: true))
+        recovery.waitForPendingWrites()
+        let staged = folder.appendingPathComponent("notes.txt")
+        try Data("synthetic".utf8).write(to: staged)
+        recovery.remove(key)
+        recovery.waitForPendingWrites()
+        #expect(FileManager.default.fileExists(atPath: staged.path), "a staged attachment stays")
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("draft.json").path))
+    }
 }
 
 @MainActor
