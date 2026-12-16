@@ -61,7 +61,7 @@ public enum MIMEParser {
             listUnsubscribePost: headers["List-Unsubscribe-Post"],
             htmlBody: body.html, textBody: body.text,
             attachments: body.attachments, calendarParts: body.calendar, warnings: warnings,
-            textFormat: body.textFormat)
+            textFormat: body.textFormat, pendingBodyParts: body.pendingBodyParts)
     }
 }
 
@@ -136,6 +136,7 @@ struct BodyCollector {
     var attachments: [ParsedAttachment] = []
     var calendar: [String] = []
     var warnings: [String] = []
+    var pendingBodyParts: [PendingBodyPart] = []
 
     private struct Display {
         var html: String?
@@ -214,6 +215,15 @@ struct BodyCollector {
                 if namedBody {
                     addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
                                   dispositionLower: dispositionLower, contentType: resolvedContentType)
+                } else if let attachmentID = part.attachmentIDValue, !part.hasBodyPayload {
+                    // Why: Gmail may send a large body part by attachment ID alone. The sync fetches its bytes and
+                    // parses again; until then, or when that fails, it is a file to open rather than nothing.
+                    pendingBodyParts.append(PendingBodyPart(partID: part.partIDValue ?? "", attachmentID: attachmentID,
+                                                            mimeType: type, size: part.declaredSize,
+                                                            charset: ct?.params["charset"]))
+                    addAttachment(part, inRelated: false, defaultName: type == "text/html" ? "body.html" : "body.txt",
+                                  dispositionHeader: dispositionHeader, dispositionLower: "",
+                                  contentType: resolvedContentType)
                 }
                 return Display()
             }

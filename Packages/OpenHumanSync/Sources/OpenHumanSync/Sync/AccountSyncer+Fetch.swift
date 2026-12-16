@@ -99,8 +99,14 @@ extension AccountSyncer {
     func fetchMessagesFull(_ ids: [String], generation: Int, tombstone: HistoryID, hints: FetchHints,
                            fetched: inout [GmailMessage], outcomes: inout ItemOutcomes) async throws -> Counts {
         var counts = Counts()
-        let results = try await api.getMessages(ids: ids, format: .full, metadataHeaders: [], priority: .sync)
         let horizon = clock.now.addingTimeInterval(-settings.bodyHorizon.timeInterval)
+        let response = try await api.getMessages(ids: ids, format: .full, metadataHeaders: [], priority: .sync)
+        let withBodies = Set(response.compactMap { item -> String? in
+            guard case .success(let message) = item.result,
+                  (message.internalDateValue ?? .distantPast) >= horizon else { return nil }
+            return message.id
+        })
+        let results = try await BodyPartFetcher.fill(response, api: api, log: log, account: account, only: withBodies)
         var upserts: [MessageUpsert] = []
         var stored: [GmailMessage] = []
         var gone: [GmailMessageID] = []

@@ -24,8 +24,10 @@ extension AccountSyncer {
             var failed: [GmailMessageID] = []
             if !batch.candidates.isEmpty {
                 bodyRepairAt = clock.now
-                let results = try await api.getMessages(ids: batch.candidates.map(\.rawValue), format: .full,
+                let response = try await api.getMessages(ids: batch.candidates.map(\.rawValue), format: .full,
                                                         metadataHeaders: [], priority: .sync)
+                let results = try await BodyPartFetcher.fill(response, api: api, log: log, account: account,
+                                                             only: Set(batch.withStoredBody.map(\.rawValue)))
                 var upserts: [MessageUpsert] = []
                 var gone: [GmailMessageID] = []
                 for item in results {

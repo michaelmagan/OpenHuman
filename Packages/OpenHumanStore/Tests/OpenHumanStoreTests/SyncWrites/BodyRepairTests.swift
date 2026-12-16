@@ -87,8 +87,29 @@ import Testing
             .fixture("attached", minutes: 0, body: body(text: "Part one", warnings: ["body part stored as an attachment"])),
         ], account: account, generation: 1)
 
-        #expect(ids(try firstBatch(store, account)) == ["joined", "amp", "split", "blank-html", "empty", "warned"],
-                "a part stored as an attachment waits for the parser that reads it")
+        #expect(ids(try firstBatch(store, account)) == ["joined", "amp", "split", "blank-html", "empty", "warned",
+                                                        "attached"])
+    }
+
+    @Test func afterVersionTwoOnlyBodiesMissingAPartGmailSentAsAnAttachmentAreNamed() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([
+            .fixture("garbled", minutes: 4, body: body(text: Self.c1Apostrophe)),
+            .fixture("attached", minutes: 3, body: body(text: "Part one", warnings: ["body part stored as an attachment"])),
+            .fixture("empty", minutes: 2, body: body()),
+            .fixture("fine", minutes: 1, body: body(text: "Fine", html: "<p>Fine</p>")),
+        ], account: account, generation: 1)
+        let previous = MailStore.bodyRepairTask(account, version: 2)
+        try store.write { db in
+            try db.execute(sql: "INSERT INTO maintenance_tasks (task, state, cursor, updated_at) VALUES (?, 'done', NULL, 0)",
+                           arguments: [previous])
+        }
+
+        let batch = try firstBatch(store, account)
+        #expect(ids(batch) == ["attached"], "what version 2 named is not downloaded again")
+        #expect(batch.withStoredBody == [GmailMessageID("attached")])
+        try store.completeBodyRepairBatch(batch, account: account)
+        #expect(try store.bodyRepairBatch(account: account, scanLimit: 100, candidateLimit: 100) == nil)
     }
 
     // What a reader that took UTF-8 bytes for windows-1252 shows; the five bytes cp1252 leaves undefined become C1
@@ -220,7 +241,7 @@ import Testing
         let task = try store.read { try String.fetchOne($0, sql: "SELECT state FROM maintenance_tasks WHERE task = ?",
                                                         arguments: [MailStore.bodyRepairTask(account)]) }
         #expect(task == "done")
-        #expect(MailStore.bodyRepairTask(account).hasPrefix("repair.body.v2."))
+        #expect(MailStore.bodyRepairTask(account).hasPrefix("repair.body.v3."))
     }
 
     @Test func anAccountWithNoMailFinishesAtOnce() throws {

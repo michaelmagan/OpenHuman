@@ -346,6 +346,40 @@ import Testing
         #expect(!storedParsed.warnings.contains("body part stored as an attachment"))
     }
 
+    @Test func aBodyPartGmailSentAsAnAttachmentIsPendingAndListedAsAFile() throws {
+        let html = GmailPayloadPart(partID: "1", mimeType: "text/html",
+                                    headers: [MIMEHeaderField(name: "Content-Type", value: "text/html; charset=\"UTF-8\"")],
+                                    attachmentID: "ATT-HTML", size: 3_000_000, parts: [])
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                    parts: [leaf("0", "text/plain", "Plain version"), html])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.textBody == "Plain version" && parsed.htmlBody == nil)
+        let pending = try #require(parsed.pendingBodyParts.first)
+        #expect(parsed.pendingBodyParts.count == 1)
+        #expect(pending.partID == "1" && pending.attachmentID == "ATT-HTML" && pending.mimeType == "text/html")
+        #expect(pending.size == 3_000_000 && pending.charset?.lowercased() == "utf-8")
+        #expect(parsed.attachments.map(\.filename) == ["body.html"])
+        let file = try #require(parsed.attachments.first)
+        #expect(!file.isInline && file.gmailAttachmentID == "ATT-HTML" && file.mimeType == "text/html")
+        #expect(parsed.warnings.contains("body part stored as an attachment"))
+
+        let only = GmailPayloadPart(partID: "", mimeType: "text/plain", headers: top, attachmentID: "ATT-TEXT",
+                                    size: 900_000, parts: [])
+        let alone = try MIMEParser.parse(gmailPayload: only)
+        #expect(alone.textBody == nil && alone.htmlBody == nil)
+        #expect(alone.pendingBodyParts.map(\.attachmentID) == ["ATT-TEXT"])
+        #expect(alone.attachments.map(\.filename) == ["body.txt"], "a body that cannot be shown can still be opened")
+
+        var filled = html
+        filled.data = Base64URL.encode(Data("<p>Rich version</p>".utf8))
+        let complete = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/alternative", headers: top,
+            parts: [leaf("0", "text/plain", "Plain version"), filled]))
+        #expect(complete.htmlBody == "<p>Rich version</p>" && complete.textBody == "Plain version")
+        #expect(complete.pendingBodyParts.isEmpty && complete.attachments.isEmpty)
+        #expect(!complete.warnings.contains("body part stored as an attachment"))
+    }
+
     @Test func relatedWithoutStartFallsBackToTheFirstPartWithABody() throws {
         let image = GmailPayloadPart(partID: "0", mimeType: "image/png", filename: "logo.png",
                                      headers: [MIMEHeaderField(name: "Content-ID", value: "<logo@x>")],

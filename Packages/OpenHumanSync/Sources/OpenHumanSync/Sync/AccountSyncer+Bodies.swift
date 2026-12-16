@@ -68,9 +68,12 @@ extension AccountSyncer {
                 try await yieldToRuns(generation: generation)
                 try await pace(BackfillPacer.cost(.getMessage, count: chunk.count), calls: chunk.count)
                 let signpost = SyncSignposts.begin("bodies-page")
-                let results = try await api.getMessages(ids: chunk.map(\.rawValue), format: .full, metadataHeaders: [],
+                let response = try await api.getMessages(ids: chunk.map(\.rawValue), format: .full, metadataHeaders: [],
                                                         priority: .backfill)
                 SyncSignposts.end(signpost)
+                let parts = BodyPartFetcher.requestCount(response)
+                if parts > 0 { try await pace(BackfillPacer.cost(.getAttachment, count: parts), calls: parts) }
+                let results = try await BodyPartFetcher.fill(response, api: api, log: log, account: account)
                 let saved = try BodyFetcher.store(results, account: account, store: store, log: log)
                 fetched += saved
                 stored += saved
