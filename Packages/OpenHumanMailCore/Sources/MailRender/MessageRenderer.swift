@@ -34,10 +34,14 @@ public struct RenderContext: Sendable, Hashable, Codable {
     public var colorOverride: ColorOverride?
     public var textFormat: PlainTextFormat
     public var keepOriginalSpacing: Bool
+    public var isForward: Bool
+    public var inlineContentIDs: Set<String>?
 
     public init(allowRemoteImages: Bool = false, colorOverride: ColorOverride? = nil, textFormat: PlainTextFormat = .fixed,
-                keepOriginalSpacing: Bool = false) {
+                keepOriginalSpacing: Bool = false, isForward: Bool = false, inlineContentIDs: Set<String>? = nil) {
         self.keepOriginalSpacing = keepOriginalSpacing
+        self.isForward = isForward
+        self.inlineContentIDs = inlineContentIDs
         self.allowRemoteImages = allowRemoteImages
         self.colorOverride = colorOverride
         self.textFormat = textFormat
@@ -63,7 +67,7 @@ public struct RenderCacheKey: Sendable, Hashable {
         }
         return "\(message.account.rawValue)-\(message.rowID)-v\(sanitizerVersion)-\(String(themeFingerprint, radix: 16))-"
             + "\(appearance.rawValue)-\(emailColors.rawValue)-\(context.allowRemoteImages ? "img" : "noimg")-\(override)-\(format)"
-            + (context.keepOriginalSpacing ? "-orig" : "")
+            + (context.keepOriginalSpacing ? "-orig" : "") + (context.isForward ? "-fwd" : "")
     }
 }
 
@@ -106,6 +110,8 @@ public struct MessageRenderer: Sendable {
             options.allowRemoteImages = context.allowRemoteImages
             options.mode = .reader
             options.trimBlankSpace = !context.keepOriginalSpacing
+            options.isForward = context.isForward
+            options.inlineContentIDs = context.inlineContentIDs
             let colors = ColorContext(theme: theme, appearance: appearance, emailColors: emailColors,
                                       override: context.colorOverride)
             let sanitized = HTMLSanitizer.sanitize(html, options: options, colors: colors)

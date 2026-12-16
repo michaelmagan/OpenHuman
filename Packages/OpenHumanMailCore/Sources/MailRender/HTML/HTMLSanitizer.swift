@@ -13,10 +13,17 @@ public struct SanitizerOptions: Sendable, Hashable {
     public var limits: RenderLimits
     public var mode: Mode
     public var trimBlankSpace: Bool
+    // The message is a forward, so the first reply-style header starts the forwarded mail instead of quoted history
+    public var isForward: Bool
+    // The Content-IDs of the message's parts; a cid: picture outside this set shows its alt text. nil when unknown
+    public var inlineContentIDs: Set<String>?
 
     public init(allowRemoteImages: Bool = false, trackerHosts: Set<String> = TrackerList.hosts,
-                limits: RenderLimits = .default, mode: Mode = .reader, trimBlankSpace: Bool = true) {
+                limits: RenderLimits = .default, mode: Mode = .reader, trimBlankSpace: Bool = true,
+                isForward: Bool = false, inlineContentIDs: Set<String>? = nil) {
         self.trimBlankSpace = trimBlankSpace
+        self.isForward = isForward
+        self.inlineContentIDs = inlineContentIDs
         self.allowRemoteImages = allowRemoteImages
         self.trackerHosts = trackerHosts
         self.limits = limits
@@ -276,6 +283,8 @@ public enum HTMLSanitizer {
         static let maxDepth = 512
         var seenVisible = false
         var contentSeen = false
+        var forwardHeaderPassed = false
+        let knownInlineIDs: Set<String>?
         var decoratedClasses = Set<String>()
         var openLinks: [OpenLink] = []
         var pendingLinkHref: String?
@@ -286,6 +295,12 @@ public enum HTMLSanitizer {
         init(options: SanitizerOptions, purpose: Purpose = .html) {
             self.options = options
             self.purpose = purpose
+            knownInlineIDs = options.inlineContentIDs.map { Set($0.map { InlineParts.normalize($0).lowercased() }) }
+        }
+
+        func isUnknownInlinePart(_ url: String) -> Bool {
+            guard let known = knownInlineIDs, let id = InlineParts.contentID(fromString: url) else { return false }
+            return !known.contains(id.lowercased())
         }
 
         mutating func collectHead(_ head: Element) {
@@ -480,6 +495,10 @@ public enum HTMLSanitizer {
                     emitBlockedImageAlt(attrs["alt"])
                     return
                 }
+                if options.mode == .reader, case .allow(let url) = decision, isUnknownInlinePart(url) {
+                    emitBlockedImageAlt(attrs["alt"])
+                    return
+                }
                 if purpose == .html { source = ImageSource(decision: decision, isTracker: isTracker) }
                 contentSeen = true
             }
@@ -495,7 +514,8 @@ public enum HTMLSanitizer {
             // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment
             var insideQuote = frame.insideQuote
             if options.mode == .reader, !insideQuote, contentSeen, isRestFoldMarker(element, tag: tag, attrs: attrs),
-               frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true {
+               frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true,
+               !passForwardHeader() {
                 quoted = true
                 ops.append(.raw(Self.detailsOpen(signature: false)))
                 stack[top].foldOpen = true
@@ -532,6 +552,15 @@ public enum HTMLSanitizer {
             stack.append(Frame(children: element.getChildNodes(), closeTag: tag, insideQuote: insideQuote || wrap,
                                wrappedInDetails: wrap, depth: frame.depth + 1, element: index, parentTag: tag,
                                insideKeptBlank: frame.insideKeptBlank || keptBlank))
+        }
+
+        // Why: in a forward the first header starts the forwarded mail. Header markers that follow it before any text
+        // (Outlook writes `appendonsend`, a rule and `divRplyFwdMsg` together) belong to the same header
+        mutating func passForwardHeader() -> Bool {
+            guard options.isForward, !forwardHeaderPassed else { return false }
+            forwardHeaderPassed = true
+            contentSeen = false
+            return true
         }
 
         mutating func emitBlockedImageAlt(_ alt: String) {
@@ -846,6 +875,7 @@ public enum HTMLSanitizer {
             let decision = known?.decision ?? URLPolicy.classify(value, context: options.mode == .compose ? .composeImage : .image)
             switch decision {
             case .allow(let url):
+                if options.mode == .reader, isUnknownInlinePart(url) { return nil }
                 if let id = InlineParts.contentID(fromString: url), inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
                 return url
             case .remote(let url):

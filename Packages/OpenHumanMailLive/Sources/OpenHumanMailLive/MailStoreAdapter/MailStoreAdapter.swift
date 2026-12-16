@@ -404,7 +404,7 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                     AttachmentInfo(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
                                    contentID: $0.contentID, isInline: $0.isInline)
                 },
-                hasCalendarInvite: item.hasCalendarInvite)
+                hasCalendarInvite: item.hasCalendarInvite, subject: item.subject)
         }
         // Why: a draft's Gmail message is left out above; the reader shows the draft itself from its row
         return ConversationDetail(id: threadKey, subject: detail.thread.subject, messages: messages,

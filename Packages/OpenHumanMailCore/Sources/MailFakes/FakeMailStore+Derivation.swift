@@ -70,7 +70,8 @@ extension State {
             let summary = m.summary.isUnread == labels.contains(FakeLabels.unread) ? m.summary : MessageSummary(
                 id: m.summary.id, from: m.summary.from, to: m.summary.to, cc: m.summary.cc, bcc: m.summary.bcc,
                 date: m.summary.date, snippet: m.summary.snippet, isUnread: labels.contains(FakeLabels.unread),
-                attachments: m.summary.attachments, hasCalendarInvite: m.summary.hasCalendarInvite)
+                attachments: m.summary.attachments, hasCalendarInvite: m.summary.hasCalendarInvite,
+                subject: m.summary.subject)
             return FakeAggregator.MessageView(summary: summary, labels: labels, isFromMe: m.isFromMe)
         }
     }

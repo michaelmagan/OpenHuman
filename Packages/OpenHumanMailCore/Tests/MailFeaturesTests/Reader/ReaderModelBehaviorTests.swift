@@ -296,7 +296,8 @@ struct ReaderModelBehaviorTests {
         let renderer = queue.renderer
         for m in next.messages {
             let content = try #require(bodies[m.id])
-            await eventuallyAsync { await queue.isCached(content, for: m.id, context: RenderContext(), renderer: renderer) }
+            let context = RenderContext(inlineContentIDs: Set(m.attachments.compactMap(\.contentID)))
+            await eventuallyAsync { await queue.isCached(content, for: m.id, context: context, renderer: renderer) }
         }
     }
 
