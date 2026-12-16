@@ -11,6 +11,12 @@ extension MailEngine {
                          origin: DraftOrigin, initial: DraftContent? = nil,
                          carriesQuote: Bool = false) async throws -> NewDraft {
         try checkMailWrite([account], what: "newDraft")
+        var replyTo = replyTo
+        // Why: a kept draft usually exists because its conversation was deleted forever elsewhere, which removes the
+        // original too. The kept text is saved without threading rather than not at all
+        if carriesQuote, let original = replyTo, try store.message(account: account, gmailMessageID: original) == nil {
+            replyTo = nil
+        }
         let skeleton = try await replySkeleton(account: account, mode: mode, replyTo: replyTo)
         let forwarded = carriesQuote ? [] : try forwardedAttachments(account: account, mode: mode, replyTo: replyTo,
                                                                      quotedHTML: skeleton?.quotedHTML)

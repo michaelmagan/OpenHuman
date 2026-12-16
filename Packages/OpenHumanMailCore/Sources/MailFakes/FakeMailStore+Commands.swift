@@ -42,7 +42,16 @@ extension FakeMailStore {
         let now = self.now
         return try mutate { s in
             try checkWritable(&s)
-            var (fields, thread, replyTo) = try s.skeleton(input)
+            let skeleton: (fields: DraftFields, thread: ThreadKey?, replyTo: GmailMessageID?)
+            do {
+                skeleton = try s.skeleton(input)
+            } catch MailPortError.notFound(let what) where input.carriesQuote && what == "the message to reply to" {
+                // As the engine does: a kept draft whose original is gone is saved without threading
+                var unthreaded = input
+                unthreaded.mode = .new
+                skeleton = try s.skeleton(unthreaded)
+            }
+            var (fields, thread, replyTo) = skeleton
             if let content = input.content {
                 if input.carriesQuote {
                     let from = content.from ?? fields.from

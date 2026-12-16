@@ -291,6 +291,37 @@ import Testing
         await engine.stop()
     }
 
+    @Test func aKeptDraftWhoseOriginalWasDeletedForeverIsSavedWithoutThreadingAndSends() async throws {
+        let h = try await EngineHarness()
+        let (_, newest) = try await conversation(h)
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let first = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user)
+        let quote = try #require(first.skeleton).quotedHTML
+
+        // Deleted forever elsewhere: the original is gone from the store before the composer keeps its text
+        _ = try h.store.deleteMessages([newest], account: h.account, historyID: HistoryID(1))
+        #expect(try h.store.message(account: h.account, gmailMessageID: newest) == nil)
+        let whole = DraftContent(to: [EmailAddress(email: "carol@example.com")], cc: [], bcc: [], subject: "Re: kept",
+                                 bodyHTML: "<p>Kept words</p>" + quote, bodyText: "Kept words", attachments: [])
+        let kept = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user,
+                                             initial: whole, carriesQuote: true)
+        let draft = try #require(try h.store.draft(kept.id))
+        #expect(draft.content.bodyHTML == whole.bodyHTML, "the kept text is stored")
+        #expect(draft.replyToMessageID == nil && draft.extraHeaders["In-Reply-To"] == nil, "only the threading is lost")
+        let outgoing = try await DrainContext(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+            .message(for: draft)
+        let raw = String(decoding: try outgoing.raw(forSend: true), as: UTF8.self)
+        #expect(raw.contains("Subject: Re: kept") && !raw.contains("In-Reply-To:"), "and it can be sent")
+
+        // A new reply to a message that no longer exists still fails rather than losing its original silently
+        await #expect(throws: (any Error).self) {
+            _ = try await engine.newDraft(account: h.account, mode: .reply, replyTo: newest, origin: .user)
+        }
+        await engine.stop()
+    }
+
     @Test func aDraftsGmailOnlyPartsAreReadForAKeptCopy() async throws {
         let h = try await EngineHarness()
         let file = FakeGmailAttachment(filename: "plan.pdf", mimeType: "application/pdf",

@@ -245,4 +245,68 @@ import Testing
                 "the kept forward can still fetch the original's files")
         #expect(row.fields.attachments == [forwarded])
     }
+
+    @Test func aKeptReplyWhoseConversationWasDeletedForeverIsStillSavedAndSendable() async throws {
+        let f = ComposeFixture()
+        let (first, old) = try await reply(f)
+        let thread = try #require(await f.draftRow(old)?.thread)
+        let session = try await reopened(f, first, old)
+        session.updateBody(doc("More words"))
+        await session.settle()
+
+        // Deleted forever elsewhere: the original goes with the conversation, and its drafts with it
+        session.stopObserving()
+        f.store.removeThreads([thread])
+        try? FileManager.default.removeItem(at: f.stagingDirectory.url.appendingPathComponent(old.rawValue))
+        session.updateBody(doc("Second thoughts"))
+        let row = try await keptDraft(f, session, leaving: old)
+        #expect(row.fields.bodyHTML.contains("Second thoughts"), "the text is stored, only without its thread")
+        #expect(row.thread == nil && QuoteSplit.quoteBlockCount(row.fields.bodyHTML) == 1)
+
+        #expect(await f.run(.send, in: session))
+        #expect(f.recorder.calls.contains("send") && f.compose.heldSendCount == 1)
+    }
+
+    @Test func dropsAreCountedPerFileSoOneOfTwoSameNamedPartsStillStops() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        let source = TemporaryDirectory("oh-keep-edits-same-name", isDirectory: true)
+        try FileManager.default.createDirectory(at: source.url, withIntermediateDirectories: true)
+        let file = source.url.appendingPathComponent("from-gmail.pdf")
+        try Self.pdf.write(to: file)
+        session.attach([file])
+        session.attachments += [Self.gmailFile]
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        #expect(await f.run(.send, in: session))
+        #expect(!f.recorder.calls.contains("send"), "the kept file has the same name, but the dropped one is still missing")
+        #expect(session.attachments.map(\.filename) == ["from-gmail.pdf"])
+        #expect(session.notice?.text.contains("from-gmail.pdf") == true)
+    }
+
+    @Test func aKeepWhileTheWindowClosesKeepsTheMissingFilesSoTheSendFailsLoudly() async throws {
+        let f = ComposeFixture()
+        let (session, old) = try await reply(f)
+        let ghost = DraftAttachmentInfo(localPath: "Drafts/\(old.rawValue)/ghost.pdf", filename: "ghost.pdf",
+                                        mimeType: "application/pdf", size: 3)
+        session.attachments += [ghost, Self.gmailFile]
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        f.compose.close(session)
+        await f.compose.settle()
+
+        // No window shows a notice now, so nothing is dropped: a send from anywhere fails and names the files
+        let fresh = try #require(session.draftKey)
+        #expect(fresh != old)
+        let row = try #require(await f.draftRow(fresh))
+        #expect(row.fields.bodyHTML.contains("Second thoughts"))
+        #expect(row.fields.attachments.map(\.filename).sorted() == ["from-gmail.pdf", "ghost.pdf"])
+        #expect(row.fields.attachments.contains(Self.gmailFile), "the Gmail-only part keeps its reference")
+    }
 }

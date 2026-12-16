@@ -256,8 +256,13 @@ public final class ComposeSession: Identifiable {
     // How many times this window kept its text as a new draft; a send that sees it change stops, because the message
     // on screen is no longer the one the user pressed Send on
     @ObservationIgnored private(set) var keepCount = 0
-    // Files a kept draft lost that no send has stopped for yet
+    // Files a kept draft lost that no send has stopped for yet, in order, and how many files of each name the draft
+    // still had right after the drop; a file of that name attached since counts as attached again
     @ObservationIgnored private var unacknowledgedDrops: [String] = []
+    @ObservationIgnored private var dropBaseline: [String: Int] = [:]
+    // Why: the gone draft's recovery record holds this window's text until the kept draft is first stored; a kept draft
+    // that can't be created would otherwise leave the text nowhere but on screen
+    @ObservationIgnored private var keptRecovery: (key: DraftKey, version: Int)?
 
     init(account: Account, mode: DraftMode, thread: ThreadKey?, placement: Placement, from: (FromIdentity, FromReason),
          services: ComposeServices) {
@@ -787,6 +792,10 @@ public final class ComposeSession: Identifiable {
                 draftKey = created.key
                 version = created.version
                 savedFields = fields
+                if let kept = keptRecovery {
+                    keptRecovery = nil
+                    services.recovery.remove(kept.key)
+                }
                 services.draftOpened(created.key)
                 startObserving(created.key)
             }
@@ -817,9 +826,18 @@ public final class ComposeSession: Identifiable {
             return await saveAfterConflict(force: force, retry: conflictRetry)
         } catch {
             dirty = true
+            keepKeptTextRecoverable()
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
+    }
+
+    /// A kept draft that could not be stored yet: its text goes into the gone draft's recovery record, so closing the
+    /// window or quitting never loses it.
+    private func keepKeptTextRecoverable() {
+        guard draftKey == nil, let kept = keptRecovery else { return }
+        writeRecovery(DraftRecoveryRecord(draftID: kept.key.rawValue, version: kept.version, document: document,
+                                          quotedText: quotedText, includeSignature: includesSignature))
     }
 
     // Why: the stored draft moved on while this window had unsaved changes. What is typed here is never replaced by the
@@ -827,6 +845,7 @@ public final class ComposeSession: Identifiable {
     private func saveAfterConflict(force: Bool, retry: Int) async -> Bool {
         dirty = true
         guard let key = draftKey else {
+            keepKeptTextRecoverable()
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
@@ -870,7 +889,9 @@ public final class ComposeSession: Identifiable {
         goneDuringSave = false
         observeTask?.cancel()
         observeTask = nil
-        services.recovery.remove(gone)
+        // The gone draft's record is removed once the kept draft is stored, not before
+        if let previous = keptRecovery, previous.key != gone { services.recovery.remove(previous.key) }
+        keptRecovery = (gone, version ?? 0)
         lastRecoveryRecord = nil
         draftKey = nil
         version = nil
@@ -889,7 +910,7 @@ public final class ComposeSession: Identifiable {
         keptAsNewDraft = true
         keepCount += 1
         keptMissing = takeOverFiles()
-        unacknowledgedDrops += keptMissing
+        noteDrops(keptMissing)
         keptFrom = attachments.contains(where: Self.isGmailOnly) ? gone : nil
         notice = Notice(.info, sent
             ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
@@ -900,13 +921,25 @@ public final class ComposeSession: Identifiable {
     /// Names the attachments a kept draft lost that no send has stopped for yet, once: the send that gets this notice
     /// stops, and the next one goes ahead without them. Files attached again since are left out.
     func takeDroppedAttachmentsNotice(scheduling: Bool) -> Notice? {
-        let names = unacknowledgedDrops.filter { name in !attachments.contains { $0.filename == name } }
+        var names: [String] = []
+        var seen = Set<String>()
+        for name in unacknowledgedDrops where seen.insert(name).inserted {
+            let dropped = unacknowledgedDrops.filter { $0 == name }.count
+            let attachedAgain = max(0, attachments.filter { $0.filename == name }.count - (dropBaseline[name] ?? 0))
+            names += Array(repeating: name, count: max(0, dropped - attachedAgain))
+        }
         unacknowledgedDrops = []
+        dropBaseline = [:]
         guard !names.isEmpty else { return nil }
         let list = names.joined(separator: ", ")
         return Notice(.error, scheduling
             ? String(localized: "Not scheduled. These attachments couldn't be kept: \(list). Attach them again, or schedule again to send without them.")
             : String(localized: "Not sent. These attachments couldn't be kept: \(list). Attach them again, or press ⌘↵ again to send without them."))
+    }
+
+    private func noteDrops(_ names: [String]) {
+        unacknowledgedDrops += names
+        for name in Set(names) { dropBaseline[name] = attachments.filter { $0.filename == name }.count }
     }
 
     static func missingFilesNotice(_ names: [String]) -> Notice {
@@ -991,7 +1024,13 @@ public final class ComposeSession: Identifiable {
                 }
                 let copy = fileCopies[path] ?? (try? services.staging.stage(file, draft: id.uuidString).localPath)
                 guard let copy else {
-                    missing.append(attachment.filename)
+                    // Why: kept while the window closes, nobody would see the notice; the stale reference makes any
+                    // later send of the kept draft fail and name the file instead of going out without it
+                    if savingOnClose {
+                        kept.append(attachment)
+                    } else {
+                        missing.append(attachment.filename)
+                    }
                     continue
                 }
                 adoptedCopies.insert(copy)
@@ -1017,6 +1056,8 @@ public final class ComposeSession: Identifiable {
         let kept = attachments.compactMap { attachment -> DraftAttachmentInfo? in
             guard Self.isGmailOnly(attachment) else { return attachment }
             guard let copy = takeRemoteCopy(attachment) else {
+                // As in `takeOverFiles`: closing, the part stays and a later send fails naming it
+                if savingOnClose { return attachment }
                 missing.append(attachment.filename)
                 return nil
             }
@@ -1026,7 +1067,7 @@ public final class ComposeSession: Identifiable {
         }
         if kept != attachments { attachments = kept }
         if missing.count > keptMissing.count {
-            unacknowledgedDrops += missing.dropFirst(keptMissing.count)
+            noteDrops(Array(missing.dropFirst(keptMissing.count)))
             notice = Self.missingFilesNotice(missing)
         }
         keptMissing = []
