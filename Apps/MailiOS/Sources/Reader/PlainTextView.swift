@@ -8,6 +8,8 @@ struct PlainTextView: UIViewRepresentable {
     let text: NSAttributedString
     var register: (UITextView) -> Void = { _ in }
     var unregister: (UITextView) -> Void = { _ in }
+    /// Called with a tapped link; the text view never opens URLs itself.
+    var follow: (URL) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -23,12 +25,15 @@ struct PlainTextView: UIViewRepresentable {
         view.isFindInteractionEnabled = true
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         context.coordinator.unregister = unregister
+        context.coordinator.follow = follow
+        view.delegate = context.coordinator
         register(view)
         return view
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.unregister = unregister
+        context.coordinator.follow = follow
         if !view.attributedText.isEqual(to: text) { view.attributedText = text }
     }
 
@@ -42,8 +47,15 @@ struct PlainTextView: UIViewRepresentable {
         coordinator.unregister(view)
     }
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UITextViewDelegate {
         var unregister: (UITextView) -> Void = { _ in }
+        var follow: (URL) -> Void = { _ in }
+
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem,
+                      defaultAction: UIAction) -> UIAction? {
+            guard case .link(let url) = textItem.content else { return defaultAction }
+            return UIAction { [weak self] _ in self?.follow(url) }
+        }
     }
 }
 

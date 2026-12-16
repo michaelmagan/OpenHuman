@@ -145,6 +145,7 @@ struct MessageBody: View {
                 .foregroundStyle(theme.textSecondary)
         case .rendered(.plain(let document)):
             PlainMessageText(layout: PlainTextLayout(document), showsFolded: message.quotesExpanded,
+                             follow: { phone.follow($0, in: nil) },
                              register: { find.register($0, for: key) }, unregister: { find.unregister($0, for: key) }) {
                 reader.toggleQuotedText(key)
             }
@@ -172,6 +173,7 @@ struct MessageBody: View {
 struct PlainMessageText: View {
     let layout: PlainTextLayout
     let showsFolded: Bool
+    var follow: (URL) -> Void = { _ in }
     var register: (UITextView) -> Void = { _ in }
     var unregister: (UITextView) -> Void = { _ in }
     let toggleFolded: () -> Void
@@ -180,7 +182,7 @@ struct PlainMessageText: View {
     var body: some View {
         let end = showsFolded ? layout.lines.count : (layout.foldStart ?? layout.lines.count)
         VStack(alignment: .leading, spacing: theme.tokens.space2) {
-            PlainTextView(text: text(layout.lines[0..<end]), register: register, unregister: unregister)
+            PlainTextView(text: text(layout.lines[0..<end]), register: register, unregister: unregister, follow: follow)
             if layout.foldStart != nil, !showsFolded {
                 Button(action: toggleFolded) {
                     Image(systemName: "ellipsis")
@@ -196,16 +198,33 @@ struct PlainMessageText: View {
     }
 
     private func text(_ lines: ArraySlice<PlainTextLayout.Line>) -> NSAttributedString {
-        let font = theme.tokens.typeBody.scaledUIFont
+        Self.attributed(lines, font: theme.tokens.typeBody.scaledUIFont,
+                        colors: Colors(body: UIColor(theme.textPrimary), quote: UIColor(theme.textSecondary),
+                                       signature: UIColor(theme.textTertiary),
+                                       link: UIColor(theme.tokens.component.link.text.color)))
+    }
+
+    struct Colors {
+        let body: UIColor
+        let quote: UIColor
+        let signature: UIColor
+        let link: UIColor
+    }
+
+    /// The lines joined with newlines, with tappable links (http, https and mailto) in every line.
+    static func attributed(_ lines: ArraySlice<PlainTextLayout.Line>, font: UIFont, colors: Colors) -> NSAttributedString {
         let out = NSMutableAttributedString()
         for (index, line) in lines.enumerated() {
-            let color: Color = switch line.role {
-            case .body: theme.textPrimary
-            case .quote: theme.textSecondary
-            case .signature: theme.textTertiary
+            let color: UIColor = switch line.role {
+            case .body: colors.body
+            case .quote: colors.quote
+            case .signature: colors.signature
             }
             out.append(NSAttributedString(string: (index == 0 ? "" : "\n") + line.text,
-                                          attributes: [.font: font, .foregroundColor: UIColor(color)]))
+                                          attributes: [.font: font, .foregroundColor: color]))
+        }
+        for link in PlainTextLinks.detect(in: out.string) where NSMaxRange(link.range) <= out.length {
+            out.addAttributes([.link: link.url, .foregroundColor: colors.link], range: link.range)
         }
         return out
     }
