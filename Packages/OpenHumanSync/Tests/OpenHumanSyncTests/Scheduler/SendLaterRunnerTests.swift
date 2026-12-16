@@ -202,6 +202,36 @@ import Testing
         #expect(try h.store.draft(id)?.state == .sending)
     }
 
+    @Test func theEngineHoldsADueDraftOpenInAComposerAndSendsItWhenTheComposerCloses() async throws {
+        let h = try await EngineHarness()
+        let sendAt = h.clock.now.addingTimeInterval(600)
+        let gmailDraft = try await scheduleOnServer(h, at: sendAt)
+        let openDrafts = OpenDraftRegistry()
+        let engine = h.engine()
+        await engine.setTestSeams(jitter: .zero, openDrafts: openDrafts)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let id = try #require(try await engine.fetchDraft(account: h.account, gmailDraftID: GmailDraftID(gmailDraft)))
+        let scheduler = try #require(await engine.scheduler(for: h.account))
+        openDrafts.opened(id)
+
+        h.clock.advance(to: sendAt.addingTimeInterval(1))
+        try await eventually("a pass after the send time kept it waiting") {
+            guard let next = await scheduler.nextFire else { return false }
+            return next > sendAt
+        }
+        #expect(try sendOps(h, id).isEmpty, "held while a composer has it open")
+        #expect(try h.store.draft(id)?.state == .scheduled)
+
+        openDrafts.closed(id)
+        try await eventually("queued once the composer closed, without waiting for the retry") {
+            try !sendOps(h, id).isEmpty
+        }
+        try await eventually("sent") { try h.store.draft(id)?.state == .sent }
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        await engine.stop()
+    }
+
     @Test func aComposerLeftOpenWithNoNewSaveStopsHoldingTheSendAfterTheGrace() async throws {
         let h = try await EngineHarness()
         let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)

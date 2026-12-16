@@ -341,6 +341,7 @@ public final class ComposeManager: ActionPresenting {
         // The editor may be gone before the save below reads the body
         session.syncBody()
         sessions.remove(at: index)
+        session.savingOnClose = true
         session.isOpen = false
         session.closeSnippetPicker()
         session.dropMentionUndo()
@@ -352,7 +353,10 @@ public final class ComposeManager: ActionPresenting {
         let recovery = self.recovery
         track(Task {
             await session.settle()
-            defer { session.stopObserving() }
+            defer {
+                session.stopObserving()
+                session.savingOnClose = false
+            }
             guard session.canPersist, let commands else { return }
             if session.mode != .new, !session.hasUserEdits, !session.resumed, let key = session.draftKey {
                 session.expectsDraftGone = true
