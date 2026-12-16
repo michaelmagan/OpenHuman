@@ -236,6 +236,17 @@ private func message(_ id: Int64, from: String, to: [String], cc: [String] = [],
         #expect(field.suggestions.count == 2, "typing again looks people up again")
     }
 
+    // A lookup that stays suspended until its task is cancelled; nothing ever releases it otherwise
+    private final class HeldLookup: Sendable {
+        private let stream: AsyncStream<Void>
+        private let continuation: AsyncStream<Void>.Continuation
+        init() { (stream, continuation) = AsyncStream<Void>.makeStream() }
+        func wait() async {
+            for await _ in stream {}
+            continuation.finish()
+        }
+    }
+
     private static let contacts = [
         EmailAddress(name: "John Other", email: "john@other.example"),
         EmailAddress(name: "Jo Acme", email: "jo@acme.example.com"),
@@ -244,7 +255,7 @@ private func message(_ id: Int64, from: String, to: [String], cc: [String] = [],
 
     // Answers "jo" at once; longer lookups wait until cancelled, like a store read that hasn't returned yet
     private static func slowAfterFirst(_ prefix: String) async -> [EmailAddress] {
-        if prefix != "jo" { try? await Task.sleep(for: .seconds(600)) }
+        if prefix != "jo" { await HeldLookup().wait() }
         return contacts.filter { RecipientFieldModel.matches($0, prefix: prefix) }
     }
 
