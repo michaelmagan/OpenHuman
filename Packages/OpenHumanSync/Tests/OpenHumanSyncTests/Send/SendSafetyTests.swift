@@ -380,7 +380,7 @@ import Testing
     // MARK: Waiting after a send that may have reached Gmail
 
     @Test(.timeLimit(.minutes(1))) func aSendRequeuedAfterItsOwnerStoppedMidSendIsNotSentAgainBeforeTheWait() async throws {
-        let h = try await WriteHarness(clock: sendClock())
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
         let probe = ProbeGmail(h.gmail)
         let id = try h.newDraft()
         try await h.upload(id, drainer: h.drainer(api: h.gmail))
@@ -391,9 +391,19 @@ import Testing
         let pass = Task { await stopped.drainOnce() }
         try await eventually("drafts.send issued") { gate.reached }
 
-        #expect(try h.store.requeueStaleInFlight(account: h.account, claimedBefore: h.clock.now.addingTimeInterval(1)) == 1)
+        // The claimer is a process this store cannot see: while its drafts.send may still run, the send stays its own
+        #expect(try h.store.requeueStaleInFlight(account: h.account, claimedBefore: h.clock.now.addingTimeInterval(1)) == 0)
         let next = OperationDrainer(account: h.account, store: h.store, api: h.gmail, clock: h.clock, storeClock: h.clock,
                                     ownerID: "next-owner")
+        #expect(await next.drainOnce().claimed == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.status == .inFlight)
+
+        // Once the lease has run out, the claimer is taken for gone; the requeued send still waits before it looks
+        let aged = Int64((MailStore.sendCallLease + 1) * 1000)
+        try executeOnStoreFile(h, """
+            UPDATE pending_operations SET updated_at = updated_at - \(aged) WHERE op_id = \(receipt.sendOperationID.rawValue)
+            """)
+        #expect(try h.store.requeueStaleInFlight(account: h.account, claimedBefore: h.clock.now.addingTimeInterval(1)) == 1)
         #expect(await next.drainOnce().released == 1)
         h.instant.advance(by: .seconds(SendPipeline.settleDelay / 2))
         #expect(await next.drainOnce().claimed == 0)
@@ -408,8 +418,26 @@ import Testing
         #expect(try h.draft(id).state == .sent)
     }
 
-    @Test func theWaitAfterASendThatMayHaveReachedGmailOutlastsTheSendItself() {
-        #expect(SendPipeline.settleDelay >= GmailClient.sendDraftTimeout.timeInterval + 60)
+    // A 429 with the longest Retry-After, or a call cut off at the transport's hard cap, still ends inside the lease
+    @Test func theRequeueLeaseOutlastsTheLongestDraftsSendCall() throws {
+        let cap = GmailClient.sendDraftTimeout.timeInterval * 4
+        #expect(GmailClient.sendDraftMaxDuration(policy: .background) >= 7 * cap + 6 * 300)
+        #expect(MailStore.sendCallLease >= GmailClient.sendDraftDurationLimit + SendPipeline.settleMargin)
+        let standard = GmailClient.boundedForSendDraft(.background)
+        #expect(standard.maxAttempts == RetryPolicy.background.maxAttempts
+                && standard.maxRetryAfter == RetryPolicy.background.maxRetryAfter, "the default policy is not cut down")
+
+        // A configured policy that could outrun the lease is cut down to fit it
+        let long = RetryPolicy(maxAttempts: 20, baseDelay: .seconds(1), maxDelay: .seconds(64), maxRetryAfter: .seconds(3_600))
+        #expect(GmailClient.sendDraftMaxDuration(policy: long) > GmailClient.sendDraftDurationLimit)
+        let bounded = GmailClient.boundedForSendDraft(long)
+        #expect(GmailClient.sendDraftMaxDuration(policy: bounded) <= GmailClient.sendDraftDurationLimit)
+        #expect(bounded.maxAttempts >= 1)
+        let client = GmailClient(accountEmail: "me@example.com", tokens: StaticTokenProvider(),
+                                 transport: FakeGmailTransport(FakeGmail(clock: sendClock(), startDate: mailStart)),
+                                 config: GmailClientConfig(retryBackground: long, userAgent: "OpenHumanMail/test"),
+                                 clock: sendClock(), metrics: nil)
+        #expect(client.sendDraftMaxDuration <= GmailClient.sendDraftDurationLimit)
     }
 
     // MARK: Rebuilding for a fresh Date
@@ -571,5 +599,114 @@ import Testing
         let sent = try #require(try await h.sentOnGmail().first)
         #expect(date(try await h.rawOnGmail(sent)) == date(upload), "the rebuilt copy, dated when it was sent, went out")
         #expect(try h.draft(id).state == .sent)
+    }
+
+    // MARK: Follow-ups: history after cleanup, late copies after our own send, Send again after a missing copy
+
+    @Test func anEditKeptAfterAnEarlierVersionWentOutIsStillNotMarkedSentOnceOldRecordsAreCleanedUp() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe, events: events)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        let first = try await sendUntilUnconfirmed(h, probe, drainer, id)
+        let sends = await h.gmail.callCount(.sendDraft)
+
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+        let second = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(second)
+        try await drain(h, drainer, until: second.sendOperationID)
+        #expect(try h.store.operation(second.sendOperationID)?.lastErrorCode == "earlier_version_sent")
+
+        // Eight days later the cleanup runs; the draft is neither sent nor discarded, so its send records stay
+        try h.store.garbageCollectOperations(now: Date().addingTimeInterval(8 * 86_400))
+        #expect(try h.store.operation(first.sendOperationID)?.status == .cancelled, "kept, but no longer a failure")
+        #expect(try h.store.operation(second.sendOperationID)?.status == .cancelled)
+
+        let retry = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(retry)
+        try await drain(h, drainer, until: retry.sendOperationID)
+
+        #expect(try h.store.operation(retry.sendOperationID)?.lastErrorCode == "earlier_version_sent")
+        #expect(await h.gmail.callCount(.sendDraft) == sends)
+        #expect(try await h.sentOnGmail().count == 1)
+        let kept = try h.draft(id)
+        #expect(kept.state == .failed && kept.lastError == MailStore.earlierVersionSentError)
+        #expect(kept.content.bodyHTML == edited.bodyHTML, "the edits are kept")
+        #expect(events.sent.isEmpty, "no draft is marked sent with text that never went out")
+    }
+
+    @Test func aLateCopyOfAnEarlierVersionFoundAfterThisSendsOwnTryIsNotTakenAsThisSendsCopy() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe, events: events)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        _ = try await sendUntilUnconfirmed(h, probe, drainer, id)
+        let sends = await h.gmail.callCount(.sendDraft)
+
+        // The edit's first look misses the earlier copy; its drafts.send fails without sending
+        probe.hideSentCopies(true)
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        await h.gmail.failNext(.sendDraft, with: .server(status: 503, message: nil))
+        h.advancePast(again)
+        await drainer.drainOnce()
+        #expect(await h.gmail.callCount(.sendDraft) == sends + 1)
+        #expect(try h.store.operation(again.sendOperationID)?.status == .pending)
+        #expect(try h.store.sendProgress(again.sendOperationID).issuedAt != nil)
+
+        // The earlier copy shows up while the edited Gmail draft is still there
+        probe.hideSentCopies(false)
+        try await drain(h, drainer, until: again.sendOperationID)
+
+        #expect(try h.store.operation(again.sendOperationID)?.lastErrorCode == "earlier_version_sent")
+        #expect(await h.gmail.callCount(.sendDraft) == sends + 1, "nothing was sent after the copy turned up")
+        #expect(try await h.sentOnGmail().count == 1)
+        let kept = try h.draft(id)
+        // This send's own try may have gone out, so the user is not told the changes were not sent
+        #expect(kept.state == .failed && kept.lastError == MailStore.thisOrEarlierVersionSentError)
+        #expect(kept.content.bodyHTML == edited.bodyHTML)
+        let gmailDraft = try #require(kept.gmailDraftID)
+        #expect(try await h.gmailDraftIDs().contains(gmailDraft.rawValue), "the edited version stays in Gmail Drafts")
+        #expect(events.sent.isEmpty)
+        try await h.syncer.refreshDrafts()
+        #expect(try h.draft(id).state == .failed, "the drafts sweep keeps the text")
+    }
+
+    @Test func sendAgainAfterTheSentCopyWentMissingCreatesTheDraftAgainAndSendsOnce() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let gmailDraftID = try #require(try await h.upload(id, drainer: drainer).gmailDraftID).rawValue
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        // The send times out before Gmail takes it, then the Gmail draft is deleted elsewhere
+        await h.gmail.failNext(.sendDraft, with: .transport(.timedOut))
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().retried == 1)
+        try await h.gmail.deleteDraft(id: gmailDraftID)
+        try await drain(h, drainer, until: receipt.sendOperationID)
+
+        let missing = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(missing.status == .failed && missing.lastErrorCode == "sent_copy_missing")
+        #expect(try h.store.sendProgress(receipt.sendOperationID).emptyLooks == OperationDrainer.maxSendAttempts)
+        #expect(try h.draft(id).lastError == MailStore.sentCopyMissingSendError)
+        #expect(try await h.sentOnGmail().isEmpty)
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let carried = try h.store.sendProgress(again.sendOperationID)
+        #expect(carried.recreateGoneDraft && carried.emptyLooks == 0, "the new send does not inherit the old looks")
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+
+        #expect(try h.store.operation(again.sendOperationID)?.status == .succeeded)
+        #expect(await h.gmail.callCount(.createDraft) == 2, "the Gmail draft was created again")
+        #expect(await h.gmail.callCount(.sendDraft) == 2, "the timed-out try and one real send")
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(try h.draft(id).state == .sent)
+        #expect(events.sent.map(\.0) == [id])
     }
 }

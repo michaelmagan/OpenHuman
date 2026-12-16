@@ -201,9 +201,14 @@ extension MailStore {
     // The error a send is failed with when Gmail took the draft after a send, but no sent copy turned up
     public static let sentCopyMissingSendError =
         "Gmail took this draft for sending, but no sent copy turned up, so it may not have been sent. Check Sent before sending it again."
-    // The error a send is failed with when an earlier version of the draft was already sent; the edits stay here
+    // The error a send that never issued a drafts.send is failed with when an earlier version of the draft was
+    // already sent; the edits stay here
     public static let earlierVersionSentError =
-        "An earlier version of this message was already sent, so this one was not. Your changes are kept here. Check Sent, then copy them into a new message if they still need to go out."
+        "An earlier version of this message was already sent, and your changes were not. They are kept here. Check Sent before sending them."
+    // The same, after this send issued a drafts.send of its own: its copy may be the one found, so the user is not
+    // told the changes were not sent
+    public static let thisOrEarlierVersionSentError =
+        "This message or an earlier version of it may already have been sent. Check Sent before doing anything else."
 
     // The Gmail draft is gone after a send: "Send again" looks for a sent copy once more, then creates it again
     public static func isGmailDraftGoneError(_ error: String?) -> Bool {
@@ -213,6 +218,7 @@ extension MailStore {
     // A failed send whose text may be the only copy left: the drafts sweep keeps it even when its Gmail draft is gone
     public static func isKeptAfterFailedSendError(_ error: String?) -> Bool {
         isGmailDraftGoneError(error) || error == unconfirmedSendError || error == earlierVersionSentError
+            || error == thisOrEarlierVersionSentError
     }
 
     public func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin) throws -> SendReceipt {

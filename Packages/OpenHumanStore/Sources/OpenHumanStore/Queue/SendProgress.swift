@@ -32,11 +32,13 @@ public struct SendProgress: Hashable, Sendable {
     public var priorSentDigests: [String]
     // The sent copy Gmail confirmed for an earlier send of this draft whose recording failed
     public var priorSentMessageID: String?
+    // When this send's sent copy became known; recording it here is retried for a while from then
+    public var sentKnownAt: Date?
 
     public init(issuedAt: Date? = nil, sends: Int = 0, sentMessageID: String? = nil, wroteMessageIDs: [String] = [], wroteDates: [Int64] = [],
                 priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false,
                 emptyLooks: Int = 0, contentDigest: String? = nil, priorSentDigests: [String] = [],
-                priorSentMessageID: String? = nil) {
+                priorSentMessageID: String? = nil, sentKnownAt: Date? = nil) {
         self.issuedAt = issuedAt
         self.sends = sends
         self.sentMessageID = sentMessageID
@@ -49,6 +51,7 @@ public struct SendProgress: Hashable, Sendable {
         self.contentDigest = contentDigest
         self.priorSentDigests = priorSentDigests
         self.priorSentMessageID = priorSentMessageID
+        self.sentKnownAt = sentKnownAt
     }
 
     // A drafts.send of this op may have reached Gmail, or Gmail confirmed one
@@ -74,7 +77,8 @@ extension SendProgress {
                   emptyLooks: (d["emptyLooks"] as? NSNumber)?.intValue ?? 0,
                   contentDigest: d["contentDigest"] as? String,
                   priorSentDigests: d["priorSentDigests"] as? [String] ?? [],
-                  priorSentMessageID: d["priorSentMessageID"] as? String)
+                  priorSentMessageID: d["priorSentMessageID"] as? String,
+                  sentKnownAt: (d["sentKnownAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) })
     }
 
     var json: [String: Any] {
@@ -90,6 +94,7 @@ extension SendProgress {
         if let contentDigest { d["contentDigest"] = contentDigest }
         if !priorSentDigests.isEmpty { d["priorSentDigests"] = priorSentDigests }
         if let priorSentMessageID { d["priorSentMessageID"] = priorSentMessageID }
+        if let sentKnownAt { d["sentKnownAt"] = MailStore.storeMillis(sentKnownAt) }
         return d
     }
 }

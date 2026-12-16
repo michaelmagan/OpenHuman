@@ -142,19 +142,25 @@ extension MailStore: OperationQueueStoring {
         guard anyInFlight else { return 0 }
         return try write { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT o.op_id, o.claimed_by, c.pid FROM pending_operations o
+                SELECT o.op_id, o.kind, o.updated_at, o.claimed_by, c.pid FROM pending_operations o
                 LEFT JOIN change_feed c ON c.writer_id = o.claimed_by
                 WHERE o.account_id = ? AND o.status = 'in_flight' AND o.claimed_at < ?
                 ORDER BY o.op_id
                 """, arguments: [account.rawValue, Self.storeMillis(claimedBefore)])
             var alive: [Int32: Bool] = [:]
             var requeued = 0
+            let leaseStart = nowMillis() - Int64(Self.sendCallLease * 1000)
             for r in rows {
                 if (r["claimed_by"] as String?) == writerID { continue }
                 if let pid: Int32 = r["pid"] {
                     let live = alive[pid] ?? Self.processIsAlive(pid)
                     alive[pid] = live
                     if live { continue }
+                } else if (r["kind"] as String) == OperationKind.sendDraft.rawValue, (r["updated_at"] as Int64) > leaseStart {
+                    // Why: a claimer this store cannot see may still be inside drafts.send; a second runner would send
+                    // again. The send's last write, just before drafts.send, holds the op for longer than that call
+                    // can run.
+                    continue
                 }
                 try db.execute(sql: """
                     UPDATE pending_operations SET status = 'pending', attempts = attempts + 1, claimed_by = NULL, updated_at = ?
@@ -179,15 +185,23 @@ extension MailStore: OperationQueueStoring {
         }
     }
 
+    // Why: a later send of a draft reads what its earlier sends may have delivered from their rows, so those rows stay
+    // while the draft is neither sent nor discarded; without them an edit could be marked sent with an older copy. An
+    // old failed one is retired as cancelled instead, so it leaves the failure counts as it did when it was deleted.
     public func garbageCollectOperations(now: Date) throws {
         try write { db in
             let t = Self.storeMillis(now)
             try EchoGuard.expireAndRefresh(now: t, in: db)
             try db.execute(sql: """
+                UPDATE pending_operations SET status = 'cancelled'
+                WHERE status = 'failed' AND updated_at < ? AND \(Self.sendOfALiveDraft)
+                """, arguments: [t - 7 * 86_400_000])
+            try db.execute(sql: """
                 DELETE FROM pending_operations
                 WHERE ((status IN ('succeeded', 'cancelled') AND updated_at < ?) OR (status = 'failed' AND updated_at < ?))
                   AND NOT EXISTS (SELECT 1 FROM pending_operations d
                                   WHERE d.depends_on = pending_operations.op_id AND d.status IN ('pending', 'in_flight'))
+                  AND NOT \(Self.sendOfALiveDraft)
                 """, arguments: [t - 3_600_000, t - 7 * 86_400_000])
             try db.execute(sql: """
                 DELETE FROM reminders WHERE state <> 'active' AND MAX(set_at, due_at) < ?
@@ -197,8 +211,22 @@ extension MailStore: OperationQueueStoring {
 }
 
 extension MailStore {
-    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", deletedElsewhere]
+    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", deletedElsewhere, sentUnrecorded]
     public static let deletedElsewhere = "deleted_elsewhere"
+    // Gmail sent the draft, but its sent copy could not be recorded here: the op and the draft end as sent, and the
+    // copy arrives with the next sync
+    public static let sentUnrecorded = "sent_unrecorded"
+    // How long an in-flight send whose claimer cannot be seen is left alone after its last write. It must outlast one
+    // drafts.send call with all of its retries (GmailClient.sendDraftDurationLimit).
+    public static let sendCallLease: TimeInterval = 3 * 3_600
+
+    // A send_draft row whose draft is neither sent nor discarded: it holds what that send may have delivered
+    static let sendOfALiveDraft = """
+        (pending_operations.kind = 'send_draft'
+         AND EXISTS (SELECT 1 FROM drafts dr
+                     WHERE dr.draft_uuid = json_extract(pending_operations.payload_json, '$.draftID')
+                       AND dr.state NOT IN ('sent', 'discarded')))
+        """
 
     static let notBehindAnOlderOp = """
         NOT EXISTS (SELECT 1 FROM pending_op_messages mine
@@ -423,6 +451,12 @@ extension MailStore {
             if code == "target_gone" {
                 try setDraftState(draft, to: .discarded, from: [.sending], error: nil, in: db)
                 removed = draft.rawValue
+            } else if code == sentUnrecorded {
+                // Only a draft that was sending is the one that went out; any other keeps its files
+                let state = try String.fetchOne(db, sql: "SELECT state FROM drafts WHERE draft_uuid = ?",
+                                                arguments: [draft.rawValue])
+                try setDraftState(draft, to: .sent, from: [.sending], error: nil, in: db)
+                if state == DraftState.sending.rawValue { removed = draft.rawValue }
             } else if code == "stale_schedule" {
                 try setDraftState(draft, to: .scheduled, from: [.sending], error: nil, in: db)
             }

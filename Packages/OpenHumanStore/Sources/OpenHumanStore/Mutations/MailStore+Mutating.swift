@@ -11,8 +11,14 @@ extension MailStore: MailMutating {
         try write { db in try Self.undo(receipt, origin: origin, in: db) }
     }
 
+    // Why: a failed send of a draft that may still be sent again holds what that send may have delivered; it leaves
+    // the failures as cancelled instead of being deleted, so a later send still knows about it
     public func dismissFailedOperation(_ id: OperationID) throws {
         try write { db in
+            try db.execute(sql: """
+                UPDATE pending_operations SET status = 'cancelled', updated_at = ?
+                WHERE op_id = ? AND status = 'failed' AND \(Self.sendOfALiveDraft)
+                """, arguments: [nowMillis(), id.rawValue])
             try db.execute(sql: "DELETE FROM pending_operations WHERE op_id = ? AND status = 'failed'",
                            arguments: [id.rawValue])
         }

@@ -24,6 +24,8 @@ public actor OperationDrainer {
     public static let defaultRateLimitRetry: Duration = .seconds(60)
     public static let maxSendAttempts = 5
     public static let unconfirmedRetry: Duration = .seconds(30)
+    // How long a send Gmail confirmed retries recording its sent copy before it ends with the smallest record
+    public static let sentRecordRetry: Duration = .seconds(86_400)
     public static let staleScheduleAge: Duration = .seconds(120)
     public static let offlineRecheck: Duration = .seconds(900)
     public static let noProgressFloor: Duration = .seconds(1)
@@ -504,16 +506,32 @@ public actor OperationDrainer {
 
     // Why: Gmail has the change but the store did not record it; the retry checks Gmail again (a send looks for its
     // sent copy instead of sending twice), so the op neither sits in flight until relaunch nor reports success early
-    // A send whose sent copy Gmail confirmed keeps retrying: failing it would offer "Send again" for a message that
-    // already went out.
     private func completionFailed(_ op: OperationItem, at now: Date, report: inout PassReport) {
         let message = "applied in Gmail but not recorded on this Mac"
+        if case let .sendDraft(draft) = op.payload, let progress = try? store.sendProgress(op.id),
+           let sentID = progress.sentMessageID {
+            // A send Gmail confirmed retries its full record for a while, so a passing failure still records the copy.
+            // A send recorded before sentKnownAt existed starts its while now.
+            var since = progress.sentKnownAt
+            if since == nil {
+                since = (try? store.updateSendProgress(op.id) { $0.sentKnownAt = now })?.sentKnownAt
+            }
+            if now.timeIntervalSince(since ?? op.createdAt) < Self.sentRecordRetry.timeInterval {
+                retryCompletion(op, message: message, at: now, report: &report)
+            } else {
+                finishUnrecordedSend(op, draft: draft, sentID: sentID, message: message, at: now, report: &report)
+            }
+            return
+        }
         let limit = op.kind == .sendDraft ? Self.maxSendAttempts : Self.maxAttempts
-        let sentCopyKnown = op.kind == .sendDraft && (try? store.sendProgress(op.id).sentMessageID) != nil
-        guard sentCopyKnown || op.attempts + 1 < limit else {
+        guard op.attempts + 1 < limit else {
             failPermanently(op, code: "complete_failed", message: message, report: &report)
             return
         }
+        retryCompletion(op, message: message, at: now, report: &report)
+    }
+
+    private func retryCompletion(_ op: OperationItem, message: String, at now: Date, report: inout PassReport) {
         do {
             let when = now.addingTimeInterval(Self.backoff(attempts: op.attempts).timeInterval)
             try store.fail(op.id, code: "complete_failed", message: message, retryAt: when)
@@ -521,6 +539,36 @@ public actor OperationDrainer {
         } catch {
             log.error("fail(retry) failed for op \(op.id.rawValue): \(AccountSyncer.code(error))")
         }
+    }
+
+    // Why: the full record kept failing for a day. The send ends with the smallest write, the op and the draft marked
+    // sent, and the copy arrives with the next sync, so the draft is not "sending" for good. If even that write fails,
+    // the send fails: "Send again" completes it from the recorded copy and never calls drafts.send.
+    private func finishUnrecordedSend(_ op: OperationItem, draft: DraftID, sentID: String, message: String, at now: Date,
+                                      report: inout PassReport) {
+        let row = (try? store.draft(draft)) ?? nil
+        do {
+            try store.fail(op.id, code: MailStore.sentUnrecorded,
+                           message: "sent; the sent copy arrives with the next sync", retryAt: nil)
+        } catch {
+            log.error("short record failed for op \(op.id.rawValue): \(AccountSyncer.code(error))")
+            failPermanently(op, code: "complete_failed", message: message, report: &report)
+            return
+        }
+        // Only an op this call ended, whose draft it marked sent, is announced as sent
+        let ended = (try? store.operation(op.id)) ?? nil
+        guard ended?.status == .cancelled, ended?.lastErrorCode == MailStore.sentUnrecorded,
+              ((try? store.draft(draft)) ?? nil)?.state == .sent else {
+            log.notice("op \(op.id.rawValue): ended elsewhere before its short record")
+            return
+        }
+        report.cancelled += 1
+        log.notice("op \(op.id.rawValue): sent, but its copy was not recorded; ended as sent")
+        if let gmailDraftID = row?.gmailDraftID {
+            recordDraftEcho(.deleted(gmailDraftID: gmailDraftID, gmailMessageIDs: [row?.gmailMessageID].compactMap { $0 }))
+        }
+        emit(.sent(draft, GmailMessageID(sentID)))
+        onApplied(now)
     }
 
     public static func backoff(attempts: Int) -> Duration {
