@@ -1,0 +1,19 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Line endings
+Date: Tue, 01 Dec 2026 09:25:00 +0000
+Message-ID: <corpus-25@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="le25"
+
+--le25
+Content-Type: text/plain; charset=us-ascii
+
+Mixed line endings still parse.
+Second line.
+--le25
+Content-Type: text/html; charset=us-ascii
+
+<p>Mixed line endings still parse.</p>
+<p>Second line.</p>
+--le25--

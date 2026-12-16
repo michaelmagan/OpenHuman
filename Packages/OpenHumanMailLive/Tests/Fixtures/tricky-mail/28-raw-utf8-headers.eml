@@ -1,0 +1,10 @@
+From: Zoë Example <zoe@example.com>
+To: Bob Example <bob@example.org>
+Subject: Café menu – naïve résumé
+Date: Tue, 01 Dec 2026 09:28:00 +0000
+Message-ID: <corpus-28@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+Unencoded header bytes should still read correctly.

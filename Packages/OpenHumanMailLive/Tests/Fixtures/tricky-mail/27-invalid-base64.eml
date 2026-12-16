@@ -1,0 +1,21 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Report
+Date: Tue, 01 Dec 2026 09:27:00 +0000
+Message-ID: <corpus-27@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="b64_27"
+
+--b64_27
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: base64
+
+VGhlIHJlcG9ydCBpcyByZWFkeS4=!!*
+IEhlbGxvIGFnYWluLg
+--b64_27
+Content-Type: application/octet-stream; name="broken.bin"
+Content-Disposition: attachment; filename="broken.bin"
+Content-Transfer-Encoding: base64
+
+@@@@ ### !!!
+--b64_27--

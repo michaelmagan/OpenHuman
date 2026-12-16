@@ -1,0 +1,20 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Logo
+Date: Tue, 01 Dec 2026 09:21:00 +0000
+Message-ID: <corpus-21@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="rel21"
+
+--rel21
+Content-Type: text/html; charset=utf-8
+
+<p>Logo below.</p><img src="cid:missing-logo@example.com" alt="Company logo" width="120" height="40">
+--rel21
+Content-Type: image/png; name="other.png"
+Content-Disposition: inline; filename="other.png"
+Content-ID: <other@example.com>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=
+--rel21--

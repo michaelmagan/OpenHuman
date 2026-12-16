@@ -1,0 +1,16 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Truncated
+Date: Tue, 01 Dec 2026 09:24:00 +0000
+Message-ID: <corpus-24@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="open24"
+
+--open24
+Content-Type: text/plain; charset=us-ascii
+
+The closing boundary never arrives.
+--open24
+Content-Type: text/html; charset=us-ascii
+
+<p>The closing boundary never arrives.</p>

@@ -1,0 +1,21 @@
+From: Alice Example <alice@example.com>
+To: dev@lists.example.org
+Subject: [dev] Release 2.4 branch is open
+Date: Tue, 01 Dec 2026 09:10:00 +0000
+Message-ID: <corpus-10@example.com>
+MIME-Version: 1.0
+List-Id: Developers <dev.lists.example.org>
+List-Unsubscribe: <mailto:dev-unsubscribe@lists.example.org>, <https://lists.example.org/unsubscribe/dev>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+List-Archive: <https://lists.example.org/archive/dev>
+List-Post: <mailto:dev@lists.example.org>
+Precedence: list
+Reply-To: dev@lists.example.org
+Content-Type: text/plain; charset=us-ascii
+Content-Transfer-Encoding: 7bit
+
+The release 2.4 branch is open for fixes until Friday.
+
+-- 
+You received this message because you are subscribed to dev@lists.example.org.
+Unsubscribe: https://lists.example.org/unsubscribe/dev

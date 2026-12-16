@@ -1,0 +1,9 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Welcome
+Date: Tue, 01 Dec 2026 09:19:00 +0000
+Message-ID: <corpus-19@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<!DOCTYPE html><html><head><title>Welcome</title></head><body><h1>Welcome aboard</h1><p>Your account is ready to use.</p></body></html>

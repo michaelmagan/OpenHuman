@@ -1,0 +1,42 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: FW: Venue contract
+Date: Tue, 01 Dec 2026 09:09:00 +0000
+Message-ID: <corpus-09@example.com>
+MIME-Version: 1.0
+X-Mailer: Microsoft Outlook 16.0
+Content-Type: multipart/alternative; boundary="_000_corpus09_"
+
+--_000_corpus09_
+Content-Type: text/plain; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+Forwarding for visibility.
+
+________________________________
+From: Carol Example <carol@example.net>
+Sent: Monday, November 30, 2026 9:00 AM
+To: Alice Example <alice@example.com>
+Subject: Venue contract
+
+The venue contract is signed.
+
+--_000_corpus09_
+Content-Type: text/html; charset="utf-8"
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><meta http-equiv=3D"Content-Type" content=3D"text/html; charset=
+=3Dutf-8"></head>
+<body>
+<div style=3D"font-family:Calibri,Arial,Helvetica,sans-serif;font-size:12pt=
+;color:rgb(0,0,0)">Forwarding for visibility.</div>
+<hr style=3D"display:inline-block;width:98%" tabindex=3D"-1">
+<div id=3D"divRplyFwdMsg" dir=3D"ltr"><font face=3D"Calibri, sans-serif" st=
+yle=3D"font-size:11pt" color=3D"#000000"><b>From:</b> Carol Example &lt;car=
+ol@example.net&gt;<br><b>Sent:</b> Monday, November 30, 2026 9:00 AM<br><b>=
+To:</b> Alice Example &lt;alice@example.com&gt;<br><b>Subject:</b> Venue co=
+ntract</font><div>&nbsp;</div></div>
+<div><div dir=3D"ltr">The venue contract is signed.</div></div>
+</body></html>
+
+--_000_corpus09_--

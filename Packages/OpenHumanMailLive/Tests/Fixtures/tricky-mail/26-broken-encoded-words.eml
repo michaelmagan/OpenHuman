@@ -1,0 +1,9 @@
+From: =?utf-8?q?Jos=C3=A9_P=C3=A9rez?= <jose@example.com>
+To: Bob Example <bob@example.org>
+Subject: =?UTF-8?B?UmVwb3J0IHJlYWR5?= and =?UTF-8?Q?unterminated_word
+Date: Tue, 01 Dec 2026 09:26:00 +0000
+Message-ID: <corpus-26@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+
+Header decoding should not break the body.
