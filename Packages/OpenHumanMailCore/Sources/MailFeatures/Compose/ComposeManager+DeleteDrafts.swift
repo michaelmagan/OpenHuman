@@ -5,22 +5,32 @@ struct PendingThreadDiscard {
     let threads: [ThreadKey]
     let sessions: [ComposeSession]
     let restore: @MainActor () -> Void
+    // The drafts kept claimed from the scheduler until the delete is stored or undone
+    var holds: [DraftKey] = []
 }
 
 extension ComposeManager {
-    // Delete in Drafts: the rows leave at once and the drafts go after the same window as a composer's Discard
+    // Delete in Drafts: the rows leave at once and the drafts go after the same window as a composer's Discard. Every
+    // composer on one of these drafts goes with them, popped out or not, so Undo brings its text back; one left open
+    // would lose its typing when its draft is deleted under it
     @discardableResult
     func deleteDrafts(in threads: [ThreadKey], applyLocally: () -> @MainActor () -> Void) -> Task<Void, Never> {
-        let docked = sessions.filter { session in
-            session.isOpen && threads.contains { session.placement == .docked($0) }
+        let affected = sessions.filter { session in
+            session.isOpen && threads.contains { thread in
+                session.placement == .docked(thread)
+                    || Self.filed(session).map { Self.sameConversation($0, thread) } == true
+            }
         }
-        for session in docked {
+        // Why: a scheduled draft that is due goes out as soon as no composer has it; it stays claimed while it waits
+        let holds = affected.compactMap { holdDraft($0.draftKey) }
+        for session in affected {
             hide(session)
             session.stopObserving()
         }
         let restore = applyLocally()
         let id = UUID()
-        pendingThreadDiscards[id] = PendingThreadDiscard(threads: threads, sessions: docked, restore: restore)
+        pendingThreadDiscards[id] = PendingThreadDiscard(threads: threads, sessions: affected, restore: restore,
+                                                         holds: holds)
         let title: LocalizedStringResource = threads.count == 1 ? "Deleted draft" : "Deleted \(threads.count) drafts"
         push(title, .deleteDrafts(batch: id), expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)),
              threads: threads)
@@ -30,11 +40,42 @@ extension ComposeManager {
             await self?.finishDeletingDrafts(id)
         }
         track(task)
+        track(holdScheduledDrafts(in: threads, pending: id))
         return task
+    }
+
+    // The conversation a composer's stored draft is filed under: the stored row's, or a reply's own conversation. A
+    // forward's draft is not filed under the conversation it forwards
+    static func filed(_ session: ComposeSession) -> ThreadKey? {
+        if let draftThread = session.draftThread { return draftThread }
+        return session.mode == .reply || session.mode == .replyAll ? session.thread : nil
+    }
+
+    // Why: a scheduled draft of these conversations that no composer has open would still be sent if it came due
+    // inside the window, after the person deleted it. Each is claimed until the delete is stored or undone
+    private func holdScheduledDrafts(in threads: [ThreadKey], pending id: UUID) -> Task<Void, Never> {
+        let data = environment.data
+        let accounts = Set(threads.map(\.account))
+        return Task { [weak self] in
+            var found: [DraftKey] = []
+            for account in accounts {
+                let rows = await Self.first(data.drafts(account, review: false)) ?? []
+                found += rows.filter { row in
+                    row.status == .scheduled
+                        && row.thread.map { filed in threads.contains { Self.sameConversation(filed, $0) } } == true
+                }.map(\.id)
+            }
+            guard let self, self.pendingThreadDiscards[id] != nil else { return }
+            let held = Set(self.pendingThreadDiscards[id]?.holds ?? [])
+            for key in found where !held.contains(key) {
+                if let hold = self.holdDraft(key) { self.pendingThreadDiscards[id]?.holds.append(hold) }
+            }
+        }
     }
 
     func finishDeletingDrafts(_ id: UUID) async {
         guard let pending = pendingThreadDiscards.removeValue(forKey: id) else { return }
+        defer { for key in pending.holds { releaseDraft(key) } }
         for session in pending.sessions {
             await session.settle()
             session.expectsDraftGone = true
@@ -58,5 +99,6 @@ extension ComposeManager {
         guard let pending = pendingThreadDiscards.removeValue(forKey: id) else { return }
         pending.restore()
         for session in pending.sessions { reopen(session) }
+        for key in pending.holds { releaseDraft(key) }
     }
 }

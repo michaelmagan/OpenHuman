@@ -232,20 +232,41 @@ import Testing
         await engine.stop()
     }
 
-    @Test func aComposerLeftOpenWithNoNewSaveStopsHoldingTheSendAfterTheGrace() async throws {
+    @Test func aComposerLeftOpenAndIdleKeepsHoldingTheSendUntilItCloses() async throws {
         let h = try await EngineHarness()
         let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
         let (id, sendAt) = try await dueDraft(h, syncer)
-        let runner = runner(h, syncer, editing: EditingFlag())
-        let grace = SendLaterRunner.editingGrace.timeInterval
+        let editing = EditingFlag()
+        let runner = runner(h, syncer, editing: editing)
 
-        let first = sendAt.addingTimeInterval(1)
-        try await runner.reconcile(account: h.account, now: first)
-        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace - 1))
-        #expect(try sendOps(h, id).isEmpty)
+        for minutes in [0.0, 2, 3, 15, 60, 6 * 60] {
+            try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1 + minutes * 60))
+        }
+        #expect(try sendOps(h, id).isEmpty, "no idle limit sends a draft whose composer is open")
+        #expect(try h.store.draft(id)?.state == .scheduled)
 
-        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace))
+        editing.set(false)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(6 * 3600 + 2))
         #expect(try sendOps(h, id).count == 1)
+    }
+
+    @Test func aDraftRescheduledWhileTheRunnerChecksGmailIsNotSentOnItsOldTime() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        editing.set(false)
+        let runner = runner(h, syncer, editing: editing)
+        let later = sendAt.addingTimeInterval(86_400)
+        let store = h.store
+        // The reschedule lands after the runner read the due list, during its check of the Gmail draft
+        await h.gmail.afterNext(.getDraft) { _ in _ = try? store.scheduleSend(id, at: later) }
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(try sendOps(h, id).isEmpty)
+        let row = try #require(try h.store.draft(id))
+        #expect(row.state == .scheduled && row.sendAt == ScheduleStamp.floorToMinute(later))
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
     }
 
     @Test func aScheduledDraftWhoseUploadFailedForGoodIsFlaggedOnceDue() async throws {

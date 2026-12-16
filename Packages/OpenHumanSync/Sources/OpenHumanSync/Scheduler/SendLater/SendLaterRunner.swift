@@ -7,8 +7,6 @@ struct SendLaterRunner: ScheduleRunner {
     let context: RunnerContext
     static let missedAfter: Duration = .seconds(24 * 3_600)
     static let attemptsPerDraft = 2
-    // A due draft open in a composer waits for the composer to close, or for this long without a new saved version
-    static let editingGrace: Duration = .seconds(120)
     // A past-due draft whose changes never got an upload is flagged after this long
     static let unqueuedUploadGrace: Duration = .seconds(300)
     private let log = Log(.scheduler)
@@ -96,9 +94,16 @@ struct SendLaterRunner: ScheduleRunner {
                     context.emit(.scheduledSendNeedsConfirmation(id))
                     break attempts
                 }
-                guard !heldForEditing(draft, now: now) else { break attempts }
+                guard !heldForEditing(draft, now: now), let sendAt = draft.sendAt else { break attempts }
                 holds.release(id)
-                _ = try store.send(id, undoWindow: .zero, origin: .scheduler)
+                do {
+                    // The store re-reads the row: a reschedule, cancel or discard since `currentDue` wins
+                    _ = try store.sendScheduled(id, dueAt: sendAt, now: now)
+                } catch StoreError.conflict(let reason) {
+                    log.notice("account \(account.rawValue): scheduled send \(id.rawValue) not sent: \(reason)")
+                    dueByID = nil
+                    break attempts
+                }
                 log.info("account \(account.rawValue): scheduled send \(id.rawValue) queued")
                 queued = true
                 break
@@ -107,18 +112,15 @@ struct SendLaterRunner: ScheduleRunner {
         if queued { await context.pokeDrainer() }
     }
 
-    // Sending while a composer has the draft open would send the last uploaded copy of a half-edited message. Wait
-    // until the composer closes; a composer left open with no new saved version for editingGrace no longer holds it
+    // Sending while a composer has the draft open would send the last uploaded copy of a half-edited message, or one
+    // the person opened to change or cancel. Wait until the composer closes, however long it sits idle; a draft still
+    // held a day after its time is flagged as missed by `localVerdict` instead of being sent
     private func heldForEditing(_ draft: DraftListItem, now: Date) -> Bool {
         guard isDraftBeingEdited(draft.id) else {
             holds.release(draft.id)
             return false
         }
         let since = holds.note(draft.id, version: draft.localVersion, now: now)
-        if now.timeIntervalSince(since) >= Self.editingGrace.timeInterval {
-            log.notice("account \(context.account.rawValue): scheduled send \(draft.id.rawValue) open but idle; sending")
-            return false
-        }
         if since == now {
             log.info("account \(context.account.rawValue): scheduled send \(draft.id.rawValue) held while open in a composer")
         }
