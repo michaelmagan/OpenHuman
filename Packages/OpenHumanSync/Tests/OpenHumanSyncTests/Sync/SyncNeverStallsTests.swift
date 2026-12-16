@@ -101,7 +101,9 @@ import Testing
         try await h.syncer.sync(reason: "poll")
         #expect(try h.message(bad1) != nil && h.message(bad2) != nil)
         failed = try h.store.syncFailedItems(account: h.account)
-        #expect(failed.isEmpty && h.status().historyID == (await h.gmail.currentHistoryID))
+        #expect(failed.isEmpty)
+        let newest = await h.gmail.currentHistoryID
+        #expect(try h.status().historyID == newest)
     }
 
     @Test func anOutageLargerThanTheBrakeHoldsHistoryAndLosesNothing() async throws {
@@ -201,7 +203,9 @@ import Testing
         #expect(retired.first?.detail?.hasPrefix("200 item(s) still failing after 30 days") == true)
         let (later, _) = await h.gmail.deliver(subject: "After the retirement")
         try await h.syncer.sync(reason: "poll")
-        #expect(try h.message(later) != nil && h.status().historyID == (await h.gmail.currentHistoryID))
+        #expect(try h.message(later) != nil)
+        let newest = await h.gmail.currentHistoryID
+        #expect(try h.status().historyID == newest)
     }
 
     @Test func aMessageWithoutThreadHistoryOrDateIsStoredFromItsContext() async throws {
