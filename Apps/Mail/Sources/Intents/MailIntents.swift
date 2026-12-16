@@ -4,10 +4,17 @@ import MailFeatures
 
 struct CountUnreadIntent: AppIntent {
     static let title: LocalizedStringResource = "Count unread mail"
+    #if os(macOS)
     static let description: IntentDescription? = IntentDescription("""
         How many conversations in your inbox are unread: the important ones (the Dock badge's number) or \
         all. Counts mail already on this Mac; nothing is fetched.
         """)
+    #else
+    static let description: IntentDescription? = IntentDescription("""
+        How many conversations in your inbox are unread: the important ones or \
+        all. Counts mail already on this iPhone; nothing is fetched.
+        """)
+    #endif
     static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Account", description: "All accounts when empty.") var account: AccountEntity?
@@ -26,10 +33,17 @@ struct CountUnreadIntent: AppIntent {
 
 struct FindConversationsIntent: AppIntent {
     static let title: LocalizedStringResource = "Find conversations"
+    #if os(macOS)
     static let description: IntentDescription? = IntentDescription("""
         Search mail already on this Mac. Each result has a link back to the conversation, the sender's name \
         and the date; the subject only if you allow it in Mail's settings. Message text is never included.
         """)
+    #else
+    static let description: IntentDescription? = IntentDescription("""
+        Search mail already on this iPhone. Each result has a link back to the conversation, the sender's name \
+        and the date; the subject only if you allow it in Mail's settings. Message text is never included.
+        """)
+    #endif
     static let supportedModes: IntentModes = .background
 
     @Parameter(title: "Search for") var query: String
@@ -213,10 +227,17 @@ struct SnoozeIntent: AppIntent {
 
 struct RemindMeIntent: AppIntent {
     static let title: LocalizedStringResource = "Remind me"
+    #if os(macOS)
     static let description: IntentDescription? = IntentDescription("""
         Set a reminder on a conversation (on this Mac), with an undo in Mail. Needs “Let Shortcuts change \
         mail” in Mail's settings.
         """)
+    #else
+    static let description: IntentDescription? = IntentDescription("""
+        Set a reminder on a conversation (on this iPhone), with an undo in Mail. Needs “Let Shortcuts change \
+        mail” in Mail's settings.
+        """)
+    #endif
     static let supportedModes: IntentModes = .background
     static let authenticationPolicy: IntentAuthenticationPolicy = .requiresLocalDeviceAuthentication
 

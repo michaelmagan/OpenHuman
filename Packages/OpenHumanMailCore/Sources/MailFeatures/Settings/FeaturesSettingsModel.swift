@@ -1,5 +1,6 @@
 import Foundation
 import MailActions
+import MailModel
 import Observation
 
 @MainActor @Observable
@@ -85,7 +86,7 @@ public final class FeaturesSettingsModel {
         case .services: ("Services menu", "New message or search from the Services menu of any app.")
         case .attachmentDragOut: ("Drag attachments out", "Drag attachments from a message to Finder or another app.")
         case .smartSearch: ("Smart search",
-                            "Saved searches, recent mail beside people, and searches written as sentences, on this Mac.")
+                            "Saved searches, recent mail beside people, and searches written as sentences, on \(DeviceWording.thisDevice).")
         case .calendar: ("Calendar sidebar",
                          "Events and free/busy for the dates a conversation mentions; create an event from an email.")
         case .appIntents: ("Shortcuts and Siri", "Actions for the Shortcuts app, Siri and Spotlight.")

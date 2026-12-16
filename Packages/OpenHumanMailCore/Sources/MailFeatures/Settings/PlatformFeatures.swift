@@ -183,7 +183,7 @@ public final class AppIntentsSettingsModel {
         + "available to Shortcuts."
     public static let unconfirmedNote = "Whether Shortcuts lists actions from a build that is not notarized is not confirmed "
         + "yet. If Mail is missing from Shortcuts, that is the first thing to check. Whether Siri or Apple Intelligence "
-        + "process what Mail returns on this Mac is not confirmed either."
+        + "process what Mail returns on \(DeviceWording.thisDevice) is not confirmed either."
 
     public private(set) var isOn: Bool
     public private(set) var shareSubjects: Bool
@@ -342,7 +342,7 @@ public final class GlobalHotkeySettingsModel {
 
 @MainActor @Observable
 public final class SpotlightSettingsModel {
-    public static let subjectsNote = "Other apps on this Mac can read the Spotlight index. With this off, only the sender's "
+    public static let subjectsNote = "Other apps on \(DeviceWording.thisDevice) can read the Spotlight index. With this off, only the sender's "
         + "name, the date, labels and whether it is important are indexed. With it on, subject lines and a short preview "
         + "are indexed too. Message text is never indexed."
     public static let unconfirmedNote = "Whether Spotlight accepts items from a build that is not notarized is not confirmed yet. "
