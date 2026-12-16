@@ -513,7 +513,9 @@ public final class ReaderModel {
                                                              sender: summary.from?.email, loadOnce: false)
             let context = RenderContext(allowRemoteImages: decision == .load,
                                         colorOverride: RemoteContentPolicy.colorOverride(forSender: summary.from?.email, in: overrides),
-                                        textFormat: plainTextFormat(content.textFormat))
+                                        textFormat: plainTextFormat(content.textFormat),
+                                        isForward: ForwardSubject.isForward(summary.subject),
+                                        inlineContentIDs: inlineContentIDs(summary))
             _ = await queue.renderUnlessCancelled(content, for: summary.id, context: context)
         }
     }
@@ -611,7 +613,8 @@ public final class ReaderModel {
         return summaries.map { s in
             guard s.isUnread, s.date <= through else { return s }
             return MessageSummary(id: s.id, from: s.from, to: s.to, cc: s.cc, bcc: s.bcc, date: s.date, snippet: s.snippet,
-                                  isUnread: false, attachments: s.attachments, hasCalendarInvite: s.hasCalendarInvite)
+                                  isUnread: false, attachments: s.attachments, hasCalendarInvite: s.hasCalendarInvite,
+                                  subject: s.subject)
         }
     }
 
@@ -767,10 +770,17 @@ public final class ReaderModel {
     }
 
     private func renderContext(for key: MessageKey, sender: String?) -> RenderContext {
-        RenderContext(allowRemoteImages: imageDecision(for: key, sender: sender).0 == .load,
-                      colorOverride: RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides),
-                      textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
-                      keepOriginalSpacing: originalSpacing.contains(key))
+        let summary = message(key)?.summary
+        return RenderContext(allowRemoteImages: imageDecision(for: key, sender: sender).0 == .load,
+                             colorOverride: RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides),
+                             textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
+                             keepOriginalSpacing: originalSpacing.contains(key),
+                             isForward: summary.map { ForwardSubject.isForward($0.subject) } ?? false,
+                             inlineContentIDs: summary.map(Self.inlineContentIDs))
+    }
+
+    nonisolated static func inlineContentIDs(_ summary: MessageSummary) -> Set<String> {
+        Set(summary.attachments.compactMap(\.contentID))
     }
 
     nonisolated static func plainTextFormat(_ format: MessageTextFormat) -> PlainTextFormat {

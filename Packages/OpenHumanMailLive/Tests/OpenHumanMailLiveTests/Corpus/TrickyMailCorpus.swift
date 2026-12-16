@@ -9,9 +9,7 @@ enum TrickyInvariant: String, CaseIterable, Sendable {
 // Known failures of the current code. Each one is a finding; remove the entry when the code is fixed.
 enum TrickyKnownIssue {
     static let latin1 = "iso-8859-1 is decoded as strict Latin-1, so windows-1252 punctuation becomes C1 control characters"
-    static let forwardFold = "a forward that is not in English, or that comes from Outlook, is hidden behind the quote fold"
     static let quotedInlineImages = "replies and forwards keep cid: references in the quoted HTML but carry no image parts for them"
-    static let missingInlinePart = "an inline image whose part is missing renders as a broken image instead of a placeholder"
     static let longSubject = "a subject with an unbroken run longer than a header line makes the reply impossible to serialize"
     static let quotedActiveContent = "quoted HTML in replies and forwards keeps forms, SVG, data: links and obfuscated script URLs"
 }
@@ -71,8 +69,7 @@ extension TrickyMail {
                    snippets: ["Voir ci-dessous.", "Le contrat de la salle est sign\u{E9}."]),
         TrickyMail(name: "08-gmail-forward-japanese",
                    snippets: ["以下をご覧ください。", "会場の契約は署名済みです。"], subject: "Fwd: 会場の契約"),
-        TrickyMail(name: "09-outlook-forward", snippets: ["Forwarding for visibility.", "The venue contract is signed."],
-                   known: [.text: K.forwardFold]),
+        TrickyMail(name: "09-outlook-forward", snippets: ["Forwarding for visibility.", "The venue contract is signed."]),
         TrickyMail(name: "10-mailing-list-plain", snippets: ["The release 2.4 branch is open for fixes until Friday."],
                    subject: "[dev] Release 2.4 branch is open", listID: "Developers <dev.lists.example.org>"),
         TrickyMail(name: "11-mailing-list-footer-part",
@@ -92,7 +89,7 @@ extension TrickyMail {
         TrickyMail(name: "19-html-only", snippets: ["Welcome aboard", "Your account is ready to use."]),
         TrickyMail(name: "20-cid-inline-image", snippets: ["Here is the chart."], attachments: ["chart.png"]),
         TrickyMail(name: "21-cid-missing", snippets: ["Logo below."], attachments: ["other.png"],
-                   known: [.inline: K.missingInlinePart, .forward: K.quotedInlineImages]),
+                   known: [.forward: K.quotedInlineImages]),
         TrickyMail(name: "22-cid-case-mismatch", snippets: ["Signature logo test."], attachments: ["image001.png"]),
         TrickyMail(name: "23-bad-boundary", snippets: ["The body text survives a wrong boundary."]),
         TrickyMail(name: "24-missing-final-boundary", snippets: ["The closing boundary never arrives."]),
