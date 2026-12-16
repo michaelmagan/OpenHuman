@@ -16,6 +16,22 @@ CODE_SIGN_IDENTITY[sdk=iphonesimulator*] = -
 CURRENT_PROJECT_VERSION = 1
 GENERATE_INFOPLIST_FILE = NO
 
+// iCloud (CloudKit, the shared keychain group, push) is opt-in: set OH_ICLOUD = YES in Local.xcconfig together with a
+// development team. Without it the build carries only the App Group, so the simulator and unsigned CI builds work.
+// The container is always the Production environment, which is what the Mac's Developer ID build uses.
+OH_ICLOUD = NO
+OH_ENTITLEMENTS_NO = Entitlements/MailiOS.entitlements
+OH_ENTITLEMENTS_YES = Entitlements/MailiOS-iCloud.entitlements
+OH_ENTITLEMENTS = $(OH_ENTITLEMENTS_$(OH_ICLOUD))
+// Read by the app at run time (Info.plist) because iOS has no API for the process's own entitlements
+OH_CLOUD_CONTAINER_NO =
+OH_CLOUD_CONTAINER_YES = iCloud.$(OH_BUNDLE_ID_PREFIX).mail
+OH_CLOUD_CONTAINER = $(OH_CLOUD_CONTAINER_$(OH_ICLOUD))
+OH_CLOUD_KEYCHAIN_GROUP_NO =
+OH_CLOUD_KEYCHAIN_GROUP_YES = $(AppIdentifierPrefix)dev.openhuman.shared
+OH_CLOUD_KEYCHAIN_GROUP = $(OH_CLOUD_KEYCHAIN_GROUP_$(OH_ICLOUD))
+OH_APS_ENVIRONMENT = production
+
 COMPILATION_CACHE_ENABLE_CACHING = YES
 COMPILATION_CACHE_CAS_PATH = $(HOME)/Library/Caches/OpenHuman/compilation-cache
 

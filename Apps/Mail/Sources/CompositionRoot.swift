@@ -6,6 +6,7 @@ import MailSystem
 import MailUI
 import MailUIMac
 import OpenHumanCore
+import OpenHumanCloudSyncApple
 import OpenHumanGmail
 import OpenHumanGmailApple
 import OpenHumanMailLive
@@ -31,6 +32,9 @@ extension CompositionRoot {
                         environment: [String: String] = ProcessInfo.processInfo.environment) -> AppModel {
         PlatformServices.current = .mac
         developerHome = BuildFlavor.home
+        #if DEBUG
+        CloudProbe.launchIfRequested(arguments: arguments)
+        #endif
         #if DEBUG || OH_DEV_TOOLS
         if let app = fakeApp(arguments: arguments, environment: environment) { return app }
         #endif

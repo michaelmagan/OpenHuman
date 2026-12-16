@@ -18,6 +18,7 @@ packages:
   OpenHumanStore: { path: ../../Packages/OpenHumanStore }
   OpenHumanGmail: { path: ../../Packages/OpenHumanGmail }
   OpenHumanSync: { path: ../../Packages/OpenHumanSync }
+  OpenHumanCloudSync: { path: ../../Packages/OpenHumanCloudSync }
   OpenHumanAI: { path: ../../Packages/OpenHumanAI }
   OpenHumanAIMLX: { path: ../../Packages/OpenHumanAIMLX }
   OpenHumanSemanticIndex: { path: ../../Packages/OpenHumanSemanticIndex }
@@ -94,6 +95,7 @@ targets:
       # Linked in every flavour; only Debug and DevTools builds compile the -UseFakeGmail entry point that uses it
       - { package: OpenHumanGmail, product: OpenHumanGmailTesting }
       - { package: OpenHumanSync, product: OpenHumanSync }
+      - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncApple }
       - { package: OpenHumanAI, product: OpenHumanAI }
       - { package: OpenHumanAI, product: OpenHumanAIApple }
       - { package: OpenHumanAI, product: OpenHumanAIAgentCLI }

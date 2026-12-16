@@ -20,6 +20,7 @@ packages:
   OpenHumanSync: { path: ../../Packages/OpenHumanSync }
   OpenHumanMailLive: { path: ../../Packages/OpenHumanMailLive }
   OpenHumanLinks: { path: ../../Packages/OpenHumanLinks }
+  OpenHumanCloudSync: { path: ../../Packages/OpenHumanCloudSync }
 targets:
   MailiOS:
     type: application
@@ -53,7 +54,7 @@ targets:
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
         UISupportedInterfaceOrientations:
           [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
-        UIBackgroundModes: [fetch, processing]
+        UIBackgroundModes: [fetch, processing, remote-notification]
         BGTaskSchedulerPermittedIdentifiers:
           - $(PRODUCT_BUNDLE_IDENTIFIER).refresh
           - $(PRODUCT_BUNDLE_IDENTIFIER).processing
@@ -65,6 +66,8 @@ targets:
         NSContactsUsageDescription: Suggest names and addresses as you type.
         NSFaceIDUsageDescription: Unlock your mail with Face ID.
         OHAppGroupID: group.$(OH_BUNDLE_ID_PREFIX).mail
+        OHCloudContainer: $(OH_CLOUD_CONTAINER)
+        OHCloudKeychainGroup: $(OH_CLOUD_KEYCHAIN_GROUP)
         ITSAppUsesNonExemptEncryption: false
         OHGitCommit: $(OH_GIT_COMMIT)
         OHReleaseChannel: $(OH_RELEASE_CHANNEL)
@@ -86,12 +89,14 @@ targets:
       - { package: OpenHumanMailLive, product: OpenHumanMailLive }
       - { package: OpenHumanMailLive, product: MailSystem }
       - { package: OpenHumanLinks, product: OpenHumanLinks }
+      - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncApple }
       - { target: MailShare, embed: true }
       - { target: MailWidgets, embed: true }
     settings:
       base:
-        # The App Group `group.$(OH_BUNDLE_ID_PREFIX).mail`, shared with both extensions
-        CODE_SIGN_ENTITLEMENTS: Entitlements/MailiOS.entitlements
+        # The App Group `group.$(OH_BUNDLE_ID_PREFIX).mail`, shared with both extensions; OH_ICLOUD = YES in Local.xcconfig
+        # switches to the file that adds iCloud, the shared keychain group and push
+        CODE_SIGN_ENTITLEMENTS: $(OH_ENTITLEMENTS)
   MailShare:
     type: app-extension
     platform: iOS

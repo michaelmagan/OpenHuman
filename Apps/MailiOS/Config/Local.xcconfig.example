@@ -2,3 +2,8 @@
 DEVELOPMENT_TEAM = ABCDE12345           // your personal team ID (Xcode > Settings > Accounts)
 CODE_SIGN_IDENTITY = Apple Development
 OH_BUNDLE_ID_PREFIX = dev.openhuman.yourname   // must be unique to your team
+
+// Optional: iCloud sync with the Mac app (CloudKit, shared keychain group, push). Needs the team above, a device build with
+// -allowProvisioningUpdates, and an iCloud container named iCloud.<OH_BUNDLE_ID_PREFIX>.mail on that team. Leave it off
+// (the default) for simulator builds and for builds without a team.
+// OH_ICLOUD = YES
