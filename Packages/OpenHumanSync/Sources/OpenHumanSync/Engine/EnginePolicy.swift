@@ -48,6 +48,8 @@ enum EnginePolicy {
             return Set(refs.map(\.accountID))
         case let .modifyMessageLabels(account, _, _, _), let .createLabel(account, _, _):
             return [account]
+        case let .modifyMessages(edits):
+            return Set(edits.map(\.account))
         case let .setReminder(ref, _, _), let .cancelReminder(ref):
             return [ref.accountID]
         }
