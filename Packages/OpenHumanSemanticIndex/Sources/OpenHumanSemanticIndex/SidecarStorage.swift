@@ -493,27 +493,12 @@ enum Int8Quantizer {
 
     @inline(__always)
     static func score(query: UnsafeBufferPointer<Int8>, queryScale: Float, slot: UnsafeRawPointer, dimension: Int) -> Float {
-        guard dimension > 0, query.count >= dimension, let qBase = query.baseAddress else { return 0 }
-        let qRaw = UnsafeRawPointer(qBase)
+        // Checked once per call, never per element. The plain widening loop below compiles to the int8 `sdot`
+        // dot-product instructions on arm64; hand-written `SIMD8<Int32>` lanes do not and were measurably slower.
+        guard dimension > 0, query.count >= dimension, let q = query.baseAddress else { return 0 }
         let values = slot.assumingMemoryBound(to: Int8.self)
-        let chunks = dimension & ~15
-        var acc0 = SIMD8<Int32>.zero
-        var acc1 = SIMD8<Int32>.zero
-        var index = 0
-        while index < chunks {
-            let q0 = SIMD8<Int32>(truncatingIfNeeded: qRaw.loadUnaligned(fromByteOffset: index, as: SIMD8<Int8>.self))
-            let v0 = SIMD8<Int32>(truncatingIfNeeded: slot.loadUnaligned(fromByteOffset: index, as: SIMD8<Int8>.self))
-            acc0 &+= q0 &* v0
-            let q1 = SIMD8<Int32>(truncatingIfNeeded: qRaw.loadUnaligned(fromByteOffset: index + 8, as: SIMD8<Int8>.self))
-            let v1 = SIMD8<Int32>(truncatingIfNeeded: slot.loadUnaligned(fromByteOffset: index + 8, as: SIMD8<Int8>.self))
-            acc1 &+= q1 &* v1
-            index += 16
-        }
-        var sum: Int32 = (acc0 &+ acc1).wrappedSum()
-        while index < dimension {
-            sum &+= Int32(qBase[index]) &* Int32(values[index])
-            index += 1
-        }
+        var sum: Int32 = 0
+        for index in 0..<dimension { sum &+= Int32(q[index]) &* Int32(values[index]) }
         let scale = Float(bitPattern: UInt32(littleEndian: slot.loadUnaligned(fromByteOffset: dimension, as: UInt32.self)))
         return Float(sum) * queryScale * scale
     }

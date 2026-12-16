@@ -15,6 +15,8 @@ struct HistoryBatch: Sendable, Equatable {
     var addedHistoryIDs: [String: HistoryID] = [:]
     var unknownLabelIDs: Set<String> = []
     var deleteHistoryID: HistoryID?
+    // Why: a fetched message without a threadId falls back to the thread its history record named
+    var threadIDs: [String: String] = [:]
 
     static func == (a: HistoryBatch, b: HistoryBatch) -> Bool {
         a.addedMessageIDs == b.addedMessageIDs && a.deletedMessageIDs == b.deletedMessageIDs
@@ -52,17 +54,32 @@ enum GmailMapper {
                     threadsTotal: l.threadsTotal, threadsUnread: l.threadsUnread)
     }
 
-    static func messageUpsert(_ m: GmailMessage, includeBody: Bool) throws -> MessageUpsert {
-        guard let thread = m.threadId else { throw GmailMapperError.missingField("messages/\(m.id).threadId") }
-        guard let history = m.historyIDValue else { throw GmailMapperError.missingField("messages/\(m.id).historyId") }
-        guard let date = m.internalDateValue else { throw GmailMapperError.missingField("messages/\(m.id).internalDate") }
+    // Why: Gmail sometimes omits a field; the caller's context (the thread fetched, the history record) fills it in
+    struct MessageFallback: Sendable, Equatable {
+        var threadID: String?
+        var historyID: HistoryID?
+    }
+
+    static func messageUpsert(_ m: GmailMessage, includeBody: Bool,
+                              fallback: MessageFallback = MessageFallback()) throws -> MessageUpsert {
+        guard let thread = m.threadId ?? fallback.threadID else {
+            throw GmailMapperError.missingField("messages/\(m.id).threadId")
+        }
+        guard let history = m.historyIDValue ?? fallback.historyID else {
+            throw GmailMapperError.missingField("messages/\(m.id).historyId")
+        }
+        let parsed = try m.payload.map { payload in
+            try MIMEParser.parse(gmailPayload: payload.mimePart(includeBody: includeBody),
+                                 options: MIMEParseOptions(body: includeBody, attachmentData: false))
+        }
+        guard let date = m.internalDateValue ?? parsed?.date else {
+            throw GmailMapperError.missingField("messages/\(m.id).internalDate")
+        }
         var upsert = MessageUpsert(gmailMessageID: GmailMessageID(m.id), gmailThreadID: GmailThreadID(thread),
                                    historyID: history, internalDate: date,
                                    labelIDs: (m.labelIds ?? []).map { GmailLabelID($0) },
                                    snippet: m.snippet ?? "", sizeEstimate: m.sizeEstimate ?? 0)
-        guard let payload = m.payload else { return upsert }
-        let options = MIMEParseOptions(body: includeBody, attachmentData: false)
-        let parsed = try MIMEParser.parse(gmailPayload: payload.mimePart(includeBody: includeBody), options: options)
+        guard let parsed else { return upsert }
         upsert.headers = headers(parsed)
         if includeBody {
             let (body, attachments) = bodyUpsert(parsed)
@@ -126,6 +143,7 @@ enum GmailMapper {
         var deltas: [LabelDelta] = []
         var maxDelete: UInt64?
         func note(_ message: GmailMessage, _ labels: [String]) {
+            if let thread = message.threadId { batch.threadIDs[message.id] = thread }
             if let existing = message.labelIds {
                 for id in existing {
                     if id == "DRAFT" {

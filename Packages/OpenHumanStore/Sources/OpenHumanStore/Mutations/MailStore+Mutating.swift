@@ -54,6 +54,8 @@ extension MailStore {
             return try ThreadActions.modifyLabels(refs, add: add, remove: remove, origin: origin, in: db)
         case let .modifyMessageLabels(account, ids, add, remove):
             return try ThreadActions.modifyMessageLabels(account, ids, add: add, remove: remove, origin: origin, in: db)
+        case let .modifyMessages(edits):
+            return try ThreadActions.modifyMessages(edits, origin: origin, in: db)
         case let .snooze(refs, until):
             return try SnoozeMutations.snooze(refs, until: until, origin: origin, in: db)
         case let .unsnooze(refs):
@@ -84,6 +86,8 @@ extension MailStore {
         case let .modifyLabels(refs, add, remove): return .modifyLabels(refs, add: remove, remove: add)
         case let .modifyMessageLabels(account, ids, add, remove):
             return .modifyMessageLabels(account, ids, add: remove, remove: add)
+        case let .modifyMessages(edits):
+            return .modifyMessages(edits.map { MessageLabelEdit(account: $0.account, ids: $0.ids, add: $0.remove, remove: $0.add) })
         case .snooze, .unsnooze, .clearSnooze, .setReminder, .cancelReminder, .createLabel:
             return nil
         }

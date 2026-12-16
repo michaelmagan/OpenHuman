@@ -75,6 +75,17 @@ private let padding = String(repeating: "&#847;&zwnj;&nbsp;", count: 40)
         #expect(out.contains("Hello"))
     }
 
+    @Test func emptyBlocksPaintedByAClassRuleAreKept() {
+        let bar = body("<style>.bar{height:8px;background:#f60}</style><div class=\"bar\"></div><p>Hi</p>")
+        #expect(bar.hasPrefix("<div class=\"bar\"></div>"))
+        let media = body("<style>@media (max-width:600px){.hero{min-height:120px}}</style><table class=\"hero\"><tr><td></td></tr></table><p>Hi</p>")
+        #expect(media.contains("class=\"hero\""))
+        let reset = body("<style>.x{border:0;background:none}</style><div class=\"x\"></div><p>Hi</p>")
+        #expect(!reset.contains("class=\"x\""), "rules that paint nothing do not count")
+        let ancestor = body("<style>.bar td{background:#f60}</style><div class=\"bar\"></div><p>Hi</p>")
+        #expect(!ancestor.contains("class=\"bar\""), "only the selector's subject counts")
+    }
+
     @Test func leadingLineBreaksAndNbspAreDropped() {
         let out = body("&nbsp;<br><br><br>\u{200B}<br><b>Hello</b>")
         #expect(!out.contains("<br"))

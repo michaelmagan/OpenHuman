@@ -198,6 +198,54 @@ extension MailEngine {
         await draftDebouncer?.cancel(id)
     }
 
+    // Why: autosave writes SQLite at once but the upload waits for a pause; a crash in that gap left the Gmail copy
+    // old with nothing queued to update it, so at launch every draft with local changes gets its upload queued
+    @discardableResult
+    func queueUnsavedDraftUploads(_ account: AccountItem) -> [DraftID] {
+        guard EnginePolicy.runsDrainer(account: account) else { return [] }
+        let drafts: [DraftListItem]
+        let ops: [OperationItem]
+        do {
+            drafts = try store.drafts(account: account.id, states: [.editing, .scheduled, .failed],
+                                      limit: Self.catchUpDraftLimit)
+            ops = try store.operations(account: account.id, statuses: [.pending, .inFlight, .failed],
+                                       limit: Self.catchUpOperationLimit)
+        } catch {
+            log.error("account \(account.id.rawValue): draft catch-up skipped (\(AccountSyncer.code(error)))")
+            return []
+        }
+        var queued: [DraftID] = []
+        // Runs with no suspension point so a second launch of the same account cannot interleave
+        for draft in drafts where Self.needsCatchUpUpload(draft, ops: ops) {
+            do {
+                _ = try store.saveDraftRemotely(draft.id)
+                queued.append(draft.id)
+            } catch {
+                log.notice("draft \(draft.id.rawValue): catch-up upload skipped (\(String(describing: type(of: error))))")
+            }
+        }
+        if !queued.isEmpty {
+            log.notice("account \(account.id.rawValue): queued \(queued.count) unsaved draft upload(s)")
+        }
+        return queued
+    }
+
+    static let catchUpDraftLimit = 5_000
+    static let catchUpOperationLimit = 5_000
+
+    static func needsCatchUpUpload(_ draft: DraftListItem, ops: [OperationItem]) -> Bool {
+        guard draft.isDirty, !draft.hasRemoteConflict else { return false }
+        // A composer opened and never typed in: nothing worth a Gmail draft (closing it uploads or discards it)
+        if draft.origin == .user, draft.gmailDraftID == nil, draft.localVersion <= 1 { return false }
+        for op in ops {
+            guard case let .upsertDraft(id, version) = op.payload, id == draft.id else { continue }
+            if op.status == .pending || op.status == .inFlight { return false }
+            // A permanent failure for this exact version is already shown; the next edit retries it
+            if op.status == .failed, version == draft.localVersion { return false }
+        }
+        return true
+    }
+
     func saveRemotelyNow(_ id: DraftID, account: AccountID) async throws {
         _ = try store.saveDraftRemotely(id)
         await poke([account])
@@ -217,16 +265,41 @@ public enum DraftSkeleton {
         return skeleton.map { ComposeSupport.merge(nil, $0, forwarded: forwarded) }
     }
 
-    // As in the reader's tiles: only an inline part whose Content-ID the HTML shows stays out (an inline PDF is a file)
+    // An inline part whose Content-ID the forwarded HTML shows goes along as an inline part with the same Content-ID,
+    // so the quote's cid: pictures resolve for the recipient; every other part (an inline PDF included) is a file
     public static func forwardedAttachments(_ attachments: [AttachmentItem], html: String?) -> [DraftAttachment] {
         let shown = html?.lowercased() ?? ""
-        return attachments.filter { item in
-            guard item.isInline, let cid = item.contentID, !cid.isEmpty else { return true }
-            return !shown.contains("cid:" + cid.lowercased())
-        }.map {
-            DraftAttachment(sourceAttachmentID: $0.id, filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
-                            isInline: false)
+        return attachments.map { item in
+            if item.isInline, let cid = item.contentID.map(bareContentID), isSendableContentID(cid),
+               references(shown, cid: cid) {
+                return DraftAttachment(sourceAttachmentID: item.id, filename: item.filename, mimeType: item.mimeType,
+                                       size: item.size, contentID: cid, isInline: true)
+            }
+            return DraftAttachment(sourceAttachmentID: item.id, filename: item.filename, mimeType: item.mimeType,
+                                   size: item.size, isInline: false)
         }
+    }
+
+    static func bareContentID(_ cid: String) -> String {
+        cid.trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\r\n"))
+    }
+
+    // Why: the MIME builder refuses a Content-ID outside printable ASCII; such a part goes as a file instead of
+    // failing every upload of the forward
+    static func isSendableContentID(_ cid: String) -> Bool {
+        !cid.isEmpty && cid.unicodeScalars.allSatisfy { $0.value > 0x20 && $0.value < 0x7F && $0 != "<" && $0 != ">" }
+    }
+
+    // `cid:logo2` in the HTML does not show the part whose Content-ID is `logo`
+    static func references(_ lowercasedHTML: String, cid: String) -> Bool {
+        let needle = "cid:" + cid.lowercased()
+        var from = lowercasedHTML.startIndex
+        while let hit = lowercasedHTML.range(of: needle, range: from..<lowercasedHTML.endIndex) {
+            guard hit.upperBound < lowercasedHTML.endIndex else { return true }
+            if "\"' >)\t\r\n".contains(lowercasedHTML[hit.upperBound]) { return true }
+            from = hit.upperBound
+        }
+        return false
     }
 
     static func logicalText(_ body: MessageBody) -> String? {
@@ -291,6 +364,8 @@ enum ComposeSupport {
         if out.bcc.isEmpty { out.bcc = stored.bcc }
         if out.subject.isEmpty { out.subject = stored.subject }
         if out.from == nil { out.from = stored.from }
+        // Why: the CLI and agent tools send no attachments; an update must not drop the files the draft carries
+        if out.attachments.isEmpty { out.attachments = stored.attachments }
         guard let quote = stored.bodyHTML.range(of: quoteMarker) else { return out }
         out.bodyHTML = update.bodyHTML + stored.bodyHTML[quote.lowerBound...]
         if let attribution = firstQuoteLine(String(stored.bodyHTML[quote.lowerBound...])),
