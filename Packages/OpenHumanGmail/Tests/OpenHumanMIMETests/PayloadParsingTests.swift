@@ -72,6 +72,23 @@ import Testing
         #expect(HTMLText.extract("<div><span style=\"display:none\">secret</div>after") == "after")
         #expect(HTMLText.extract("<p style=\"max-height:0\">overflows</p>") == "overflows")
     }
+
+    @Test func htmlToTextDecodesNamedEntities() {
+        #expect(HTMLText.extract("<p>caf&eacute; &Eacute;t&eacute; &euro;5 &trade; co&shy;operate &szlig; &auml;</p>")
+            == "café Été €5 ™ cooperate ß ä")
+        #expect(HTMLText.extract("&notanentity; &EACUTE;") == "&notanentity; &EACUTE;")
+    }
+
+    @Test func visibleTextAndContent() {
+        #expect(!HTMLText.hasVisibleText("<html><head><title>T</title><style>p{}</style></head><body></body></html>"))
+        #expect(!HTMLText.hasVisibleText("<div dir=\"ltr\"><br></div>\r\n&nbsp; &nbsp;"))
+        #expect(!HTMLText.hasVisibleText("<p style=\"display:none\">preheader</p>"))
+        #expect(HTMLText.hasVisibleText("<p style=\"display:none\">preheader</p><p>Shown</p>"))
+        #expect(HTMLText.hasVisibleText("<p>&eacute;</p>"))
+        #expect(!HTMLText.hasVisibleContent("<html><body><br></body></html>"))
+        #expect(HTMLText.hasVisibleContent("<p><IMG src=\"cid:chart@x\"></p>"))
+        #expect(HTMLText.hasVisibleContent("<td style=\"background-image:url(cid:bg@x)\"></td>"))
+    }
 }
 
 @Suite struct PayloadParsingTests {
@@ -194,7 +211,142 @@ import Testing
         let parsed = try MIMEParser.parse(gmailPayload: root)
         #expect(parsed.htmlBody
             == "<p>Rich</p><hr><div style=\"white-space:pre-wrap\">List footer\n&lt;unsubscribe&gt;</div>")
-        #expect(parsed.textBody == "List footer\n<unsubscribe>")
+        // The footer alone is not the message's text; readers of the text take it from the joined HTML
+        #expect(parsed.textBody == nil && parsed.textFormat == .fixed)
+    }
+
+    @Test func textAndHTMLSiblingsInMixedAreAlternatives() throws {
+        let text = leaf("0", "text/plain", "Lunch is at noon\nin the atrium.")
+        let html = leaf("1", "text/html", "<html><body><p>Lunch is at noon in the atrium.</p></body></html>")
+        let pdf = GmailPayloadPart(partID: "2", mimeType: "application/pdf", filename: "menu.pdf",
+                                   headers: [.init(name: "Content-Disposition", value: "attachment; filename=\"menu.pdf\"")],
+                                   attachmentID: "ATT", size: 10, parts: [])
+        for parts in [[text, html], [html, text], [text, html, pdf]] {
+            let parsed = try MIMEParser.parse(gmailPayload: GmailPayloadPart(partID: "", mimeType: "multipart/mixed",
+                                                                             headers: top, parts: parts))
+            #expect(parsed.htmlBody == "<html><body><p>Lunch is at noon in the atrium.</p></body></html>")
+            #expect(parsed.textBody == "Lunch is at noon\nin the atrium.")
+        }
+
+        let short = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", "Hi"), leaf("1", "text/html", "<p>Hi</p>")]))
+        #expect(short.htmlBody == "<p>Hi</p>" && short.textBody == "Hi")
+
+        let blank = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: "multipart/mixed", headers: top,
+            parts: [leaf("0", "text/plain", "The shipment left."), leaf("1", "text/html", "<div dir=\"ltr\"><br></div>")]))
+        #expect(blank.htmlBody == nil && blank.textBody == "The shipment left.")
+    }
+
+    @Test func differentTextAndHTMLInMixedAreBothShown() throws {
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/mixed", headers: top,
+                                    parts: [leaf("0", "text/plain", "List header: weekly digest"),
+                                            leaf("1", "text/html", "<p>This week in the project</p>")])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.htmlBody == "<div style=\"white-space:pre-wrap\">List header: weekly digest</div><hr>"
+            + "<p>This week in the project</p>")
+        #expect(parsed.textBody == nil)
+    }
+
+    @Test func htmlSplitAroundAnAttachmentJoinsWithoutARule() throws {
+        let pdf = GmailPayloadPart(partID: "1.1", mimeType: "application/pdf", filename: "agenda.pdf",
+                                   headers: [.init(name: "Content-Disposition", value: "inline; filename=agenda.pdf")],
+                                   attachmentID: "ATT", size: 10, parts: [])
+        let split = GmailPayloadPart(partID: "1", mimeType: "multipart/mixed", headers: [],
+                                     parts: [leaf("1.0", "text/html", "<div>Here is the agenda.</div>"), pdf,
+                                             leaf("1.2", "text/html", "<div>See you Thursday.</div>")])
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                    parts: [leaf("0", "text/plain", "Here is the agenda.\n\nSee you Thursday."), split])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.htmlBody == "<div>Here is the agenda.</div><div>See you Thursday.</div>")
+        #expect(parsed.textBody == "Here is the agenda.\n\nSee you Thursday.")
+        #expect(parsed.attachments.map(\.filename) == ["agenda.pdf"])
+    }
+
+    @Test func ampWatchAndEnrichedAlternativesAreNotAttachments() throws {
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                    parts: [leaf("0", "text/plain", "Plain"),
+                                            leaf("1", "text/x-amp-html", "<html amp4email><body>AMP</body></html>"),
+                                            leaf("2", "text/watch-html", "<b>Watch</b>"),
+                                            leaf("3", "text/enriched", "<bold>Rich</bold>"),
+                                            leaf("4", "text/html", "<p>Rich</p>")])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.htmlBody == "<p>Rich</p>" && parsed.textBody == "Plain")
+        #expect(parsed.attachments.isEmpty)
+    }
+
+    @Test func blankHTMLAlternativeYieldsToText() throws {
+        for html in ["<html><body></body></html>", "<div dir=\"ltr\"><br></div>",
+                     "<html><body><p style=\"display:none\">Preview only</p>&nbsp;</body></html>"] {
+            let root = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                        parts: [leaf("0", "text/plain", "Real text"), leaf("1", "text/html", html)])
+            let parsed = try MIMEParser.parse(gmailPayload: root)
+            #expect(parsed.htmlBody == nil && parsed.textBody == "Real text", "\(html)")
+        }
+        let image = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                     parts: [leaf("0", "text/plain", "[chart]"),
+                                             leaf("1", "text/html", "<img src=\"https://example.com/chart.png\">")])
+        #expect(try MIMEParser.parse(gmailPayload: image).htmlBody == "<img src=\"https://example.com/chart.png\">")
+        let noText = GmailPayloadPart(partID: "", mimeType: "multipart/alternative", headers: top,
+                                      parts: [leaf("0", "text/plain", "\n"), leaf("1", "text/html", "<br>")])
+        #expect(try MIMEParser.parse(gmailPayload: noText).htmlBody == "<br>")
+    }
+
+    @Test func aNamedTextPartIsTheBodyWhenNothingElseIs() throws {
+        let single = leaf("", "text/plain", "Notes for the meeting", filename: "body.txt")
+        let alone = try MIMEParser.parse(gmailPayload: GmailPayloadPart(
+            partID: "", mimeType: single.mimeType, filename: "body.txt", headers: top + single.headers,
+            size: single.size, data: single.data, parts: []))
+        #expect(alone.textBody == "Notes for the meeting" && alone.attachments.isEmpty)
+
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/mixed", headers: top,
+                                    parts: [leaf("0", "text/plain", "See the notes."),
+                                            leaf("1", "text/plain", "Notes", filename: "notes.txt")])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.textBody == "See the notes.")
+        #expect(parsed.attachments.map(\.filename) == ["notes.txt"])
+
+        // Stored by Gmail as an attachment, so there is nothing to show inline
+        let stored = GmailPayloadPart(partID: "", mimeType: "text/plain", filename: "log.txt", headers: top,
+                                      attachmentID: "ATT", size: 4000, parts: [])
+        let storedParsed = try MIMEParser.parse(gmailPayload: stored)
+        #expect(storedParsed.textBody == nil && storedParsed.attachments.map(\.filename) == ["log.txt"])
+        #expect(!storedParsed.warnings.contains("body part stored as an attachment"))
+    }
+
+    @Test func relatedWithoutStartFallsBackToTheFirstPartWithABody() throws {
+        let image = GmailPayloadPart(partID: "0", mimeType: "image/png", filename: "logo.png",
+                                     headers: [MIMEHeaderField(name: "Content-ID", value: "<logo@x>")],
+                                     attachmentID: "ATT1", size: 120, parts: [])
+        let root = GmailPayloadPart(partID: "", mimeType: "multipart/related", headers: top,
+                                    parts: [image, leaf("1", "text/html", "<p>Logo <img src=\"cid:logo@x\"></p>")])
+        let parsed = try MIMEParser.parse(gmailPayload: root)
+        #expect(parsed.htmlBody == "<p>Logo <img src=\"cid:logo@x\"></p>")
+        #expect(parsed.attachments.map(\.filename) == ["logo.png"] && parsed.attachments[0].isInline)
+    }
+
+    @Test func htmlWithoutAMIMECharsetUsesItsMetaCharset() throws {
+        func htmlPart(_ data: Data) -> GmailPayloadPart {
+            GmailPayloadPart(partID: "", mimeType: "text/html", headers: top + [.init(name: "Content-Type", value: "text/html")],
+                             size: data.count, data: Base64URL.encode(data), parts: [])
+        }
+        let cyrillic = "<html><head><meta http-equiv=\"Content-Type\" content=\"text/html; charset=windows-1251\"></head>"
+            + "<body><p>Привет! Отчёт готов.</p></body></html>"
+        let parsedCyrillic = try MIMEParser.parse(gmailPayload: htmlPart(try #require(cyrillic.data(using: .windowsCP1251))))
+        #expect(parsedCyrillic.htmlBody == cyrillic)
+
+        let japanese = "<html><head><META CHARSET='Shift_JIS'></head><body><p>来週の会議は木曜日です。</p></body></html>"
+        let parsedJapanese = try MIMEParser.parse(gmailPayload: htmlPart(try #require(japanese.data(using: .shiftJIS))))
+        #expect(parsedJapanese.htmlBody == japanese)
+
+        // Valid UTF-8 is read as UTF-8 whatever the meta says
+        let utf8 = "<meta charset=\"iso-8859-1\"><p>café</p>"
+        #expect(try MIMEParser.parse(gmailPayload: htmlPart(Data(utf8.utf8))).htmlBody == utf8)
+
+        #expect(BodyCollector.metaCharset(Data("<meta name=\"x\"><meta charset = \"KOI8-R\">".utf8)) == "koi8-r")
+        #expect(BodyCollector.metaCharset(Data("<meta charset=\"utf-16\">".utf8)) == "utf-8")
+        #expect(BodyCollector.metaCharset(Data("<p>charset=koi8-r</p>".utf8)) == nil)
     }
 
     @Test func latin1BodyAndCalendarPart() throws {

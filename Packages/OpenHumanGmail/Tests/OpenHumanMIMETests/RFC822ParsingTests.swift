@@ -194,6 +194,86 @@ enum Fixture {
         #expect(latin.params["filename"] == "café.txt")
     }
 
+    @Test func contentTypeWithoutASemicolon() throws {
+        let parsedType = ContentType.parse("text/html charset=UTF-8")
+        #expect(parsedType.type == "text/html" && parsedType.params["charset"] == "UTF-8")
+        #expect(ContentType.parse("  text/plain  ").type == "text/plain")
+        let attachment = ContentType.parse("attachment filename=Report.PDF")
+        #expect(attachment.type == "attachment" && attachment.params["filename"] == "Report.PDF")
+
+        let m = try MIMEParser.parse(rfc822: crlf("Subject: s\nContent-Type: text/html charset=utf-8\n\n<p>caf\u{E9}</p>"))
+        #expect(m.htmlBody == "<p>caf\u{E9}</p>" && m.attachments.isEmpty)
+    }
+
+    @Test func mixedTextAndHTMLSiblingsShowOnce() throws {
+        let raw = """
+            Subject: Lunch
+            Content-Type: multipart/mixed; boundary="s"
+
+            --s
+            Content-Type: text/plain; charset=utf-8
+
+            Lunch is at noon in the atrium.
+            --s
+            Content-Type: text/html; charset=utf-8
+
+            <html><body><p>Lunch is at noon in the atrium.</p></body></html>
+            --s--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == "<html><body><p>Lunch is at noon in the atrium.</p></body></html>")
+        #expect(m.textBody == "Lunch is at noon in the atrium.")
+    }
+
+    @Test func namedSinglePartAndImageFirstRelatedHaveBodies() throws {
+        let named = try MIMEParser.parse(rfc822: crlf("Subject: s\nContent-Type: text/plain; name=body.txt\n\nThe body."))
+        #expect(named.textBody == "The body." && named.attachments.isEmpty)
+
+        let raw = """
+            Subject: Logo
+            Content-Type: multipart/related; boundary="r"
+
+            --r
+            Content-Type: image/png; name="logo.png"
+            Content-ID: <logo@x>
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --r
+            Content-Type: text/html; charset=utf-8
+
+            <p>Logo <img src="cid:logo@x"></p>
+            --r--
+            """
+        let related = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(related.htmlBody == "<p>Logo <img src=\"cid:logo@x\"></p>")
+        #expect(related.attachments.map(\.filename) == ["logo.png"] && related.attachments.first?.isInline == true)
+    }
+
+    @Test func gmailAMPAlternativeIsNotAnAttachment() throws {
+        let raw = """
+            Subject: Order
+            Content-Type: multipart/alternative; boundary="a"
+
+            --a
+            Content-Type: text/plain; charset=utf-8
+
+            Your order shipped.
+            --a
+            Content-Type: text/x-amp-html; charset=utf-8
+
+            <html amp4email><body>Your order shipped.</body></html>
+            --a
+            Content-Type: text/html; charset=utf-8
+
+            <p>Your order shipped.</p>
+            --a--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == "<p>Your order shipped.</p>" && m.textBody == "Your order shipped.")
+        #expect(m.attachments.isEmpty)
+    }
+
     @Test func deepNestingIsBounded() throws {
         var raw = "Subject: deep\r\nContent-Type: multipart/mixed; boundary=b0\r\n\r\n"
         let depth = 3000

@@ -150,6 +150,8 @@ struct BodyCollector {
     private static let unsafeFileNameChars = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
 
     private var depth = 0
+    // Set once a text part has been taken as the body; a named text part after it is an attachment
+    private var bodyFound = false
     private let decodeAttachmentData: Bool
 
     init(decodeAttachmentData: Bool) {
@@ -198,16 +200,28 @@ struct BodyCollector {
         }
         let dispositionHeader = Self.header(part, "Content-Disposition")
         let dispositionLower = dispositionHeader?.lowercased() ?? ""
-        if dispositionLower.hasPrefix("attachment") || (part.filenameValue?.isEmpty == false) {
+        let isTextBody = type == "text/html" || type == "text/plain"
+        // A named text part is the body when nothing before it was, as in a single-part `text/plain; name=body.txt`
+        let namedBody = part.filenameValue?.isEmpty == false && isTextBody && !bodyFound && part.hasBodyPayload
+        if dispositionLower.hasPrefix("attachment") || (part.filenameValue?.isEmpty == false && !namedBody) {
             addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
                           dispositionLower: dispositionLower, contentType: resolvedContentType)
             return Display()
         }
-        switch type {
-        case "text/html": return Display(html: decodeText(part, contentType: resolvedContentType()), text: nil)
-        case "text/plain":
+        if isTextBody {
             let ct = resolvedContentType()
-            return Display(html: nil, text: decodeText(part, contentType: ct), textFormat: Self.partTextFormat(ct))
+            guard let decoded = decodeText(part, contentType: ct, isHTML: type == "text/html") else {
+                if namedBody {
+                    addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
+                                  dispositionLower: dispositionLower, contentType: resolvedContentType)
+                }
+                return Display()
+            }
+            bodyFound = true
+            if type == "text/html" { return Display(html: decoded, text: nil) }
+            return Display(html: nil, text: decoded, textFormat: Self.partTextFormat(ct))
+        }
+        switch type {
         case "text/calendar":
             if let ics = decodeText(part, contentType: resolvedContentType()) { calendar.append(ics) }
             addAttachment(part, inRelated: inRelated, defaultName: "invite.ics",
@@ -228,7 +242,7 @@ struct BodyCollector {
 
     private mutating func alternative<Node: PayloadPartNode>(_ part: Node) -> Display {
         var result = Display()
-        for child in part.childParts {
+        for child in part.childParts where !Self.isUnshownAlternative(child) {
             let d = collect(child, inRelated: false)
             if let h = d.html { result.html = h }
             if let t = d.text {
@@ -236,7 +250,29 @@ struct BodyCollector {
                 result.textFormat = d.textFormat
             }
         }
+        return Self.withoutBlankHTML(result)
+    }
+
+    // Versions of the body for other readers (AMP, Apple Watch, enriched text) that a choice of HTML or plain text replaces
+    private static func isUnshownAlternative<Node: PayloadPartNode>(_ part: Node) -> Bool {
+        guard part.childParts.isEmpty, part.filenameValue?.isEmpty != false else { return false }
+        let type = (part.mimeTypeValue ?? contentType(part)?.type ?? "text/plain").lowercased()
+        guard type.hasPrefix("text/"), type != "text/plain", type != "text/html", type != "text/calendar" else { return false }
+        return !(header(part, "Content-Disposition")?.lowercased().hasPrefix("attachment") ?? false)
+    }
+
+    // An HTML version with nothing to see (no text, no images) must not hide a plain-text version that has text
+    private static func withoutBlankHTML(_ display: Display) -> Display {
+        guard let html = display.html, let text = display.text, !isBlank(text), !HTMLText.hasVisibleContent(html) else {
+            return display
+        }
+        var result = display
+        result.html = nil
         return result
+    }
+
+    private static func isBlank(_ text: String) -> Bool {
+        text.unicodeScalars.allSatisfy { $0.properties.isWhitespace }
     }
 
     private mutating func related<Node: PayloadPartNode>(_ part: Node,
@@ -248,34 +284,92 @@ struct BodyCollector {
             if let i = part.childParts.firstIndex(where: { Self.contentID($0) == wanted }) { rootIndex = i }
         }
         var result = Display()
+        var firstBody: Display?
         for (i, child) in part.childParts.enumerated() {
+            let d = collect(child, inRelated: true)
             if i == rootIndex {
-                result = collect(child, inRelated: true)
-            } else {
-                _ = collect(child, inRelated: true)
+                result = d
+            } else if firstBody == nil, d.html != nil || d.text != nil {
+                firstBody = d
             }
         }
+        // A root without a body (an image listed first and no `start`) leaves the body to the first part that has one
+        if result.html == nil, result.text == nil, let firstBody { return firstBody }
         return result
     }
 
     private mutating func mixed<Node: PayloadPartNode>(_ part: Node) -> Display {
-        var result = Display()
-        var haveBody = false
+        var bodies: [Display] = []
         for child in part.childParts {
             let d = collect(child, inRelated: false)
-            if !haveBody {
-                if d.html != nil || d.text != nil { result = d; haveBody = true }
-                continue
+            if d.html != nil || d.text != nil { bodies.append(d) }
+        }
+        if bodies.count == 2, let pair = Self.siblingAlternative(bodies[0], bodies[1]) { return pair }
+        guard var result = bodies.first else { return Display() }
+        var lastWasHTML = result.html != nil
+        // The text is kept only when every part gave text; otherwise readers of `text` take it from the joined HTML
+        var textComplete = result.text != nil
+        for d in bodies.dropFirst() {
+            if let h = d.html {
+                // HTML split around attachments (Apple Mail) joins without a rule
+                let separator = lastWasHTML ? "" : "<hr>"
+                result.html = (result.html ?? result.text.map(Self.htmlBlock) ?? "") + separator + h
             }
-            if let h = d.html { result.html = (result.html ?? result.text.map(Self.htmlBlock) ?? "") + "<hr>" + h }
             if let t = d.text {
                 if result.text != nil, result.textFormat != d.textFormat { result.textFormat = .fixed }
                 if result.text == nil { result.textFormat = d.textFormat }
                 result.text = result.text.map { $0 + "\n\n" + t } ?? t
                 if d.html == nil, let existing = result.html { result.html = existing + "<hr>" + Self.htmlBlock(t) }
+            } else {
+                textComplete = false
             }
+            lastWasHTML = d.html != nil
+        }
+        if !textComplete, result.html != nil {
+            result.text = nil
+            result.textFormat = .fixed
         }
         return result
+    }
+
+    // One plain-text and one HTML part side by side in multipart/mixed are often the same body sent twice. They are
+    // read as alternatives when one is blank or both start with the same words.
+    private static func siblingAlternative(_ a: Display, _ b: Display) -> Display? {
+        let pair: (html: String, text: Display)
+        if let html = a.html, a.text == nil, b.html == nil, b.text != nil {
+            pair = (html, b)
+        } else if let html = b.html, b.text == nil, a.html == nil, a.text != nil {
+            pair = (html, a)
+        } else {
+            return nil
+        }
+        guard let text = pair.text.text else { return nil }
+        let combined = Display(html: pair.html, text: text, textFormat: pair.text.textFormat)
+        if isBlank(text) { return Display(html: pair.html, text: nil) }
+        if !HTMLText.hasVisibleContent(pair.html) || sameContent(text: text, html: pair.html) {
+            return withoutBlankHTML(combined)
+        }
+        return nil
+    }
+
+    private static func sameContent(text: String, html: String) -> Bool {
+        let a = contentSignature(text)
+        let b = contentSignature(HTMLText.extract(html, maxBytes: 16 * 1024))
+        func covers(_ x: String, _ y: String) -> Bool {
+            let needle = String(x.prefix(64))
+            return !needle.isEmpty && (needle.count >= 12 || x == y) && y.contains(needle)
+        }
+        return covers(a, b) || covers(b, a)
+    }
+
+    // Lowercased letters and digits only, so line breaks, markup spacing and punctuation do not matter
+    private static func contentSignature(_ s: String) -> String {
+        var out = String.UnicodeScalarView()
+        for scalar in s.unicodeScalars.prefix(16 * 1024)
+        where scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+            out.append(contentsOf: scalar.properties.lowercaseMapping.unicodeScalars)
+        }
+        return String(out)
     }
 
     private mutating func addAttachment<Node: PayloadPartNode>(
@@ -309,7 +403,8 @@ struct BodyCollector {
 
     private mutating func decodeText<Node: PayloadPartNode>(
         _ part: Node,
-        contentType ct: (type: String, params: [String: String])?
+        contentType ct: (type: String, params: [String: String])?,
+        isHTML: Bool = false
     ) -> String? {
         let payload = part.decodeBodyData()
         guard payload.present else {
@@ -320,9 +415,35 @@ struct BodyCollector {
             addWarning("body part is not base64url")
             return nil
         }
-        let decoded = CharsetDecoder.decode(bytes, declaredCharset: ct?.params["charset"])
+        var charset = ct?.params["charset"]
+        // Without a MIME charset, HTML that is not UTF-8 is read in the charset its own <meta> names
+        if isHTML, charset?.trimmingCharacters(in: .whitespaces).isEmpty ?? true,
+           String(data: bytes, encoding: .utf8) == nil {
+            charset = Self.metaCharset(bytes) ?? charset
+        }
+        let decoded = CharsetDecoder.decode(bytes, declaredCharset: charset)
         if let warning = decoded.warning { addWarning(warning) }
         return decoded.text
+    }
+
+    // The charset in a `<meta charset=...>` or `<meta http-equiv content="...; charset=...">` in the first 2 KB
+    static func metaCharset(_ data: Data) -> String? {
+        let head = data.prefix(2048).map { $0 >= 0x41 && $0 <= 0x5A ? $0 | 0x20 : $0 }
+        let text = String(decoding: head.map { $0 < 0x80 ? $0 : 0x3F }, as: UTF8.self)
+        var searchStart = text.startIndex
+        while let meta = text.range(of: "<meta", range: searchStart..<text.endIndex) {
+            let tagEnd = text[meta.upperBound...].firstIndex(of: ">") ?? text.endIndex
+            searchStart = tagEnd
+            guard let key = text.range(of: "charset", range: meta.upperBound..<tagEnd) else { continue }
+            var rest = text[key.upperBound..<tagEnd].drop(while: \.isWhitespace)
+            guard rest.first == "=" else { continue }
+            rest = rest.dropFirst().drop { $0.isWhitespace || $0 == "\"" || $0 == "'" }
+            let name = rest.prefix { !$0.isWhitespace && !"\"';/>".contains($0) }
+            guard !name.isEmpty else { continue }
+            // As browsers do: a UTF-16 label in ASCII-compatible bytes means UTF-8
+            return name.hasPrefix("utf-16") ? "utf-8" : String(name)
+        }
+        return nil
     }
 
     private static func embeddedSubject<Node: PayloadPartNode>(_ part: Node) -> String? {
