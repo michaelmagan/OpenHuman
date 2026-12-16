@@ -146,13 +146,25 @@ public enum ComposeSerializer {
     public static func plainText(_ doc: RichTextDocument, signature: SignatureHTML?) -> String {
         var lines: [String] = []
         for block in doc.blocks { lines += text(block, indent: "") }
-        var out = lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }.joined(separator: "\n")
+        var out = lines.map(trimTrailingWhitespace).joined(separator: "\n")
         if let signature {
             let sig = (signature.text ?? PlainTextExtractor.text(fromHTML: signature.html, keepQuotes: true))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             if !sig.isEmpty { out += (out.isEmpty ? "" : "\n\n") + "-- \n" + sig }
         }
         return out
+    }
+
+    // Removes what the pattern `\s+$` removed: trailing Unicode White_Space scalars
+    static func trimTrailingWhitespace(_ line: String) -> String {
+        let scalars = line.unicodeScalars
+        var end = scalars.endIndex
+        while end > scalars.startIndex {
+            let previous = scalars.index(before: end)
+            guard scalars[previous].properties.isWhitespace else { break }
+            end = previous
+        }
+        return end == scalars.endIndex ? line : String(scalars[scalars.startIndex..<end])
     }
 
     static func text(_ block: RichTextDocument.Block, indent: String) -> [String] {

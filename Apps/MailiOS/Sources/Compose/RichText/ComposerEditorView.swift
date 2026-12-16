@@ -111,6 +111,8 @@ struct ComposerEditorView: UIViewRepresentable {
         var onLink: (URL?) -> Void = { _ in }
         var onTyped: ((String, Int) -> Void)?
         var onEdited: ((String, Int) -> Void)?
+        /// Called each time the whole body is converted for the session; lets a test count conversions.
+        var onDocumentRead: (() -> Void)?
         private var appliedRevision = -1
         private var appliedSnippet: UUID?
         private var images: [String: InlineImageContent] = [:]
@@ -167,7 +169,10 @@ struct ComposerEditorView: UIViewRepresentable {
             if session.documentRevision != appliedRevision {
                 let first = appliedRevision < 0
                 appliedRevision = session.documentRevision
-                if first || text.document != session.document { text.load(session.document, keepingUndo: !first) }
+                if first || text.document != session.document {
+                    text.load(session.document, keepingUndo: !first)
+                    session.editorReloaded(self)
+                }
             }
             if let insertion = session.pendingSnippet, insertion.id != appliedSnippet {
                 appliedSnippet = insertion.id
@@ -180,6 +185,7 @@ struct ComposerEditorView: UIViewRepresentable {
 
         func reload(_ text: ComposerTextView) {
             text.load(session.document, keepingUndo: true)
+            session.editorReloaded(self)
         }
 
         // MARK: Delegate
@@ -188,7 +194,8 @@ struct ComposerEditorView: UIViewRepresentable {
             guard let text = text as? ComposerTextView else { return }
             guard text.markedTextRange == nil else { return }
             text.normalizeAttributes()
-            session.updateBody(text.document)
+            // The session reads the body from this editor when something needs it, or after typing pauses
+            session.bodyEdited(in: self)
             publishFormat()
             text.invalidateIntrinsicContentSize()
             onEdited?(text.text, text.selectedRange.location)
@@ -244,6 +251,17 @@ struct ComposerEditorView: UIViewRepresentable {
 
 extension ComposerEditorView.Coordinator: ComposeTextEditing {
     var editorText: String { textView?.textStorage.string ?? "" }
+
+    var editorDocument: RichTextDocument? {
+        onDocumentRead?()
+        return textView?.document
+    }
+
+    /// True when nothing but whitespace is typed. Stops at the first visible character, so it does not grow with the draft.
+    var editorIsEmpty: Bool {
+        guard let string = textView?.textStorage.string else { return true }
+        return !string.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
+    }
 
     var editorSelection: Range<Int> {
         guard let range = textView?.selectedRange, range.location != NSNotFound else { return 0..<0 }
