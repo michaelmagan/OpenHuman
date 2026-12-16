@@ -31,7 +31,7 @@ import Testing
                                      account: account, generation: 1)
         let versions = try store.messageVersions(account: account, gmailThreadIDs: [GmailThreadID("t1")])
         let snapshot = try #require(versions[GmailThreadID("t1")])
-        #expect(Set(snapshot.map(\.gmailMessageID.rawValue)) == ["m1", "m2"])
+        #expect(Set(snapshot.map(\.gmailMessageID.rawValue)) == ["m1", "m2"] && snapshot.allSatisfy { $0.generation == 1 })
         _ = try store.upsertMessages([.fixture("m2", thread: "t1", minutes: 1, history: 14),
                                       .fixture("m3", thread: "t1", minutes: 2, history: 15)], account: account, generation: 1)
 
@@ -135,7 +135,9 @@ import Testing
         let items = [SyncFailedItem(kind: .message, gmailID: "m1", attempts: 3, errorCode: "server_500", firstFailedAt: at,
                                     lastFailedAt: at.addingTimeInterval(60), skipped: true),
                      SyncFailedItem(kind: .thread, gmailID: "t1", attempts: 1, errorCode: "decoding", firstFailedAt: at,
-                                    lastFailedAt: at, skipped: false)]
+                                    lastFailedAt: at, skipped: false),
+                     SyncFailedItem(kind: .message, gmailID: "m2", attempts: 4, errorCode: "mapping", firstFailedAt: at,
+                                    lastFailedAt: at, skipped: true, skippedAt: at, threadID: "t2", historyID: HistoryID(42))]
         try store.setSyncFailedItems(items, account: account)
         #expect(try store.syncFailedItems(account: account) == items)
         try store.setSyncFailedItems([], account: account)

@@ -19,7 +19,7 @@ extension MailStore {
             for start in stride(from: 0, to: rawIDs.count, by: 500) {
                 let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
                 for row in try Row.fetchAll(db.cached("""
-                    SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at
+                    SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at, m.sync_generation
                     FROM threads t JOIN messages m ON m.tid = t.tid
                     WHERE t.account_id = ? AND t.gmail_thread_id IN (SELECT value FROM json_each(?))
                     """), arguments: [account.rawValue, SQLJSON.stringArray(chunk)]) {
@@ -27,7 +27,8 @@ extension MailStore {
                     let history: Int64 = row["history_id"]
                     out[thread, default: []].append(StoredMessageVersion(
                         gmailMessageID: GmailMessageID(row["gmail_message_id"] as String), rowID: row["mid"],
-                        historyID: HistoryID(UInt64(max(history, 0))), writtenAt: row["updated_at"]))
+                        historyID: HistoryID(UInt64(max(history, 0))), writtenAt: row["updated_at"],
+                        generation: row["sync_generation"]))
                 }
             }
             return out
