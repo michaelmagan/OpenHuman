@@ -227,7 +227,7 @@ public struct ReaderFormatting: Sendable {
         lines.append(goes)
         for reason in link.reasons {
             switch reason {
-            case .domainMismatch, .addressMismatch: continue
+            case .domainMismatch, .addressMismatch, .phoneMismatch: continue
             case .credentialsInURL: lines.append("The address hides its real destination behind a name.")
             case .ipAddressHost: lines.append("The address is a bare IP address.")
             case .punycodeHost: lines.append("The address uses look-alike characters.")

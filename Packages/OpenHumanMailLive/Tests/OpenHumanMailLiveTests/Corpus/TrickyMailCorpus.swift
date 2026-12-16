@@ -10,7 +10,6 @@ enum TrickyInvariant: String, CaseIterable, Sendable {
 enum TrickyKnownIssue {
     static let latin1 = "iso-8859-1 is decoded as strict Latin-1, so windows-1252 punctuation becomes C1 control characters"
     static let forwardFold = "a forward that is not in English, or that comes from Outlook, is hidden behind the quote fold"
-    static let unclosedTags = "unclosed tags make the nesting limiter strip every later tag, including links"
     static let quotedInlineImages = "replies and forwards keep cid: references in the quoted HTML but carry no image parts for them"
     static let missingInlinePart = "an inline image whose part is missing renders as a broken image instead of a placeholder"
     static let longSubject = "a subject with an unbroken run longer than a header line makes the reply impossible to serialize"
@@ -145,7 +144,7 @@ extension TrickyMail {
         TrickyMail(name: "g4-huge-single-line", snippets: ["Huge line start."],
                    generated: { TrickyMailGenerator.hugeSingleLine(repeats: 100_000) }),
         TrickyMail(name: "g5-unclosed-tag-flood", snippets: ["Status update.", "full specification"],
-                   markup: ["href=\"https://docs.example.com/spec\""], known: [.markup: K.unclosedTags],
+                   markup: ["href=\"https://docs.example.com/spec\""],
                    generated: { TrickyMailGenerator.unclosedTagFlood(spans: 220) }),
     ]
 
