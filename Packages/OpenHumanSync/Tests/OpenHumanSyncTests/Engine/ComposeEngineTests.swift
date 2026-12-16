@@ -205,7 +205,8 @@ import Testing
                                                     initial: initial)
             let file = DraftAttachment(sourceAttachmentID: part.id, filename: "report.pdf", mimeType: part.mimeType,
                                        size: part.size, isInline: false)
-            #expect(try #require(try h.store.draft(created.id)).content.attachments == [file],
+            let createdDraft = try #require(try h.store.draft(created.id))
+            #expect(createdDraft.content.attachments == [file],
                     "a file the sender attached is a file with a chip, not a hidden inline part")
 
             // The user types; the composer saves its text before the quote it shows
@@ -340,7 +341,8 @@ import Testing
         // Gmail web sends the draft: the draft is gone, the message it became still holds the file
         await h.gmail.setSendKeepsMessageID(true)
         _ = try await h.gmail.sendDraft(id: sentElsewhere.draftID)
-        #expect(try await engine.draftRemoteAttachments(sent.id).first?.data == file.data)
+        let remoteAttachments = try await engine.draftRemoteAttachments(sent.id)
+        #expect(remoteAttachments.first?.data == file.data)
 
         // Deleted elsewhere: nothing holds the bytes, and the part says so rather than vanishing
         try await h.gmail.deleteDraft(id: deletedElsewhere.draftID)

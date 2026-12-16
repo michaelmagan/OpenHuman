@@ -78,9 +78,11 @@ import Testing
         let picture = try #require(session.addInlineImage(data: Self.png, fileExtension: "png"))
         session.updateBody(RichTextDocument(blocks: [.paragraph([.text("First words", [])]), .image(picture)]))
         await session.settle()
-        let stored = try #require(await f.draftRow(old)).fields.attachments
+        let storedRow = try #require(await f.draftRow(old))
+        let stored = storedRow.fields.attachments
         #expect(stored.count == 2 && stored.allSatisfy { $0.localPath?.contains("/\(old.rawValue)/") == true })
-        let pastedBytes = try #require(bytes(f, try #require(stored.first { $0.isInline })))
+        let storedPicture = try #require(stored.first { $0.isInline })
+        let pastedBytes = try #require(bytes(f, storedPicture))
 
         try await goneElsewhere(f, session, old)
         session.updateBody(RichTextDocument(blocks: [.paragraph([.text("Second thoughts", [])]), .image(picture)]))
