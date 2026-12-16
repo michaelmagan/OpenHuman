@@ -218,10 +218,11 @@ public struct MessageSummary: Sendable, Hashable, Identifiable {
     public let isUnread: Bool
     public let attachments: [AttachmentInfo]
     public let hasCalendarInvite: Bool
+    public let subject: String
 
     public init(id: MessageKey, from: EmailAddress?, to: [EmailAddress], cc: [EmailAddress], bcc: [EmailAddress],
                 date: Date, snippet: String, isUnread: Bool, attachments: [AttachmentInfo],
-                hasCalendarInvite: Bool = false) {
+                hasCalendarInvite: Bool = false, subject: String = "") {
         self.id = id
         self.from = from
         self.to = to
@@ -232,6 +233,7 @@ public struct MessageSummary: Sendable, Hashable, Identifiable {
         self.isUnread = isUnread
         self.attachments = attachments
         self.hasCalendarInvite = hasCalendarInvite
+        self.subject = subject
     }
 }
 

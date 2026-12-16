@@ -9,7 +9,7 @@ extension ComposeManager {
         let creating = sessions.contains { session in
             session.draftKey == nil && session.canPersist && session.thread.map { Self.sameConversation($0, thread) } == true
         }
-        return Self.draftCards(drafts, inUse: draftKeysInUse, discarding: discardingDrafts,
+        return Self.draftCards(drafts, inUse: draftKeysInUse(besides: drafts), discarding: discardingDrafts,
                                adding: !creating, shown: shown)
     }
 
@@ -23,12 +23,23 @@ extension ComposeManager {
         a == b || (a.account == b.account && a.gmailThreadID == b.gmailThreadID)
     }
 
-    var draftKeysInUse: Set<DraftKey> {
+    var draftKeysInUse: Set<DraftKey> { draftKeysInUse(besides: []) }
+
+    // Why: a scheduled composer stands for its draft only while the draft is scheduled. One whose stored draft is back to
+    // a plain draft (cancelled here, on another device or by a batch send) no longer hides that draft or blocks its Discard
+    func draftKeysInUse(besides rows: [DraftSummary]) -> Set<DraftKey> {
         var keys = Set(sessions.compactMap(\.draftKey))
         for send in held.values { if let key = send.session.draftKey { keys.insert(key) } }
         for pending in pendingDiscards.values { if let key = pending.session.draftKey { keys.insert(key) } }
-        for session in scheduled.values { if let key = session.draftKey { keys.insert(key) } }
+        let unscheduled = Set(rows.filter { $0.status != .scheduled }.map(\.id))
+        for session in scheduled.values {
+            if let key = session.draftKey, !unscheduled.contains(key) { keys.insert(key) }
+        }
         return keys
+    }
+
+    func releaseScheduledComposers(of key: DraftKey) {
+        for (id, session) in scheduled where session.draftKey == key { scheduled[id] = nil }
     }
 
     /// Continues a draft shown in its conversation: its composer opens under the conversation.
@@ -47,6 +58,7 @@ extension ComposeManager {
             return nil
         }
         let key = draft.id
+        if draft.status != .scheduled { releaseScheduledComposers(of: key) }
         guard !discardingDrafts.contains(key), !draftKeysInUse.contains(key) else { return nil }
         let id = UUID()
         discardingDrafts.insert(key)

@@ -147,4 +147,50 @@ import Testing
         #expect(f.postedToasts.contains { $0.hasPrefix("Couldn't discard the draft.") })
         #expect(await f.draftRow(own.id) != nil, "the draft is kept")
     }
+
+    @Test func aReplyScheduledAndThenCancelledShowsItsCardAgainAndItsDiscardWorks() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let own = try await ownReplyDraft(f)
+        let thread = try #require(own.thread)
+        var reader = try await openReader(f, thread)
+        await soon { reader.drafts.contains { $0.id == own.id } }
+
+        // Cancelled from the conversation's row action
+        f.compose.continueDraft(own)
+        await soon { f.compose.windowSession?.draftKey == own.id }
+        var session = try #require(f.compose.windowSession)
+        await f.compose.schedule(session, at: fixedNow.addingTimeInterval(7_200))
+        // Scheduling from the docked composer returns to the list; the conversation is opened again
+        reader = try await openReader(f, thread)
+        await soon { !reader.drafts.contains { $0.id == own.id } }
+        guard case .started(let cancelling) = f.compose.cancelScheduledSend(in: thread) else {
+            Issue.record("expected the cancel to start")
+            return
+        }
+        await cancelling.value
+        await soon { reader.drafts.contains { $0.id == own.id } }
+        #expect(f.compose.draftCards(reader.drafts, in: reader.thread).contains { $0.id == own.id },
+                "the scheduled composer no longer hides the draft")
+        #expect(f.compose.scheduled.isEmpty, "the scheduled composer is let go")
+
+        // Cancelled somewhere else: the stored draft is back to a plain draft
+        f.compose.continueDraft(own)
+        await soon { f.compose.windowSession?.draftKey == own.id }
+        session = try #require(f.compose.windowSession)
+        await f.compose.schedule(session, at: fixedNow.addingTimeInterval(7_200))
+        // Scheduling from the docked composer returns to the list; the conversation is opened again
+        reader = try await openReader(f, thread)
+        await soon { !reader.drafts.contains { $0.id == own.id } }
+        try await f.store.cancelScheduledSend(own.id)
+        await soon { reader.drafts.contains { $0.id == own.id } }
+        #expect(f.compose.draftCards(reader.drafts, in: reader.thread).contains { $0.id == own.id })
+
+        let card = try #require(reader.drafts.first { $0.id == own.id })
+        #expect(f.compose.discardDraft(card) != nil, "Discard on the card is not refused")
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(await f.draftRow(own.id) == nil)
+        #expect(!f.recorder.calls.contains { $0.hasPrefix("send") })
+    }
 }

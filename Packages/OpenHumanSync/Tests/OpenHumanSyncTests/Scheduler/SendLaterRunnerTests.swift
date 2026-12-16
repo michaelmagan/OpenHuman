@@ -177,9 +177,11 @@ import Testing
         return (row.id, try #require(row.sendAt))
     }
 
-    private func runner(_ h: EngineHarness, _ syncer: AccountSyncer, editing: EditingFlag) -> SendLaterRunner {
+    private func runner(_ h: EngineHarness, _ syncer: AccountSyncer, editing: EditingFlag,
+                        events: EventLog = EventLog(), reachable: EditingFlag? = nil) -> SendLaterRunner {
         let context = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
-                                    jitter: .zero, emit: { _ in }, pokeDrainer: {}, isReachable: { true },
+                                    jitter: .zero, emit: { events.append($0) }, pokeDrainer: {},
+                                    isReachable: { reachable?.isOn ?? true },
                                     labelsFreshness: LabelsFreshness())
         return SendLaterRunner(context, isDraftBeingEdited: { _ in editing.isOn })
     }
@@ -232,20 +234,154 @@ import Testing
         await engine.stop()
     }
 
-    @Test func aComposerLeftOpenWithNoNewSaveStopsHoldingTheSendAfterTheGrace() async throws {
+    // The passes that started a hold
+    private func heldOpen(_ events: EventLog) -> [DraftID] {
+        events.all.compactMap { if case .scheduledSendHeldOpen(let id, _, true) = $0 { return id } else { return nil } }
+    }
+
+    // Every held pass, with the send time it reported
+    private func heldPasses(_ events: EventLog) -> [(DraftID, Date)] {
+        events.all.compactMap {
+            if case let .scheduledSendHeldOpen(id, dueAt, _) = $0 { return (id, dueAt) } else { return nil }
+        }
+    }
+
+    private func heldOpenExpired(_ events: EventLog) -> [DraftID] {
+        events.all.compactMap { if case let .scheduledSendHeldOpenExpired(id) = $0 { return id } else { return nil } }
+    }
+
+    private func needsConfirmation(_ events: EventLog) -> [DraftID] {
+        events.all.compactMap { if case let .scheduledSendNeedsConfirmation(id) = $0 { return id } else { return nil } }
+    }
+
+    @Test func aComposerLeftOpenIsAnnouncedOnceAndClosingItWithinTheLimitSends() async throws {
         let h = try await EngineHarness()
         let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
         let (id, sendAt) = try await dueDraft(h, syncer)
-        let runner = runner(h, syncer, editing: EditingFlag())
-        let grace = SendLaterRunner.editingGrace.timeInterval
+        let editing = EditingFlag()
+        let events = EventLog()
+        let runner = runner(h, syncer, editing: editing, events: events)
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
 
-        let first = sendAt.addingTimeInterval(1)
-        try await runner.reconcile(account: h.account, now: first)
-        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace - 1))
+        for seconds: TimeInterval in [1, 61, 121, 900, limit - 1] {
+            try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(seconds))
+        }
+        #expect(heldOpen(events) == [id], "the hold is announced as new once, when it starts")
+        let passes = heldPasses(events)
+        #expect(passes.count == 5 && passes.allSatisfy { $0.0 == id && $0.1 == sendAt },
+                "every held pass reports it, so the app can show the notice again")
+        #expect(needsConfirmation(events).isEmpty && heldOpenExpired(events).isEmpty)
+        #expect(try sendOps(h, id).isEmpty, "no idle limit sends a draft whose composer is open")
+        #expect(try h.store.draft(id)?.state == .scheduled)
+
+        editing.set(false)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(limit))
+        #expect(try sendOps(h, id).count == 1)
+        #expect(heldOpen(events) == [id])
+    }
+
+    @Test func aDraftHeldOpenPastTheLimitNeedsAttentionAndIsNotSentWhenItsComposerCloses() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        let events = EventLog()
+        let runner = runner(h, syncer, editing: editing, events: events)
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(limit))
+        #expect(try h.store.draft(id)?.state == .scheduled, "the limit counts from the announced hold")
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1 + limit))
+        let row = try #require(try h.store.draft(id))
+        #expect(row.state == .failed && row.lastError == SendLaterRunner.heldOpenReason)
+        #expect(heldOpenExpired(events) == [id], "named, so the app can replace the waiting notice")
+        #expect(needsConfirmation(events).isEmpty)
+
+        editing.set(false)
+        for hours in [1.0, 6] {
+            try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(hours * 3600))
+        }
+        #expect(try sendOps(h, id).isEmpty, "closing the composer never sends it this late with no warning or undo")
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(heldOpen(events) == [id])
+    }
+
+    @Test func aHoldThatEndedWithinTheLimitIsNotBlamedForALaterMissedSend() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        let reachable = EditingFlag()
+        let events = EventLog()
+        let runner = runner(h, syncer, editing: editing, events: events, reachable: reachable)
+        let limit: TimeInterval = SendLaterRunner.heldOpenLimit.timeInterval
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(heldOpen(events) == [id])
+
+        // The composer closes within the limit, but the Mac is offline, so this pass sends nothing
+        editing.set(false)
+        reachable.set(false)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(300))
         #expect(try sendOps(h, id).isEmpty)
 
-        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace))
-        #expect(try sendOps(h, id).count == 1)
+        reachable.set(true)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(limit + 600))
+        #expect(try sendOps(h, id).count == 1, "sent once back online, as before the hold existed")
+        #expect(heldOpenExpired(events).isEmpty && needsConfirmation(events).isEmpty)
+        #expect(try h.store.draft(id)?.lastError != SendLaterRunner.heldOpenReason)
+    }
+
+    @Test func aDraftRescheduledWhileTheRunnerChecksGmailIsNotSentOnItsOldTime() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        editing.set(false)
+        let runner = runner(h, syncer, editing: editing)
+        let later = sendAt.addingTimeInterval(86_400)
+        let store = h.store
+        // The reschedule lands after the runner read the due list, during its check of the Gmail draft
+        await h.gmail.afterNext(.getDraft) { _ in _ = try? store.scheduleSend(id, at: later) }
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(try sendOps(h, id).isEmpty)
+        let row = try #require(try h.store.draft(id))
+        #expect(row.state == .scheduled && row.sendAt == ScheduleStamp.floorToMinute(later))
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+    }
+
+    @Test func aRescheduleSyncedWhileTheRunnerChecksGmailIsRefusedByTheSendTimeItRead() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        editing.set(false)
+        let runner = runner(h, syncer, editing: editing)
+        let later = sendAt.addingTimeInterval(86_400)
+        let (store, account) = (h.store, h.account)
+        // The new time lands already uploaded, as a reschedule from another device does. The row is not dirty, so only
+        // the send time read with the due list can refuse the old schedule
+        await h.gmail.afterNext(.getDraft) { _ in
+            _ = try? store.scheduleSend(id, at: later)
+            guard let row = try? store.draft(id), let gmailDraft = row.gmailDraftID, let message = row.gmailMessageID,
+                  let claimed = try? store.claimReadyOperations(account: account, now: .distantFuture, limit: 100,
+                                                                ownerID: "test")
+            else { return }
+            for op in claimed where op.kind == .upsertDraft {
+                try? store.complete(op.id, outcome: .draftSaved(gmailDraftID: gmailDraft, gmailMessageID: message,
+                                                                version: row.localVersion))
+            }
+        }
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        let row = try #require(try h.store.draft(id))
+        #expect(!row.isDirty, "synced, so the dirty check alone would not have stopped the send")
+        #expect(row.state == .scheduled && row.sendAt == ScheduleStamp.floorToMinute(later))
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
     }
 
     @Test func aScheduledDraftWhoseUploadFailedForGoodIsFlaggedOnceDue() async throws {

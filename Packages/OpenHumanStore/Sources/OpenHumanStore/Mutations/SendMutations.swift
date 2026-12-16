@@ -9,7 +9,10 @@ enum SendMutations {
         min(max(0, MailStore.windowMillis(undoWindow)), maxUndoWindowMillis)
     }
 
-    static func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin, in db: Database) throws -> SendReceipt {
+    // `due`, for the scheduler: the send time it read and its own clock. The row is checked against both in the same
+    // write, so a draft rescheduled, cancelled or discarded since that read is never sent on its old schedule
+    static func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin,
+                     due: (sendAt: Int64, now: Int64)? = nil, in db: Database) throws -> SendReceipt {
         guard origin == .app || origin == .scheduler else {
             throw StoreError.conflict("only the app's send action or the send-later scheduler can send (origin \(origin.rawValue))")
         }
@@ -30,6 +33,14 @@ enum SendMutations {
             }
             guard row.origin == .user || row.review == .approved else {
                 throw StoreError.conflict("draft \(id.rawValue) needs review before it can send")
+            }
+            if let due {
+                guard row.sendAt == due.sendAt else {
+                    throw StoreError.conflict("draft \(id.rawValue) was rescheduled")
+                }
+                guard due.sendAt <= due.now else {
+                    throw StoreError.conflict("draft \(id.rawValue) is not due yet")
+                }
             }
         }
         let now = nowMillis()
@@ -223,6 +234,15 @@ extension MailStore {
 
     public func send(_ id: DraftID, undoWindow: Duration, origin: OperationOrigin) throws -> SendReceipt {
         try write { db in try SendMutations.send(id, undoWindow: undoWindow, origin: origin, in: db) }
+    }
+
+    /// The send-later scheduler's send of a draft it found due at `sendAt`. Refused with a conflict unless the draft is
+    /// still a synced scheduled draft due at exactly that time, and that time is not after `now`.
+    public func sendScheduled(_ id: DraftID, dueAt sendAt: Date, now: Date) throws -> SendReceipt {
+        try write { db in
+            try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
+                                   due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)
+        }
     }
 
     public func cancelSend(_ receipt: SendReceipt) throws -> Bool {

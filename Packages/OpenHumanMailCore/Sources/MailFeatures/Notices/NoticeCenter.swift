@@ -19,9 +19,11 @@ public struct Toast: Identifiable, Sendable, Hashable {
     public var secondaryActionTitle: String?
     public var secondaryShortcut: String?
     public var animates: Bool
+    // Never pushed out by newer toasts; it goes only when dismissed or acted on
+    public var pinned: Bool
 
     public init(id: UUID = UUID(), message: String, style: Style, actionTitle: String? = nil, shortcut: String? = nil,
-                postedAt: Date, expiresAt: Date?, holdsWindow: Bool = false, animates: Bool = true) {
+                postedAt: Date, expiresAt: Date?, holdsWindow: Bool = false, animates: Bool = true, pinned: Bool = false) {
         self.id = id
         self.message = message
         self.style = style
@@ -31,6 +33,7 @@ public struct Toast: Identifiable, Sendable, Hashable {
         self.expiresAt = expiresAt
         self.holdsWindow = holdsWindow
         self.animates = animates
+        self.pinned = pinned
     }
 }
 
@@ -60,13 +63,13 @@ public final class NoticeCenter {
     @discardableResult
     public func post(_ message: String, style: Toast.Style = .info, actionTitle: String? = nil, shortcut: String? = nil,
                      duration: Duration? = NoticeCenter.toastDuration, holdsWindow: Bool = false,
-                     animates: Bool = true,
+                     animates: Bool = true, pinned: Bool = false,
                      secondary: Choice? = nil, action: (@MainActor () async -> Void)? = nil) -> Toast.ID {
         let posted = now()
         let lifetime = duration.map { timing.themed($0) }
         var toast = Toast(message: message, style: style, actionTitle: actionTitle, shortcut: shortcut, postedAt: posted,
                           expiresAt: lifetime.map { posted.addingTimeInterval(Self.seconds($0)) },
-                          holdsWindow: holdsWindow, animates: animates)
+                          holdsWindow: holdsWindow, animates: animates, pinned: pinned)
         if let secondary {
             toast.secondaryActionTitle = secondary.title
             toast.secondaryShortcut = secondary.shortcut
@@ -100,7 +103,8 @@ public final class NoticeCenter {
     }
 
     private func show(_ toast: Toast, duration: Duration?, action: (@MainActor () async -> Void)?) -> Toast.ID {
-        while toasts.count >= Self.maxVisibleToasts, let oldest = toasts.first(where: { !$0.holdsWindow }) ?? toasts.first {
+        while toasts.count >= Self.maxVisibleToasts,
+              let oldest = toasts.first(where: { !$0.pinned && !$0.holdsWindow }) ?? toasts.first(where: { !$0.pinned }) {
             dismiss(oldest.id)
         }
         toasts.append(toast)

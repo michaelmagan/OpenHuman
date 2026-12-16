@@ -114,6 +114,32 @@ import Testing
         #expect(throws: StoreError.self) { try f.store.send(other, undoWindow: .zero, origin: .scheduler) }
     }
 
+    @Test func theSchedulersCheckedSendNeedsTheDraftStillDueAtTheTimeItRead() throws {
+        let f = try MutationFixture()
+        let id = try scheduled(f)
+        #expect(throws: StoreError.self, "not due yet by the scheduler's clock") {
+            try f.store.sendScheduled(id, dueAt: nine, now: nine.addingTimeInterval(-1))
+        }
+        try schedule(f, id, at: ten)
+        try f.drain()
+        #expect(try f.draftRow(id)["state"] as String == "scheduled")
+        #expect(throws: StoreError.self, "rescheduled since the read: the old time never sends") {
+            try f.store.sendScheduled(id, dueAt: nine, now: ten)
+        }
+        #expect(try f.draftRow(id)["state"] as String == "scheduled")
+
+        try f.store.cancelScheduledSend(id)
+        try f.drain()
+        #expect(throws: StoreError.self, "cancelled since the read") {
+            try f.store.sendScheduled(id, dueAt: ten, now: ten)
+        }
+        try schedule(f, id, at: ten)
+        try f.drain()
+        let receipt = try f.store.sendScheduled(id, dueAt: ten, now: ten)
+        #expect(try f.op(receipt.sendOperationID).origin == .scheduler)
+        #expect(try f.draftRow(id)["state"] as String == "sending")
+    }
+
     @Test func aScheduledAgentDraftThatLostItsReviewIsRefusedByTheStoreToo() throws {
         let f = try MutationFixture()
         let id = try scheduled(f, origin: .agent, review: .approved)
