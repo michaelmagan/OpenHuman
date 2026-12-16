@@ -12,6 +12,8 @@ final class CountFeedSource: MailDataSource {
         var accountStreams: [AsyncThrowingStream<[Account], Error>.Continuation] = []
         var countStreams: [AccountID: [AsyncThrowingStream<MailboxCountsInfo, Error>.Continuation]] = [:]
         var latest: [AccountID: MailboxCountsInfo] = [:]
+        var parting: [AccountID: [Int: MailboxCountsInfo]] = [:]
+        var partingDeliveries = 0
         var accountsCalls = 0
         var liveAccounts = 0
         var countsCalls: [AccountID: Int] = [:]
@@ -45,12 +47,22 @@ final class CountFeedSource: MailDataSource {
 
     func counts(_ account: AccountID) -> AsyncThrowingStream<MailboxCountsInfo, Error> {
         let (stream, continuation) = AsyncThrowingStream<MailboxCountsInfo, Error>.makeStream()
-        continuation.onTermination = { [weak self] _ in self?.state.withLock { $0.liveCounts[account, default: 0] -= 1 } }
-        let current = state.withLock { state -> MailboxCountsInfo? in
+        let (current, index) = state.withLock { state -> (MailboxCountsInfo?, Int) in
             state.countsCalls[account, default: 0] += 1
             state.liveCounts[account, default: 0] += 1
+            let index = state.countStreams[account, default: []].count
             state.countStreams[account, default: []].append(continuation)
-            return state.latest[account]
+            return (state.latest[account], index)
+        }
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            let parting = self.state.withLock { state -> MailboxCountsInfo? in
+                state.liveCounts[account, default: 0] -= 1
+                return state.parting[account]?.removeValue(forKey: index)
+            }
+            if let parting, case .enqueued(_) = continuation.yield(parting) {
+                self.state.withLock { $0.partingDeliveries += 1 }
+            }
         }
         if let current { deliver(current, to: continuation) }
         return stream
@@ -88,6 +100,10 @@ final class CountFeedSource: MailDataSource {
         if let stream { deliver(value, to: stream) }
     }
 
+    func sendAsItEnds(_ value: MailboxCountsInfo, subscription index: Int) {
+        state.withLock { $0.parting[value.account, default: [:]][index] = value }
+    }
+
     private func deliver(_ value: MailboxCountsInfo, to stream: AsyncThrowingStream<MailboxCountsInfo, Error>.Continuation) {
         if case .enqueued(_) = stream.yield(value) { state.withLock { $0.countDeliveries += 1 } }
     }
@@ -97,6 +113,7 @@ final class CountFeedSource: MailDataSource {
     var totalCountsCalls: Int { state.withLock { $0.countsCalls.values.reduce(0, +) } }
     var totalLiveCounts: Int { state.withLock { $0.liveCounts.values.reduce(0, +) } }
     var countDeliveries: Int { state.withLock { $0.countDeliveries } }
+    var partingDeliveries: Int { state.withLock { $0.partingDeliveries } }
     var threadWindowCalls: Int { state.withLock { $0.threadWindowCalls } }
     func countsCalls(_ account: AccountID) -> Int { state.withLock { $0.countsCalls[account] ?? 0 } }
     func liveCounts(_ account: AccountID) -> Int { state.withLock { $0.liveCounts[account] ?? 0 } }
@@ -235,8 +252,10 @@ struct MailboxBadgeCountsTests {
         let dock = f.dockModel()
         dock.start()
         await eventually { dock.label == "3" && f.source.countsCalls(one) == 1 }
+        f.source.sendAsItEnds(badgeTally(one, important: 50), subscription: 0)
         f.source.publish(accounts: [two])
-        f.source.sendLate(badgeTally(one, important: 50), subscription: 0)
+        await eventually { f.source.partingDeliveries == 1 && f.source.liveCounts(one) == 0 && dock.label == "2" }
+        #expect(f.counts.counts[one] == nil, "a removed account has no count")
         f.source.publish(accounts: [one, two])
         await eventually { f.source.countsCalls(one) == 2 && dock.label == "3" }
         f.source.send(badgeTally(one, important: 4))

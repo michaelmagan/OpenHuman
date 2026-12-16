@@ -118,7 +118,7 @@ struct DrainContext: Sendable {
         }
         guard let message = remote.message, let payload = message.payload,
               let parsed = try? MIMEParser.parse(gmailPayload: payload.mimePart) else { return nil }
-        return GmailDraftParts(messageID: message.id, attachments: parsed.attachments)
+        return GmailDraftParts(messageID: message.id, attachments: GmailMapper.draftFiles(parsed))
     }
 
     // `index` is the attachment's 1-based position in the draft

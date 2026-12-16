@@ -87,8 +87,8 @@ import Testing
             .fixture("attached", minutes: 0, body: body(text: "Part one", warnings: ["body part stored as an attachment"])),
         ], account: account, generation: 1)
 
-        #expect(ids(try firstBatch(store, account)) == ["joined", "amp", "split", "blank-html", "empty", "warned"],
-                "a part stored as an attachment waits for the parser that reads it")
+        #expect(ids(try firstBatch(store, account)) == ["joined", "amp", "split", "blank-html", "empty", "warned",
+                                                        "attached"])
     }
 
     // What a reader that took UTF-8 bytes for windows-1252 shows; the five bytes cp1252 leaves undefined become C1
@@ -220,7 +220,7 @@ import Testing
         let task = try store.read { try String.fetchOne($0, sql: "SELECT state FROM maintenance_tasks WHERE task = ?",
                                                         arguments: [MailStore.bodyRepairTask(account)]) }
         #expect(task == "done")
-        #expect(MailStore.bodyRepairTask(account).hasPrefix("repair.body.v2."))
+        #expect(MailStore.bodyRepairTask(account).hasPrefix("repair.body.v3."))
     }
 
     @Test func anAccountWithNoMailFinishesAtOnce() throws {

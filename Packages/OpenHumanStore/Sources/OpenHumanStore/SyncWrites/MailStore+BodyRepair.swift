@@ -6,10 +6,12 @@ import OpenHumanCore
 // rewrites text from what is stored: it walks each account's messages newest first, up to the newest one stored when
 // the pass began, and names those that show a known fault. The sync downloads the named messages again, and
 // `applyBodyRepair` writes only what differs. Version 2 covers text read in the wrong charset (including the invisible
-// C1 controls an iso-8859-1 read of cp1252 punctuation left) and bodies built from the wrong MIME parts. A higher
-// version starts a new pass for every account.
+// C1 controls an iso-8859-1 read of cp1252 punctuation left) and bodies built from the wrong MIME parts. Version 3
+// adds bodies that left out a part Gmail sent by attachment ID alone. A higher version starts a new pass for every
+// account over every rule: version 2's rules were widened after it shipped, so its finished passes do not show which
+// of them ran.
 extension MailStore {
-    static let bodyRepairVersion = 2
+    static let bodyRepairVersion = 3
 
     static func bodyRepairTask(_ account: AccountID) -> String {
         "repair.body.v\(bodyRepairVersion).account.\(account.rawValue)"
@@ -109,11 +111,10 @@ extension MailStore {
     // multipart/mixed joined with a rule, HTML fragments split around attachments joined with a rule, a charset
     // fallback, or an alternative for other readers listed as a file. A charset warning counts unless it only says
     // UTF-8 bytes were read as UTF-8, so the count of "charset:" must exceed the count of "; used utf-8".
-    // Bodies warned "body part stored as an attachment" belong to a later version, together with the parser change
-    // that reads such parts: the current parser still leaves them out, so downloading them again repairs nothing.
     static let bodyChoiceSQL = """
         (m.body_state = 2 AND b.mid IS NOT NULL AND (
-            (trim(COALESCE(b.text, ''), ' \t\r\n') = '' AND trim(COALESCE(b.html, ''), ' \t\r\n') = '')
+            \(attachmentBackedSQL)
+            OR (trim(COALESCE(b.text, ''), ' \t\r\n') = '' AND trim(COALESCE(b.html, ''), ' \t\r\n') = '')
             OR (instr(b.html, '<hr>') > 0
                 AND (instr(b.html, '<div style="white-space:pre-wrap">') > 0 OR b.html LIKE '%</html>%<hr>%'))
             OR (b.decode_warnings IS NOT NULL
@@ -122,6 +123,9 @@ extension MailStore {
             OR EXISTS (SELECT 1 FROM attachments a WHERE a.mid = m.mid
                        AND lower(a.mime_type) IN (SELECT value FROM json_each(:alternatives)))))
         """
+
+    // Bodies an earlier parser left a part out of, because Gmail sent the part by attachment ID alone
+    static let attachmentBackedSQL = "instr(COALESCE(b.decode_warnings, ''), '\(attachmentBackedWarning)') > 0"
 
     public func bodyRepairBatch(account: AccountID, scanLimit: Int, candidateLimit: Int) throws -> BodyRepairBatch? {
         let scan = max(scanLimit, 1), cap = max(candidateLimit, 1)
