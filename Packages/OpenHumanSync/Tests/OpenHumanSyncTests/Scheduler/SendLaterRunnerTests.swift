@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import Synchronization
 import Testing
 @testable import OpenHumanSync
 
@@ -165,4 +166,94 @@ import Testing
         try await h.gmail.deleteDraft(id: gmailDraft)
         #expect(try await preflight.confirmScheduledSend(refreshed) == .stop("consumed elsewhere"))
     }
+
+    private func dueDraft(_ h: EngineHarness, _ syncer: AccountSyncer) async throws -> (DraftID, Date) {
+        try await syncer.sync(reason: "test")
+        let sendAt = h.clock.now.addingTimeInterval(60)
+        let gmailDraft = try await scheduleOnServer(h, at: sendAt)
+        try await syncer.refreshDrafts()
+        let row = try #require(try h.store.draft(account: h.account, gmailDraftID: GmailDraftID(gmailDraft)))
+        #expect(row.state == .scheduled && !row.isDirty)
+        return (row.id, try #require(row.sendAt))
+    }
+
+    private func runner(_ h: EngineHarness, _ syncer: AccountSyncer, editing: EditingFlag) -> SendLaterRunner {
+        let context = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
+                                    jitter: .zero, emit: { _ in }, pokeDrainer: {}, isReachable: { true },
+                                    labelsFreshness: LabelsFreshness())
+        return SendLaterRunner(context, isDraftBeingEdited: { _ in editing.isOn })
+    }
+
+    @Test func aDueDraftOpenInAComposerWaitsUntilTheComposerCloses() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        let runner = runner(h, syncer, editing: editing)
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(61))
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(try h.store.draft(id)?.state == .scheduled)
+
+        editing.set(false)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(62))
+        #expect(try sendOps(h, id).count == 1)
+        #expect(try h.store.draft(id)?.state == .sending)
+    }
+
+    @Test func aComposerLeftOpenWithNoNewSaveStopsHoldingTheSendAfterTheGrace() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let runner = runner(h, syncer, editing: EditingFlag())
+        let grace = SendLaterRunner.editingGrace.timeInterval
+
+        let first = sendAt.addingTimeInterval(1)
+        try await runner.reconcile(account: h.account, now: first)
+        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace - 1))
+        #expect(try sendOps(h, id).isEmpty)
+
+        try await runner.reconcile(account: h.account, now: first.addingTimeInterval(grace))
+        #expect(try sendOps(h, id).count == 1)
+    }
+
+    @Test func aScheduledDraftWhoseUploadFailedForGoodIsFlaggedOnceDue() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let draft = try h.newDraft()
+        try await h.upload(draft, drainer: drainer)
+        try h.store.scheduleSend(draft, at: h.clock.now.addingTimeInterval(3600))
+        let sendAt = try #require(try h.draft(draft).sendAt)
+        let context = RunnerContext(account: h.account, store: h.store, syncer: h.syncer, api: try h.client,
+                                    clock: h.clock, jitter: .zero, emit: { events.append($0) }, pokeDrainer: {},
+                                    isReachable: { true }, labelsFreshness: LabelsFreshness())
+        let runner = SendLaterRunner(context)
+        func flagged() -> [DraftID] {
+            events.all.compactMap { if case let .scheduledSendNeedsConfirmation(id) = $0 { return id } else { return nil } }
+        }
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(try h.draft(draft).state == .scheduled)
+        #expect(flagged().isEmpty)
+
+        let upload = try #require(try h.ops([.pending]).first { $0.kind == .upsertDraft })
+        try h.store.fail(upload.id, code: "bad_request", message: "synthetic rejection", retryAt: nil)
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(-1))
+        #expect(try h.draft(draft).state == .scheduled)
+
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        let row = try h.draft(draft)
+        #expect(row.state == .failed)
+        #expect(row.lastError == "scheduled send couldn't be saved to Gmail: synthetic rejection")
+        #expect(flagged() == [draft])
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+    }
+}
+
+final class EditingFlag: Sendable {
+    private let value = Mutex(true)
+    var isOn: Bool { value.withLock { $0 } }
+    func set(_ on: Bool) { value.withLock { $0 = on } }
 }

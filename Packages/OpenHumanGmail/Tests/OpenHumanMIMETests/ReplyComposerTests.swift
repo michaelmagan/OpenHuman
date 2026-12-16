@@ -118,12 +118,90 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
             """
         let q = skeleton(context(html: html), .reply).quotedHTML
         for forbidden in ["<script", "alert(1)", "<style", "<head", "onclick", "onload", "tracker.example", "javascript:", "<iframe",
-                          "<!--", "<body", "<html", "bad()"] {
+                          "<!--", "<body", "<html", "bad()", "cid:logo@x"] {
             #expect(!q.lowercased().contains(forbidden), "\(forbidden) in \(q)")
         }
-        for kept in ["class=\"c\"", "https://example.com/a?b=1&c=2", "cid:logo@x", "data:image/png", "tail", "alt=\"t\""] {
+        for kept in ["class=\"c\"", "https://example.com/a?b=1&c=2", "<img src=\"data:image/png;base64,AAAA\">", "tail"] {
             #expect(q.contains(kept), "\(kept) missing")
         }
+    }
+
+    @Test func replyQuoteLeavesOutHiddenContent() {
+        let html = """
+            <html><head><style>.pre{display:none !important} .soft{display:none} .mob{display:none}
+            @media (max-width:600px){.mob{display:block !important}}</style></head><body>
+            <div class="pre" style="display:block">SECRET4</div><div class="soft" style="display:block">Visible soft</div>
+            <div class="mob">SECRET5</div><div style="display:none"><div>SECRET1</div>SECRET6</div><p>After hidden</p>
+            <span hidden>SECRET2</span><p style="max-height:0;overflow:hidden">SECRET3</p>
+            <table><tr><td style="display:none">SECRET7<td>Cell</tr></table><p>Visible end</p></body></html>
+            """
+        let s = skeleton(context(html: html, text: nil), .reply)
+        for secret in (1...7).map({ "SECRET\($0)" }) {
+            #expect(!s.quotedHTML.contains(secret), "\(secret) in HTML")
+            #expect(!s.quotedText.contains(secret), "\(secret) in text")
+        }
+        for shown in ["Visible soft", "After hidden", "Cell", "Visible end"] {
+            #expect(s.quotedHTML.contains(shown) && s.quotedText.contains(shown), "\(shown) missing")
+        }
+        #expect(!s.quotedHTML.contains("<style"))
+    }
+
+    @Test func replyQuoteTurnsUnloadablePicturesIntoAltText() {
+        let html = "<p><img src=\"https://t.example/p.gif\" alt=\"Sale <50%>\"> <img src=\"cid:chart@x\" alt=\"Chart\"></p>"
+            + "<div style=\"background-image:url('https://t.example/bg.png');color:red\">x</div>"
+        let q = skeleton(context(html: html), .reply).quotedHTML
+        #expect(q.contains("Sale &lt;50%&gt;") && q.contains("Chart") && q.contains("style=\"color:red\""))
+        #expect(!q.contains("t.example") && !q.contains("cid:") && !q.contains("<img"))
+    }
+
+    @Test func forwardKeepsPicturesAndScopesStyles() throws {
+        let html = """
+            <html><head><style>@import url(https://x.example/y.css); body{background:#eee} p.note{color:red}
+            .mob{display:none} /* note */ @media (max-width:600px){.mob{display:block !important}}
+            @page{margin:0}</style></head><body><p class="note">Hi</p><div class="mob">Mobile</div>
+            <img src="https://cdn.example/logo.png" alt="Logo"><img src="cid:chart@x"></body></html>
+            """
+        let s = skeleton(context(html: html, text: nil), .forward)
+        let q = s.quotedHTML
+        #expect(q.contains("<img src=\"https://cdn.example/logo.png\" alt=\"Logo\">") && q.contains("<img src=\"cid:chart@x\">"))
+        let marker = try #require(q.range(of: "<div class=\"oh-fwd-"))
+        let scope = "." + q[q.index(after: q.index(marker.lowerBound, offsetBy: 11))...].prefix { $0 != "\"" }
+        let open = try #require(q.range(of: "<style>"))
+        let close = try #require(q.range(of: "</style>"))
+        let css = q[open.upperBound..<close.lowerBound]
+        #expect(css.contains(scope + "{background:#eee}") && css.contains(scope + " p.note{color:red}"))
+        #expect(css.contains("@media (max-width:600px){" + scope + " .mob{display:block !important}}"))
+        #expect(!css.contains("@import") && !css.contains("@page") && !css.contains("note */"))
+        for line in css.split(separator: "\n") {
+            #expect(line.hasPrefix(scope) || line.hasPrefix("@media"), "unscoped rule \(line)")
+        }
+        #expect(q.contains("<div class=\"mob\" style=\"display:none\">Mobile</div>"))
+        #expect(s.quotedText.contains("Hi") && !s.quotedText.contains("Mobile") && !s.quotedText.contains("background"))
+        #expect(skeleton(context(html: html, text: nil), .forward).quotedHTML == q)
+        let plain = skeleton(context(html: "<p>No styles</p>", text: nil), .forward).quotedHTML
+        #expect(!plain.contains("oh-fwd-") && plain.contains("<p>No styles</p>"))
+    }
+
+    @Test func scopedSelectorsStayInsideTheBlock() {
+        #expect(QuoteStyleSheet.scopeSelector("html body .x", ".s") == ".s .x")
+        #expect(QuoteStyleSheet.scopeSelector("body > table", ".s") == ".s table")
+        #expect(QuoteStyleSheet.scopeSelector(":root", ".s") == ".s")
+        #expect(QuoteStyleSheet.scopeSelector("body.dark p", ".s") == ".s p")
+        #expect(QuoteStyleSheet.scopeSelector(".bodytext", ".s") == ".s .bodytext")
+        #expect(QuoteStyleSheet.scopeSelector("* + a", ".s") == ".s * + a")
+    }
+
+    @Test func replyAllRecognisesMyGmailSpellings() {
+        let c = context(to: [addr("bob@example.org")],
+                        cc: [addr("firstlast@gmail.com"), addr("First.Last+news@googlemail.com"), addr("first.last@example.com"),
+                             addr("me+tag@example.com"), addr("carol@example.org")])
+        let s = skeleton(c, .replyAll, me: ["first.last@gmail.com", "me@example.com"])
+        #expect(s.cc.map(\.email) == ["bob@example.org", "first.last@example.com", "me+tag@example.com", "carol@example.org"])
+        let own = skeleton(context(from: addr("FirstLast@googlemail.com"), to: [addr("bob@example.org")]), .reply,
+                           me: ["first.last@gmail.com"])
+        #expect(own.to.map(\.email) == ["bob@example.org"])
+        #expect(ReplyComposer.mailbox("A.B+x@GoogleMail.com") == "ab@gmail.com")
+        #expect(ReplyComposer.mailbox("a.b+x@example.com") == "a.b+x@example.com")
     }
 
     @Test func hostileHTMLTerminates() {

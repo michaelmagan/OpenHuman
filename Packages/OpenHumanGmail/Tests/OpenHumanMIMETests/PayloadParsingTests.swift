@@ -61,6 +61,17 @@ import Testing
         #expect(HTMLText.extract(html) == "Hello world & co\nLine!\nTail ☺")
         #expect(HTMLText.extract("<p>abcdef</p>", maxBytes: 3) == "abc")
     }
+
+    @Test func htmlToTextSkipsHiddenContent() {
+        let html = "<p>Hi</p><div style=\"display: none !important\">PRE<div>inner</div>still</div><span hidden>X</span>"
+            + "<p style=\"opacity:0\">Y</p><p style=\"max-height:0px;overflow:hidden\">Z</p><p>Bye</p>"
+        #expect(HTMLText.extract(html) == "Hi\nBye")
+        #expect(HTMLText.extract("<div style=\"font-size:0\"><span style=\"font-size:14px\">Kept</span></div>") == "Kept")
+        #expect(HTMLText.extract("<input type=\"hidden\" value=\"v\">Text") == "Text")
+        #expect(HTMLText.extract("<p style=\"display:none\">secret<p>shown") == "shown")
+        #expect(HTMLText.extract("<div><span style=\"display:none\">secret</div>after") == "after")
+        #expect(HTMLText.extract("<p style=\"max-height:0\">overflows</p>") == "overflows")
+    }
 }
 
 @Suite struct PayloadParsingTests {
