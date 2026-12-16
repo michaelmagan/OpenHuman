@@ -9,7 +9,9 @@ extension AccountSyncer {
         let cap = settings.inviteChecksPerRun
         guard cap > 0 else { return 0 }
         do {
-            let wanted = try store.messagesNeedingInviteCheck(account: account, limit: cap)
+            let skipped = inviteSkipped
+            let raw = try store.messagesNeedingInviteCheck(account: account, limit: cap + skipped.count)
+            let wanted = Array(raw.filter { !skipped.contains($0) }.prefix(cap))
             guard !wanted.isEmpty else { return 0 }
             let response = try await api.getMessages(ids: wanted.map(\.rawValue), format: .full, metadataHeaders: [],
                                                      priority: .sync)
@@ -18,7 +20,14 @@ extension AccountSyncer {
             let stored = try BodyFetcher.store(results, account: account, store: store, log: log)
             var gone: [GmailMessageID] = []
             for item in results {
-                if case .failure(.notFound) = item.result { gone.append(GmailMessageID(item.id)) }
+                guard case .failure(let error) = item.result else { continue }
+                if case .notFound = error {
+                    gone.append(GmailMessageID(item.id))
+                } else if rateLimitPause(error) == nil {
+                    // Why: a message Gmail keeps failing on would take a slot and requests on every run; the body
+                    // pass or opening it still downloads it, and the next launch checks it again
+                    inviteSkipped.insert(GmailMessageID(item.id))
+                }
             }
             if !gone.isEmpty {
                 // Gmail no longer has these: drop the local rows, or they would be requested on every run

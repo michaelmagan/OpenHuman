@@ -182,6 +182,37 @@ enum GoogleInviteFixture {
         #expect(await getMessageCalls(h) == 0, "done: no more GETs")
     }
 
+    @Test func anInvitationWhosePartKeepsFailingIsNotCheckedOnEveryRun() async throws {
+        let h = try harness()
+        let html = "<p>Design review</p><p>Going? Yes - Maybe - No</p>"
+        func header(_ name: String, _ value: String) -> GmailHeader { GmailHeader(name: name, value: value) }
+        let payload = GmailMessagePart(
+            partId: "", mimeType: "text/html", filename: "",
+            headers: [header("From", GoogleInviteFixture.googleFrom), header("To", "me@example.com"),
+                      header("Subject", GoogleInviteFixture.subject), header("Message-ID", "<large-1@example.com>"),
+                      header("MIME-Version", "1.0"), header("Content-Type", "text/html; charset=\"UTF-8\"")],
+            body: GmailMessagePartBody(attachmentId: "ATT-invite-html", size: html.utf8.count))
+        let (invite, _) = await h.gmail.deliver(payload: payload, attachments: ["ATT-invite-html": Data(html.utf8)])
+        await h.gmail.failNext(.getAttachment, with: .server(status: 503, message: nil))
+        try await h.syncer.sync(reason: "launch")
+        #expect(try h.message(invite)?.bodyState == .metadataOnly, "no body is stored without the part")
+        #expect(await getMessageCalls(h) == 1)
+        #expect(await h.gmail.callCount(.getAttachment) == 1)
+
+        await h.gmail.resetAccounting()
+        try await h.syncer.sync(reason: "poll")
+        #expect(await getMessageCalls(h) == 0, "not requested again this session")
+        #expect(await h.gmail.callCount(.getAttachment) == 0)
+
+        let relaunched = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
+                                       settings: SyncSettings(prefetchFullBodies: 0))
+        try await relaunched.sync(reason: "poll")
+        let message = try #require(try h.message(invite))
+        #expect(message.bodyState == .stored, "the next launch checks it again")
+        let body = try #require(try h.store.body(message.id))
+        #expect(body.html?.contains("Design review") == true)
+    }
+
     @Test func aZeroCapMakesNoRequest() async throws {
         let h = try harness(cap: 0)
         let (invite, _) = await h.gmail.deliver(payload: GoogleInviteFixture.payload())

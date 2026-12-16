@@ -163,7 +163,7 @@ extension AccountSyncer {
             counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
         }
         // Why: a finished backfill does not run again by itself, and its body pass is what fetches deferred bodies
-        if !withoutBody.isEmpty { backfillFinished = false }
+        if !withoutBody.isEmpty { noteBodiesDeferred() }
         if let error = local.firstAccountError { throw error }
         outcomes.formUnion(local)
         return counts

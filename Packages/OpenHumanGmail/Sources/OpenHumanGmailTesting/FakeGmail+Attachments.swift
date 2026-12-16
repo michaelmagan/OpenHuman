@@ -96,4 +96,17 @@ extension FakeGmail {
         drafts[draftID] = messageID
         return (draftID, messageID)
     }
+
+    // Replaces a draft's message with one of this payload, as an edit in another client does. `attachments` holds what
+    // attachments.get serves for each attachment ID the payload names. Returns the new message ID.
+    @discardableResult
+    public func replaceDraft(id draftID: String, payload: GmailMessagePart,
+                             attachments: [String: Data] = [:]) -> String? {
+        guard let old = drafts[draftID], let oldMessage = messages[old] else { return nil }
+        removeMessage(old)
+        let (messageID, _) = deliver(payload: payload, labels: Array(oldMessage.labels.union(["DRAFT"])),
+                                     threadID: oldMessage.threadID, attachments: attachments)
+        drafts[draftID] = messageID
+        return messageID
+    }
 }

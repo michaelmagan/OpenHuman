@@ -96,6 +96,8 @@ public actor AccountSyncer {
     var backfillTask: Task<BackfillOutcome, Never>?
     var backfillTaskID: UInt64 = 0
     var backfillFinished = false
+    // Counts incremental runs that stored a message without its body; a backfill that ran meanwhile may have missed it
+    var bodyDeferrals: UInt64 = 0
     var backfillPaused = false
     var backfillWaitsForRun = false
     var pacer: BackfillPacer
@@ -103,6 +105,8 @@ public actor AccountSyncer {
     let gate: BackfillGate?
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0
+    // Messages whose invite check failed this session; they wait for the body pass, an open or the next launch
+    var inviteSkipped = Set<GmailMessageID>()
     var draftCache: [String: RemoteDraftUpsert] = [:]
     var failedItems: [String: SyncFailedItem]?
     let draftEchoes: DraftEchoCache?
