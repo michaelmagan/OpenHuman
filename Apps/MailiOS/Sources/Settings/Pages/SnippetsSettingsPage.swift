@@ -86,7 +86,7 @@ struct SnippetsSettingsPage: View {
     }
 
     private func preview(_ snippet: SnippetInfo) -> String {
-        SnippetBody.plain(fromHTML: snippet.bodyHTML).replacingOccurrences(of: "\n", with: " ")
+        SnippetPickerModel.preview(snippet.bodyHTML)
     }
 
     @ViewBuilder private var fileSection: some View {

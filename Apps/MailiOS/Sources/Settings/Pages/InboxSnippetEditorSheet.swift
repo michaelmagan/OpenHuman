@@ -1,16 +1,18 @@
 import MailFeatures
 import MailModel
+import MailRender
 import MailTheme
 import MailUI
 import OpenHumanCore
 import SwiftUI
 
-/// Edits one snippet. The body is plain text. A snippet that was formatted elsewhere (for example on the Mac) keeps
-/// its formatting unless the body is replaced here.
+/// Edits one snippet. The body is edited as rich text, with the same editor and formatting bar as a message.
 struct InboxSnippetEditorSheet: View {
     let model: SnippetSettingsModel
     let environment: AppEnvironment
-    @State private var replacingFormatting = false
+    @State private var initialBody: RichTextDocument?
+    @State private var latestBody = RichTextDocument()
+    @State private var edited = false
     @State private var addingFiles = false
     @State private var confirmingDelete = false
     @State private var saveError: String?
@@ -18,7 +20,6 @@ struct InboxSnippetEditorSheet: View {
     @Environment(\.touch) private var theme
 
     private var draft: SnippetSettingsModel.Draft? { model.draft }
-    private var keepsFormatting: Bool { (draft?.hadFormatting ?? false) && !replacingFormatting }
 
     var body: some View {
         NavigationStack {
@@ -87,29 +88,26 @@ struct InboxSnippetEditorSheet: View {
 
     @ViewBuilder private var bodySection: some View {
         Section {
-            if keepsFormatting {
-                Text(draft?.body ?? "")
-                    .font(theme.body)
-                    .foregroundStyle(theme.textSecondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("Body, formatted")
-                Button("Replace with Plain Text") { replacingFormatting = true }
-            } else {
-                TextEditor(text: text(\.body))
-                    .font(theme.body)
-                    .frame(minHeight: 160)
-                    .accessibilityLabel("Body")
-                    .accessibilityIdentifier("settings.snippets.body")
+            if let initialBody {
+                SnippetBodyEditor(initial: initialBody) { changed in
+                    edited = true
+                    latestBody = changed
+                    model.draft?.body = SnippetRichBody.plain(from: changed)
+                }
             }
         } header: {
             Text("Body")
-        } footer: {
-            if keepsFormatting {
-                Text("This snippet has formatting that is edited on the Mac. It is kept as it is. Replacing the body here saves plain text.")
-            } else if draft?.hadFormatting == true {
-                Text("Saving keeps the text and drops the formatting.").foregroundStyle(theme.textWarning)
-            }
         }
+        .onAppear(perform: loadBody)
+    }
+
+    /// The editor starts from the stored HTML, so formatting made on the Mac is there to edit.
+    private func loadBody() {
+        guard initialBody == nil, let draft else { return }
+        let html = model.snippets.first(where: { $0.id == draft.id })?.bodyHTML ?? SnippetBody.html(fromPlain: draft.body)
+        let loaded = SnippetRichBody.document(fromHTML: html)
+        initialBody = loaded
+        latestBody = loaded
     }
 
     @ViewBuilder private var variablesSection: some View {
@@ -164,28 +162,16 @@ struct InboxSnippetEditorSheet: View {
         await model.addFiles(urls)
     }
 
-    /// Saves the draft. A formatted snippet whose body was not replaced keeps its original HTML; everything else
-    /// goes through the same path as the Mac's editor.
+    /// Saves the draft with the body as HTML, the same format the Mac stores. A body that was not touched keeps the
+    /// HTML it was opened with.
     private func save() async {
-        guard keepsFormatting, let draft, let commands = environment.commands,
-              let original = model.snippets.first(where: { $0.id == draft.id }) else {
-            await model.save()
-            return
-        }
-        guard model.canSave else { return }
+        guard model.canSave, let draft, let commands = environment.commands else { return }
         isSaving = true
         saveError = nil
         defer { isSaving = false }
-        let subject = draft.subject.trimmingCharacters(in: .whitespaces)
-        let variables = model.variables.filter { !$0.isBuiltIn }.map {
-            SnippetVariableInfo(name: $0.name, defaultValue: draft.defaults[$0.name].flatMap { $0.isEmpty ? nil : $0 })
-        }
-        let snippet = SnippetInfo(
-            id: draft.id, account: draft.account, name: draft.name.trimmingCharacters(in: .whitespaces),
-            shortcut: SnippetSettingsModel.normalizedShortcut(draft.shortcut), subject: subject.isEmpty ? nil : subject,
-            bodyHTML: original.bodyHTML, variables: variables, useCount: draft.useCount,
-            to: SnippetSettingsModel.recipients(draft.to), cc: SnippetSettingsModel.recipients(draft.cc),
-            bcc: SnippetSettingsModel.recipients(draft.bcc), attachments: draft.attachments)
+        let original = model.snippets.first(where: { $0.id == draft.id })?.bodyHTML
+        let snippet = SnippetRichBody.snippet(from: draft, document: latestBody, originalHTML: original, edited: edited,
+                                              variables: model.variables)
         do {
             _ = try await commands.upsertSnippet(snippet)
             model.cancelEdit()

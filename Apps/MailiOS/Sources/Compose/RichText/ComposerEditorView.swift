@@ -19,6 +19,7 @@ struct ComposerEditorView: UIViewRepresentable {
     var minHeight: CGFloat = 0
     var onLink: (URL?) -> Void = { _ in }
     var onTyped: ((String, Int) -> Void)?
+    var onEdited: ((String, Int) -> Void)?
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private let revision: Int
@@ -30,7 +31,8 @@ struct ComposerEditorView: UIViewRepresentable {
     init(session: ComposeSession, manager: ComposeManager, theme: ThemeTokens, touch: TouchTheme,
          formatBar: FormatBarModel, placeholder: String, focusOnAppear: Bool = false, minHeight: CGFloat = 0,
          onLink: @escaping (URL?) -> Void = { _ in },
-         onTyped: ((String, Int) -> Void)? = nil) {
+         onTyped: ((String, Int) -> Void)? = nil,
+         onEdited: ((String, Int) -> Void)? = nil) {
         self.session = session
         self.manager = manager
         self.theme = theme
@@ -41,6 +43,7 @@ struct ComposerEditorView: UIViewRepresentable {
         self.minHeight = minHeight
         self.onLink = onLink
         self.onTyped = onTyped
+        self.onEdited = onEdited
         revision = session.documentRevision
         pendingSnippet = session.pendingSnippet?.id
         isPlainText = session.isPlainText
@@ -57,6 +60,7 @@ struct ComposerEditorView: UIViewRepresentable {
         context.coordinator.attach(text, formatBar: formatBar, touch: touch)
         context.coordinator.onLink = onLink
         context.coordinator.onTyped = onTyped
+        context.coordinator.onEdited = onEdited
         configure(text)
         context.coordinator.sync(text)
         if focusOnAppear {
@@ -69,6 +73,7 @@ struct ComposerEditorView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onLink = onLink
         coordinator.onTyped = onTyped
+        coordinator.onEdited = onEdited
         if formatBar.theme.resolved != touch.resolved { formatBar.theme = touch }
         _ = dynamicTypeSize // a change of text size rebuilds the fonts below
         let bridge = AttributedBridge(theme: theme)
@@ -105,6 +110,7 @@ struct ComposerEditorView: UIViewRepresentable {
         weak var textView: ComposerTextView?
         var onLink: (URL?) -> Void = { _ in }
         var onTyped: ((String, Int) -> Void)?
+        var onEdited: ((String, Int) -> Void)?
         private var appliedRevision = -1
         private var appliedSnippet: UUID?
         private var images: [String: InlineImageContent] = [:]
@@ -185,6 +191,7 @@ struct ComposerEditorView: UIViewRepresentable {
             session.updateBody(text.document)
             publishFormat()
             text.invalidateIntrinsicContentSize()
+            onEdited?(text.text, text.selectedRange.location)
             DispatchQueue.main.async { [weak text] in text?.revealCaretInEnclosingScrollViews() }
         }
 
@@ -192,6 +199,7 @@ struct ComposerEditorView: UIViewRepresentable {
             guard let text = text as? ComposerTextView else { return }
             text.keepTheLastEmptyLineOutOfLists()
             publishFormat()
+            if text.markedTextRange == nil { onEdited?(text.text, text.selectedRange.location) }
         }
 
         func publishFormat() {

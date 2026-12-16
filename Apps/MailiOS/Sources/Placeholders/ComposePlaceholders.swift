@@ -215,11 +215,3 @@ struct SendLaterSheet: View {
         .accessibilityIdentifier(id)
     }
 }
-
-// Placeholder. Replace this type with the real implementation; keep its name, initializer and signature.
-struct SnippetPickerSheet: View {
-    let phone: PhoneMail
-    let session: ComposeSession.ID
-
-    var body: some View { ComingSoonSheet(title: "Snippets") }
-}

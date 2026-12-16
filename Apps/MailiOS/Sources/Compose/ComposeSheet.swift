@@ -39,6 +39,7 @@ struct ComposeSheet: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            ComposeAssistBar(session: session)
             ComposeActions(phone: phone, session: session)
         }
         .background(theme.card.ignoresSafeArea())
@@ -56,6 +57,7 @@ struct ComposeSheet: View {
         }
         .onAppear {
             formatBar.attach = { phone.presentNested(.attachmentSource(session.id)) }
+            ComposeAssist.install(on: formatBar, phone: phone, session: session)
             guard !phone.isRendering, !startsInBody else { return }
             focus = .to
         }
@@ -66,7 +68,9 @@ struct ComposeSheet: View {
                            formatBar: formatBar,
                            placeholder: isReply ? String(localized: "Write your reply") : String(localized: "Write your message"),
                            focusOnAppear: startsInBody && !phone.isRendering, minHeight: 220,
-                           onLink: { current in requestLink(current) })
+                           onLink: { current in requestLink(current) },
+                           onTyped: { string, caret in ComposeAssist.typed(string, caret: caret, session: session) },
+                           onEdited: { string, caret in ComposeAssist.edited(string, caret: caret, session: session) })
             .padding(.horizontal, theme.tokens.space5)
     }
 

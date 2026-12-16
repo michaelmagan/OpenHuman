@@ -13,6 +13,9 @@ final class FormatBarModel {
     @ObservationIgnored var command: (ComposeFormatCommand) -> Void = { _ in }
     @ObservationIgnored var changeLevel: (_ outdent: Bool) -> Void = { _ in }
     @ObservationIgnored var attach: () -> Void = {}
+    var offersAttach = true
+    var insertSnippet: (() -> Void)?
+    var insertMention: (() -> Void)?
     @ObservationIgnored var dismissKeyboard: () -> Void = {}
 }
 
@@ -34,7 +37,15 @@ struct FormatAccessoryBar: View {
                         }
                         divider
                     }
-                    iconButton("paperclip", label: "Attach", id: "compose.accessory.attach") { model.attach() }
+                    if model.offersAttach {
+                        iconButton("paperclip", label: "Attach", id: "compose.accessory.attach") { model.attach() }
+                    }
+                    if let insertSnippet = model.insertSnippet {
+                        iconButton("text.badge.plus", label: "Snippets", id: "compose.accessory.snippets", action: insertSnippet)
+                    }
+                    if let insertMention = model.insertMention {
+                        iconButton("at", label: "Mention", id: "compose.accessory.mention", action: insertMention)
+                    }
                 }
                 .padding(.horizontal, theme.tokens.space3)
             }
