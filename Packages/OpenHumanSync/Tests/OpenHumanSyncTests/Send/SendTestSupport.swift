@@ -65,6 +65,7 @@ final class ProbeGmail: GmailAPI {
     let inner: FakeGmail
     private let state = Mutex<(writes: [Write], hideSentLookups: Bool, afterUpdate: SendableBox<Hook>?)>(
         ([], false, nil))
+    private let lag = Mutex<(hideSentCopies: Bool, afterMetadataLook: SendableBox<Hook>?)>((false, nil))
     private let gates = Mutex<[GmailMethod: Gate]>([:])
 
     init(_ inner: FakeGmail) { self.inner = inner }
@@ -72,6 +73,14 @@ final class ProbeGmail: GmailAPI {
     var accountEmail: String { inner.accountEmail }
     var writes: [Write] { state.withLock { $0.writes } }
     func hideSentLookups(_ on: Bool) { state.withLock { $0.hideSentLookups = on } }
+    // Gmail has not caught up with a send yet: searches, message reads and thread reads all miss the sent copy
+    func hideSentCopies(_ on: Bool) { lag.withLock { $0.hideSentCopies = on } }
+    private var hidingSentCopies: Bool { lag.withLock { $0.hideSentCopies } }
+    // Runs once, right after the next drafts.get in metadata format has answered
+    func afterNextMetadataLook(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        lag.withLock { $0.afterMetadataLook = box }
+    }
     func afterNextUpdate(_ hook: Hook?) {
         let box = hook.map { SendableBox($0) }
         state.withLock { $0.afterUpdate = box }
@@ -128,7 +137,9 @@ final class ProbeGmail: GmailAPI {
         try await inner.listThreads(query, priority: priority)
     }
     func getThread(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailThread {
-        try await inner.getThread(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        var thread = try await inner.getThread(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        if hidingSentCopies { thread.messages = thread.messages?.filter { !($0.labelIds ?? []).contains("SENT") } }
+        return thread
     }
     func getThreads(ids: [String], format: MessageFormat, metadataHeaders: [String],
                     priority: RequestPriority) async throws -> [BatchItemResult<GmailThread>] {
@@ -139,13 +150,16 @@ final class ProbeGmail: GmailAPI {
     func trashThread(id: String) async throws -> GmailThread { note(.trashThread); return try await inner.trashThread(id: id) }
     func untrashThread(id: String) async throws -> GmailThread { note(.untrashThread); return try await inner.untrashThread(id: id) }
     func listMessages(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListMessagesResponse {
-        if state.withLock({ $0.hideSentLookups }), query.q?.contains("rfc822msgid:") == true {
+        let answer = try await inner.listMessages(query, priority: priority)
+        if state.withLock({ $0.hideSentLookups }) || hidingSentCopies, query.q?.contains("rfc822msgid:") == true {
             return GmailListMessagesResponse(messages: nil, nextPageToken: nil, resultSizeEstimate: 0)
         }
-        return try await inner.listMessages(query, priority: priority)
+        return answer
     }
     func getMessage(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailMessage {
-        try await inner.getMessage(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        let message = try await inner.getMessage(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        if hidingSentCopies, (message.labelIds ?? []).contains("SENT") { throw GmailError.notFound("messages/\(id)") }
+        return message
     }
     func getMessages(ids: [String], format: MessageFormat, metadataHeaders: [String],
                      priority: RequestPriority) async throws -> [BatchItemResult<GmailMessage>] {
@@ -179,7 +193,15 @@ final class ProbeGmail: GmailAPI {
             return entry.draft
         }
         if let stale { return stale }
-        return try await inner.getDraft(id: id, format: format)
+        let draft = try await inner.getDraft(id: id, format: format)
+        if format == .metadata {
+            let hook = lag.withLock { s -> SendableBox<Hook>? in
+                defer { s.afterMetadataLook = nil }
+                return s.afterMetadataLook
+            }
+            await hook?.value(inner, draft)
+        }
+        return draft
     }
 
     // Gmail can keep answering drafts.get for a draft it is still sending: the next sent draft is listed this many
@@ -202,6 +224,7 @@ final class ProbeGmail: GmailAPI {
             return s.afterUpdate
         }
         await hook?.value(inner, draft)
+        try await committed(.updateDraft)
         return draft
     }
     func deleteDraft(id: String) async throws { note(.deleteDraft); try await inner.deleteDraft(id: id) }

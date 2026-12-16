@@ -153,16 +153,18 @@ import Testing
         #expect(try f.threadRow("t1")["draft_count"] as Int == 0)
     }
 
-    @Test func aFailedSendMissingFromGmailKeepsItsTextInsteadOfBeingDiscarded() throws {
+    @Test(arguments: [MailStore.gmailDraftGoneSendError, "the Gmail draft was deleted or sent elsewhere"])
+    func aFailedSendMissingFromGmailKeepsItsTextAndIdsInsteadOfBeingDiscarded(error: String) throws {
         let f = try setup()
         try reconcile(f, [f.remote("r1", message: "dm1", thread: "t1", subject: "Only copy")])
         try f.mutate { db in
-            try db.execute(sql: "UPDATE drafts SET state = 'failed', last_error = ?", arguments: [MailStore.gmailDraftGoneSendError])
+            try db.execute(sql: "UPDATE drafts SET state = 'failed', last_error = ?", arguments: [error])
         }
         try reconcile(f, [], complete: true)
         let row = try #require(try f.draftRows().first)
         #expect(row["state"] as String == "failed" && row["subject"] as String == "Only copy")
-        #expect(row["gmail_draft_id"] as String? == nil && row["gmail_message_id"] as String? == nil)
+        #expect(row["gmail_draft_id"] as String? == "r1" && row["gmail_message_id"] as String? == "dm1",
+                "the ids stay so sending again first looks for the old draft's sent copy")
     }
 
     @Test func aSendHeldForAnEditElsewhereTakesTheNewTextAndStaysHeld() throws {

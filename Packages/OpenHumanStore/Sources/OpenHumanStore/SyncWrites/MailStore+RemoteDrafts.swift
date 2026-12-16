@@ -106,9 +106,11 @@ extension MailStore {
                     SELECT draft_uuid, gmail_draft_id, tid, local_version, synced_version, state, last_error FROM drafts
                     WHERE account_id = ? AND gmail_draft_id IS NOT NULL AND state IN ('editing', 'scheduled', 'failed')
                     """, arguments: [a]) where !seen.contains(row["gmail_draft_id"]) {
+                    // Its Gmail ids stay: "Send again" looks for the old draft's sent copy before creating it again
+                    if Self.keptAfterFailedSend(row) { continue }
                     let uuid: String = row["draft_uuid"]
                     if let tid: Int64 = row["tid"] { tids.insert(tid) }
-                    if (row["local_version"] as Int) > (row["synced_version"] as Int) || Self.keptAfterFailedSend(row) {
+                    if (row["local_version"] as Int) > (row["synced_version"] as Int) {
                         try db.execute(sql: """
                             UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?
                             """, arguments: [now, uuid])
@@ -129,10 +131,9 @@ extension MailStore {
         }
     }
 
-    // Why: a send that found its Gmail draft gone left the user's text here, which may be the only copy; drafts
-    // failed that way before their Gmail ids were dropped at failure time are kept the same way
+    // Why: a send that found its Gmail draft gone left the user's text here, which may be the only copy
     private static func keptAfterFailedSend(_ row: Row) -> Bool {
-        (row["state"] as String) == DraftState.failed.rawValue && (row["last_error"] as String?) == gmailDraftGoneSendError
+        (row["state"] as String) == DraftState.failed.rawValue && isGmailDraftGoneError(row["last_error"])
     }
 
     private func insertRemoteDraft(_ remote: RemoteDraftUpsert, account: AccountID, labelNames: [String],
