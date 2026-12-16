@@ -1,6 +1,7 @@
 import Foundation
 import OpenHumanCore
 import OpenHumanGmail
+import OpenHumanMIME
 import OpenHumanStore
 
 // What happened to each message or thread a fetch asked Gmail for, so one item Gmail keeps failing on cannot hold
@@ -38,7 +39,9 @@ extension AccountSyncer {
         case GmailError.server, GmailError.decoding, GmailError.badRequest, GmailError.preconditionFailed,
              GmailError.payloadTooLarge:
             return true
-        case is GmailMapperError:
+        // Why: a message that does not map or parse says nothing about the account; as an account failure it would
+        // stop every run
+        case is GmailMapperError, is MIMEError:
             return true
         default:
             return false
