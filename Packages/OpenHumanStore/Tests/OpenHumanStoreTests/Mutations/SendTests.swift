@@ -222,15 +222,63 @@ import Testing
         let f = try MutationFixture()
         let id = try f.syncedDraft()
         let receipt = try f.store.send(id, undoWindow: .zero, origin: .app)
-        #expect(try f.store.sendProgress(receipt.sendOperationID) == SendProgress())
+        let plain = try f.store.sendProgress(receipt.sendOperationID)
+        #expect(plain.contentDigest != nil && plain == SendProgress(contentDigest: plain.contentDigest),
+                "a first send records only what it sends")
         let issued = Date(timeIntervalSince1970: 1_790_000_000.25)
         let written = try f.store.updateSendProgress(receipt.sendOperationID) {
             $0.issuedAt = issued
             $0.sends = 2
             $0.wroteMessageIDs = ["dm2"]
             $0.wroteDates = [1_790_000_000]
+            $0.emptyLooks = 3
+            $0.priorSentDigests = ["", "abc"]
+            $0.priorSentMessageID = "sm-earlier"
         }
         #expect(try f.store.sendProgress(receipt.sendOperationID) == written)
         #expect(written.issuedAt == issued && written.sends == 2 && written.wroteDates == [1_790_000_000])
+        #expect(written.emptyLooks == 3 && written.priorSentMessageID == "sm-earlier")
+    }
+
+    @Test func sendingAgainCarriesEveryEarlierSendAndWhichVersionsMayHaveGone() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        let message = try #require(f.draftRow(id)["gmail_message_id"] as String?)
+        let first = try f.store.send(id, undoWindow: .zero, origin: .app)
+        try f.store.updateSendProgress(first.sendOperationID) {
+            $0.issuedAt = Date(timeIntervalSince1970: 1_790_000_000)
+            $0.sends = 1
+            $0.priorMessageIDs = ["first.synthetic@example.com"]
+            $0.priorGmailMessageIDs = ["dm-first"]
+            $0.wroteMessageIDs = ["dm-wrote"]
+        }
+        try f.store.fail(first.sendOperationID, code: "send_unconfirmed", message: MailStore.unconfirmedSendError,
+                         retryAt: nil)
+
+        let second = try f.store.send(id, undoWindow: .zero, origin: .app)
+        let unchanged = try f.store.sendProgress(second.sendOperationID)
+        #expect(!unchanged.recreateGoneDraft, "the Gmail draft was not found gone")
+        #expect(unchanged.priorMessageIDs.contains("first.synthetic@example.com"))
+        #expect(Set(unchanged.priorGmailMessageIDs) == [message, "dm-first", "dm-wrote"])
+        let digest = try #require(unchanged.contentDigest)
+        #expect(unchanged.priorSentDigests == [digest])
+        #expect(!unchanged.earlierVersionMayHaveGone && unchanged.priorSentMessageID == nil)
+
+        try f.store.updateSendProgress(second.sendOperationID) {
+            $0.issuedAt = Date(timeIntervalSince1970: 1_790_001_000)
+            $0.sends = 1
+            $0.sentMessageID = "sm-second"
+        }
+        try f.store.fail(second.sendOperationID, code: "complete_failed",
+                         message: "applied in Gmail but not recorded on this Mac", retryAt: nil)
+        _ = try f.store.updateDraft(id, content: DraftContent(to: [EmailAddress(email: "bob@example.com")], cc: [],
+                                                              bcc: [], subject: "Edited", bodyHTML: "<p>Edited</p>",
+                                                              attachments: []), expectedVersion: nil)
+        let third = try f.store.send(id, undoWindow: .zero, origin: .app)
+        let afterEdit = try f.store.sendProgress(third.sendOperationID)
+        #expect(afterEdit.priorSentMessageID == "sm-second")
+        #expect(afterEdit.priorSentDigests == unchanged.priorSentDigests, "both earlier sends sent the same version")
+        #expect(afterEdit.earlierVersionMayHaveGone)
+        #expect(Set(afterEdit.priorGmailMessageIDs).isSuperset(of: ["dm-first", "dm-wrote"]))
     }
 }

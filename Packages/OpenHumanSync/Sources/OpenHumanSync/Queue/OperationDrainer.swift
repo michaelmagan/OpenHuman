@@ -504,10 +504,13 @@ public actor OperationDrainer {
 
     // Why: Gmail has the change but the store did not record it; the retry checks Gmail again (a send looks for its
     // sent copy instead of sending twice), so the op neither sits in flight until relaunch nor reports success early
+    // A send whose sent copy Gmail confirmed keeps retrying: failing it would offer "Send again" for a message that
+    // already went out.
     private func completionFailed(_ op: OperationItem, at now: Date, report: inout PassReport) {
         let message = "applied in Gmail but not recorded on this Mac"
         let limit = op.kind == .sendDraft ? Self.maxSendAttempts : Self.maxAttempts
-        guard op.attempts + 1 < limit else {
+        let sentCopyKnown = op.kind == .sendDraft && (try? store.sendProgress(op.id).sentMessageID) != nil
+        guard sentCopyKnown || op.attempts + 1 < limit else {
             failPermanently(op, code: "complete_failed", message: message, report: &report)
             return
         }

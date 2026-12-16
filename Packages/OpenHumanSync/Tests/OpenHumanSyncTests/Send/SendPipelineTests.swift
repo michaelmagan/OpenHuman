@@ -180,35 +180,79 @@ import Testing
         #expect(try h.draft(id).state == .sent)
     }
 
-    @Test func aCopyThatCannotBeFoundEndsAsSentAfterAFewLooks() async throws {
+    @Test func aCopyThatCannotBeFoundEndsFailedWithItsTextKeptAfterAFewLooks() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()
         let probe = ProbeGmail(h.gmail)
         probe.hideSentLookups(true)
         await h.gmail.setSendReplacesMessageIDHeader(true)
-        let applied = Counter()
-        let drainer = h.drainer(api: probe, events: events, applied: applied)
+        let drainer = h.drainer(api: probe, events: events)
         let id = try h.newDraft()
+        let uploaded = try await h.upload(id, drainer: drainer)
         let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
         await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
         h.advancePast(receipt)
         await drainer.drainOnce()
-        let appliedSoFar = applied.current
-        var looks = 0
-        while try h.store.operation(receipt.sendOperationID)?.status == .pending, looks < 20 {
-            h.instant.advance(by: OperationDrainer.unconfirmedRetry)
+        var passes = 0
+        while try h.store.operation(receipt.sendOperationID)?.status == .pending, passes < 100 {
+            guard let wake = try h.store.nextWakeTime(account: h.account) else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
             await drainer.drainOnce()
-            looks += 1
+            passes += 1
         }
         let op = try #require(try h.store.operation(receipt.sendOperationID))
-        #expect(op.status == .cancelled && op.lastErrorCode == "target_gone")
-        #expect(op.attempts == OperationDrainer.maxSendAttempts - 1)
+        #expect(op.status == .failed && op.lastErrorCode == "sent_copy_missing")
+        #expect(try h.store.sendProgress(receipt.sendOperationID).emptyLooks == OperationDrainer.maxSendAttempts)
         #expect(await h.gmail.callCount(.sendDraft) == 1)
         #expect(try await h.sentOnGmail().count == 1)
-        #expect(events.sent.map(\.0) == [id] && events.sent.first?.1 == nil)
-        #expect(events.sendFailures.isEmpty)
-        #expect(try h.draft(id).state == .discarded)
-        #expect(applied.current == appliedSoFar + 1)
+        #expect(events.sent.isEmpty, "a copy nobody found is not reported as sent")
+        #expect(events.sendFailures.map(\.0) == [id])
+        let failed = try h.draft(id)
+        #expect(failed.state == .failed && failed.lastError == MailStore.sentCopyMissingSendError)
+        #expect(failed.content.subject == "Synthetic draft" && failed.gmailDraftID == uploaded.gmailDraftID)
+
+        try await h.syncer.refreshDrafts()
+        #expect(try h.draft(id).state == .failed, "the drafts sweep keeps the text of a send that may not have gone out")
+    }
+
+    @Test func sendsThatTimedOutDoNotCountAsLooksForTheSentCopy() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let probe = ProbeGmail(h.gmail)
+        probe.hideSentLookups(true)
+        await h.gmail.setSendReplacesMessageIDHeader(true)
+        let drainer = h.drainer(api: probe)
+        let id = try h.newDraft()
+        try await h.upload(id, drainer: drainer)
+        let tries = OperationDrainer.maxSendAttempts
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        // Every try but the last times out before Gmail takes it; the last goes out and its answer is lost
+        await h.gmail.failNext(.sendDraft, with: .transport(.timedOut), count: tries - 1)
+        h.advancePast(receipt)
+        var armed = false
+        var firstEmptyLook: OperationItem?
+        var passes = 0
+        while try h.store.operation(receipt.sendOperationID)?.status == .pending, passes < 500 {
+            if !armed, await h.gmail.callCount(.sendDraft) == tries - 1 {
+                await h.gmail.ambiguousFailureAfterCommit(.sendDraft)
+                armed = true
+            }
+            await drainer.drainOnce()
+            if firstEmptyLook == nil, try h.store.sendProgress(receipt.sendOperationID).emptyLooks == 1 {
+                firstEmptyLook = try h.store.operation(receipt.sendOperationID)
+            }
+            guard let wake = try h.store.nextWakeTime(account: h.account) else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+            passes += 1
+        }
+        let first = try #require(firstEmptyLook)
+        #expect(first.attempts >= tries, "the timeouts alone would have used up the op's attempts")
+        #expect(first.status == .pending, "the first empty look does not end the send")
+        let op = try #require(try h.store.operation(receipt.sendOperationID))
+        #expect(op.status == .failed && op.lastErrorCode == "sent_copy_missing")
+        #expect(try h.store.sendProgress(receipt.sendOperationID).emptyLooks == tries)
+        #expect(await h.gmail.callCount(.sendDraft) == tries)
+        #expect(try await h.sentOnGmail().count == 1)
+        #expect(try h.draft(id).state == .failed)
     }
 
     @Test func unconfirmedChecksSlowDownButNeverResend() async throws {

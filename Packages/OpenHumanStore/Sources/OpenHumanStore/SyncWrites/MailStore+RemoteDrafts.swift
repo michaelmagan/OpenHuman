@@ -131,9 +131,9 @@ extension MailStore {
         }
     }
 
-    // Why: a send that found its Gmail draft gone left the user's text here, which may be the only copy
+    // Why: a send that failed after its Gmail draft may have gone left the user's text here, which may be the only copy
     private static func keptAfterFailedSend(_ row: Row) -> Bool {
-        (row["state"] as String) == DraftState.failed.rawValue && isGmailDraftGoneError(row["last_error"])
+        (row["state"] as String) == DraftState.failed.rawValue && isKeptAfterFailedSendError(row["last_error"])
     }
 
     private func insertRemoteDraft(_ remote: RemoteDraftUpsert, account: AccountID, labelNames: [String],
