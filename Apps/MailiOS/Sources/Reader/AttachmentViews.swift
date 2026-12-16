@@ -84,7 +84,7 @@ struct AttachmentPreviewSheet: View {
                     ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                     if case .ready(let url) = phase {
                         ToolbarItemGroup(placement: .primaryAction) {
-                            ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                            SwiftUI.ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
                                 .accessibilityLabel("Share")
                             Button { saving = true } label: { Image(systemName: "folder.badge.plus") }
                                 .accessibilityLabel("Save to Files")

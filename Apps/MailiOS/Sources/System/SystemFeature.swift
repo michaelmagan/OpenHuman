@@ -1,6 +1,7 @@
 import CoreSpotlight
 import Foundation
 import MailFeatures
+import MailModel
 import MailSystem
 import OpenHumanMailLive
 import SwiftUI
@@ -12,6 +13,10 @@ import UIKit
 enum SystemFeature {
     static let grace = BackgroundGrace(host: UIKitBackgroundHost())
     private(set) static var background: BackgroundRefresh?
+    static let sharePickup = SharePickup()
+    private(set) static var widgetPublisher: WidgetPublisher?
+    private static var widgetEnvironment: ObjectIdentifier?
+    private static var pendingWidgetLink: WidgetDeepLink?
 
     static var isTestHost: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
 
@@ -42,15 +47,83 @@ enum SystemFeature {
         let system = phone.environment.system
         system.startUnsubscribe()
         Task { _ = await system.notifications?.requestPermissionIfNeeded() }
+        widgets(for: phone.environment).schedule()
+        sharePickup.enqueueWaiting()
+        drainShares(phone)
+        if let link = pendingWidgetLink {
+            pendingWidgetLink = nil
+            follow(link, phone: phone)
+        }
+    }
+
+    /// The publisher for the widget snapshot, made once per mail environment
+    static func widgets(for environment: AppEnvironment) -> WidgetPublisher {
+        if let widgetPublisher, widgetEnvironment == ObjectIdentifier(environment) { return widgetPublisher }
+        let made = WidgetPublisher.live(environment: environment)
+        widgetPublisher = made
+        widgetEnvironment = ObjectIdentifier(environment)
+        return made
+    }
+
+    /// The badge, a sync or the app lock changed what the widgets show
+    static func widgetsChanged() {
+        widgetPublisher?.schedule()
+    }
+
+    /// Opens drafts for the shares that wait. When accounts are not loaded yet, tries again once they are.
+    static func drainShares(_ phone: PhoneMail?) {
+        guard let phone, !sharePickup.queue.isEmpty else { return }
+        if phone.canOpenDraft {
+            sharePickup.drain(into: phone)
+        } else {
+            Task { @MainActor in
+                await PhoneObservation.wait(for: { phone.canOpenDraft })
+                sharePickup.drain(into: phone)
+            }
+        }
+    }
+
+    static func follow(_ link: WidgetDeepLink, phone: PhoneMail) {
+        switch link {
+        case .calendar:
+            phone.present(.calendar)
+        case .reminders:
+            phone.go(to: .system(.reminders))
+        case .inbox(let account, let split):
+            if let account, let state = phone.router.accounts.first(where: { $0.account.email == account }) {
+                phone.router.switchAccount(to: state.id)
+            }
+            phone.go(to: split.map { MailLocation.split(SplitKey($0)) } ?? phone.active?.firstTab ?? .system(.inbox))
+        }
     }
 
     static func scenePhaseChanged(_ phase: ScenePhase, phone: PhoneMail?) {
         grace.scenePhaseChanged(phase)
-        if phase == .background { background?.schedule() }
+        if phase == .background {
+            background?.schedule()
+            if let publisher = widgetPublisher { Task { await publisher.publishNow() } }
+        }
+        if phase == .active {
+            sharePickup.enqueueWaiting()
+            drainShares(phone)
+            widgetsChanged()
+        }
     }
 
     /// Returns true when the URL is a Mail link (`openhuman:`) or a `mailto:` address
     static func open(_ url: URL, phone: PhoneMail?) -> Bool {
+        // The share extension's hand-off and the widgets' taps are the app's own; the link router does not parse them
+        if ShareLink.carriesShare(url) {
+            if let id = ShareLink.shareID(from: url) {
+                sharePickup.enqueue(id)
+                drainShares(phone)
+            }
+            return true
+        }
+        if let link = WidgetDeepLink(url: url) {
+            if let phone, phone.router.accountsLoaded { follow(link, phone: phone) } else { pendingWidgetLink = link }
+            return true
+        }
         guard PhoneDeepLinks.handles(url) else { return false }
         PhoneDeepLinks.follow(url, with: MailiOSApp.app.deepLinks)
         return true

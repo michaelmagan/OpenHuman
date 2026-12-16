@@ -8,13 +8,18 @@ import UIKit
 @MainActor
 final class AppBadge: DockBadging {
     private let apply: @MainActor (Int) -> Void
+    private let changed: @MainActor () -> Void
 
-    init(apply: @escaping @MainActor (Int) -> Void = AppBadge.setSystemBadge) {
+    /// `changed` runs after each badge update; the widgets are brought up to date there
+    init(apply: @escaping @MainActor (Int) -> Void = AppBadge.setSystemBadge,
+         changed: @escaping @MainActor () -> Void = { SystemFeature.widgetsChanged() }) {
         self.apply = apply
+        self.changed = changed
     }
 
     func setBadge(_ label: String) {
         apply(Self.count(for: label))
+        changed()
     }
 
     /// The shared model labels counts as "12" or "999+" and clears with an empty label

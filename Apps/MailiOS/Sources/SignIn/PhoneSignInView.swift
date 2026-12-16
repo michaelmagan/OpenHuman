@@ -185,7 +185,7 @@ struct PhoneSignInView: View {
                 HStack(spacing: theme.tokens.space4) {
                     Button(model.remoteAddressCopied ? "Copied" : "Copy Address") { model.copyRemoteAddress() }
                         .font(theme.bodyStrong)
-                    ShareLink(item: url) { Text("Share") }
+                    SwiftUI.ShareLink(item: url) { Text("Share") }
                         .font(theme.bodyStrong)
                 }
             }

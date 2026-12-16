@@ -19,12 +19,15 @@ packages:
   OpenHumanGmail: { path: ../../Packages/OpenHumanGmail }
   OpenHumanSync: { path: ../../Packages/OpenHumanSync }
   OpenHumanMailLive: { path: ../../Packages/OpenHumanMailLive }
+  OpenHumanLinks: { path: ../../Packages/OpenHumanLinks }
 targets:
   MailiOS:
     type: application
     platform: iOS
     sources:
       - Sources
+      # Code the app, the share extension and the widgets all compile (the App Group hand-off and the widget snapshot)
+      - GroupShared
       - path: ../Mail/Sources/BuildFlavor.swift
         group: Shared
       - path: ../Mail/Sources/MailStoreAdapter/FixtureStoreSeeder.swift
@@ -61,6 +64,7 @@ targets:
         NSPhotoLibraryUsageDescription: Attach photos and video from your library.
         NSContactsUsageDescription: Suggest names and addresses as you type.
         NSFaceIDUsageDescription: Unlock your mail with Face ID.
+        OHAppGroupID: group.$(OH_BUNDLE_ID_PREFIX).mail
         ITSAppUsesNonExemptEncryption: false
         OHGitCommit: $(OH_GIT_COMMIT)
         OHReleaseChannel: $(OH_RELEASE_CHANNEL)
@@ -81,6 +85,67 @@ targets:
       - { package: OpenHumanSync, product: OpenHumanSync }
       - { package: OpenHumanMailLive, product: OpenHumanMailLive }
       - { package: OpenHumanMailLive, product: MailSystem }
+      - { package: OpenHumanLinks, product: OpenHumanLinks }
+      - { target: MailShare, embed: true }
+      - { target: MailWidgets, embed: true }
+    settings:
+      base:
+        # The App Group `group.$(OH_BUNDLE_ID_PREFIX).mail`, shared with both extensions
+        CODE_SIGN_ENTITLEMENTS: Entitlements/MailiOS.entitlements
+  MailShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - ShareExtension
+      - GroupShared
+    info:
+      path: Resources/ShareExtension/Info.generated.plist
+      properties:
+        CFBundleDisplayName: "OpenHuman Mail"
+        CFBundleName: "OpenHuman Mail Share"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        OHAppGroupID: group.$(OH_BUNDLE_ID_PREFIX).mail
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsFileWithMaxCount: 20
+              NSExtensionActivationSupportsImageWithMaxCount: 20
+              NSExtensionActivationSupportsMovieWithMaxCount: 20
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 20
+    settings:
+      base:
+        PRODUCT_NAME: OpenHumanMailShare
+        PRODUCT_BUNDLE_IDENTIFIER: $(OH_BUNDLE_ID_PREFIX).mail.ios.share
+        CODE_SIGN_ENTITLEMENTS: Entitlements/MailExtensions.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+  MailWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - WidgetExtension
+      - GroupShared
+    info:
+      path: Resources/WidgetExtension/Info.generated.plist
+      properties:
+        CFBundleDisplayName: "OpenHuman Mail"
+        CFBundleName: "OpenHuman Mail Widgets"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        OHAppGroupID: group.$(OH_BUNDLE_ID_PREFIX).mail
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_NAME: OpenHumanMailWidgets
+        PRODUCT_BUNDLE_IDENTIFIER: $(OH_BUNDLE_ID_PREFIX).mail.ios.widgets
+        CODE_SIGN_ENTITLEMENTS: Entitlements/MailExtensions.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
   MailiOSTests:
     type: bundle.unit-test
     platform: iOS

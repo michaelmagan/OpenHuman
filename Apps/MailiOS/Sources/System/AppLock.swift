@@ -115,6 +115,8 @@ final class AppLockModel {
         isLocked = false
         backgroundedAt = nil
         defaults.set(on, forKey: Self.enabledKey)
+        // Why: the widgets must stop showing subjects as soon as the lock is on
+        SystemFeature.widgetsChanged()
     }
 
     func unlock() async {

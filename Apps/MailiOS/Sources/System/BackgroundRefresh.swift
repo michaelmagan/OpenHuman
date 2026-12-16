@@ -120,6 +120,7 @@ enum LiveBackgroundWork {
         _ = await session.refreshInBackground(until: deadline)
         await system.notifications?.flushNow()
         system.dockBadge?.refresh()
+        await SystemFeature.widgets(for: session.environment).publishNow()
         // The badge model applies a change within a second
         try? await Task.sleep(for: .milliseconds(1_200))
     }
