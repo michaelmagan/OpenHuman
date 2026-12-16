@@ -218,8 +218,8 @@ import Testing
         defer { board.releaseGlobally() }
         text.paste(nil)
         #expect(attached == ["notes.txt"], "a file that is no picture is an attachment")
-        #expect(text.document.blocks == [.image(InlineImageRef(contentID: "map@openhuman", width: 24, height: 24, alt: "Map"))],
-                "\(text.document)")
+        #expect(text.document.blocks == [.image(InlineImageRef(contentID: "map@openhuman", alt: "Map"))],
+                "without its bytes the picture keeps having no size, not the placeholder's: \(text.document)")
     }
 
     @Test func theBarsCommandsAreTheKeysEditsAndTheStateFollowsTheSelection() {
