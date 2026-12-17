@@ -73,6 +73,24 @@ import Testing
         #expect(!DegradedDraftBody.matches(read, unfilled: inline), "a draft Gmail sent whole is never held")
     }
 
+    @Test func aFlowedTextOnlyDraftIsHeldOnlyWhileItsTextIsMissing() throws {
+        let text = "Hello Bob,\r\nthe plan is fixed."
+        let headers = [GmailHeader(name: "From", value: "me@example.com"), GmailHeader(name: "To", value: "bob@example.com"),
+                       GmailHeader(name: "Subject", value: "Plan"), GmailHeader(name: "MIME-Version", value: "1.0"),
+                       GmailHeader(name: "Content-Type", value: "text/plain; charset=\"UTF-8\"; format=flowed")]
+        let payload = GmailMessagePart(partId: "", mimeType: "text/plain", filename: "", headers: headers,
+                                       body: GmailMessagePartBody(attachmentId: "ATT-flowed", size: text.utf8.count))
+        let unread = GmailMessage(id: "dm3", threadId: "t3", payload: payload)
+        let degraded = try GmailMapper.remoteDraft(GmailDraft(id: "d3", message: unread)).content
+        #expect(DegradedDraftBody.mayBe(degraded))
+        #expect(DegradedDraftBody.matches(degraded, unfilled: unread))
+
+        var filled = degraded
+        filled.bodyText = text
+        #expect(filled.bodyHTML.isEmpty)
+        #expect(!DegradedDraftBody.matches(filled, unfilled: unread), "a correctly filled text-only draft is not held")
+    }
+
     @Test func aMarkedSendWhoseLocalCopyLacksTheHTMLVersionIsHeldAndGmailsCopyKept() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()

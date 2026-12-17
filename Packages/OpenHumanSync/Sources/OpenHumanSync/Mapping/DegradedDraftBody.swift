@@ -29,7 +29,9 @@ enum DegradedDraftBody {
         if listed { return true }
         // A pending plain-text version next to a shown HTML version leaves the body whole
         guard parsed.htmlBody == nil else { return false }
-        return local.bodyHTML == GmailMapper.draftBody(parsed).html
+        // A plain-text-only draft has no HTML either way, so the text tells the unfilled copy from the filled one
+        let body = GmailMapper.draftBody(parsed)
+        return local.bodyHTML == body.html && (local.bodyText ?? "") == (body.text ?? "")
     }
 
     private static func listsBodyPart(_ attachment: DraftAttachment) -> Bool {
