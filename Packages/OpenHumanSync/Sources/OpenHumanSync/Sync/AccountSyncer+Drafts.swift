@@ -54,6 +54,7 @@ extension AccountSyncer {
                 continue
             }
             var draft = full
+            var repairsBody = false
             if let message = full.message {
                 let parts = BodyPartFetcher.requestable(message).count
                 calls += parts
@@ -70,11 +71,13 @@ extension AccountSyncer {
                     log.notice("account \(account.rawValue): body of draft \(stub.id) deferred (\(Self.code(error)))")
                     continue
                 }
+                repairsBody = try storedWithoutBodyPart(stub.id, message: message)
             }
             do {
-                let upsert = try GmailMapper.remoteDraft(draft)
-                drafts.append(upsert)
+                var upsert = try GmailMapper.remoteDraft(draft)
                 cache[stub.id] = upsert
+                upsert.repairsDegradedBody = repairsBody
+                drafts.append(upsert)
                 if let message = draft.message {
                     let inHorizon = (message.internalDateValue ?? .distantPast) >= horizon
                     messages.append(try GmailMapper.messageUpsert(message, includeBody: inHorizon))
@@ -107,6 +110,16 @@ extension AccountSyncer {
                   Counts(added: 0, changed: drafts.count, deleted: 0), errorCode: nil)
         log.info("account \(account.rawValue): drafts refreshed (\(listed.count) listed, \(complete ? "complete" : "partial"))")
         return drafts.count
+    }
+
+    // Why: a build that stored a draft read while one of its body parts could not be downloaded kept the copy
+    // without it under the message id Gmail still has, and a refresh rewrites a draft only when that id changes. Such a
+    // copy, not edited here since, is replaced with the whole one once the part has downloaded.
+    private func storedWithoutBodyPart(_ gmailDraftID: String, message: GmailMessage) throws -> Bool {
+        guard let payload = message.payload, BodyPartFetcher.mayHavePending(payload),
+              let local = try store.draft(account: account, gmailDraftID: GmailDraftID(gmailDraftID)),
+              local.gmailMessageID?.rawValue == message.id, !local.isDirty else { return false }
+        return DegradedDraftBody.matches(local.content, unfilled: message)
     }
 
     private func uploadedDrafts() throws -> [String: String] {

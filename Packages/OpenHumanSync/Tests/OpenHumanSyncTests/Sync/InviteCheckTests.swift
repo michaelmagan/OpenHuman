@@ -228,6 +228,48 @@ enum GoogleInviteFixture {
         #expect(try h.message(invite)?.bodyState == .stored)
     }
 
+    // A 404 from a replica that has not seen the message yet: the thread still lists it, so it is kept, with no
+    // deletion marker, and checked again once the wait for a failing invitation is over
+    @Test func aLaggingNotFoundKeepsTheInvitation() async throws {
+        let clock = InstantClock(now: testNow)
+        let h = try SyncHarness(settings: SyncSettings(prefetchFullBodies: 0, inviteChecksPerRun: 20), clock: clock)
+        let (invite, _) = await h.gmail.deliver(payload: GoogleInviteFixture.payload())
+        await h.gmail.failMessage(invite, with: .notFound("messages/\(invite)"))
+        try await h.syncer.sync(reason: "launch")
+        let kept = try #require(try h.message(invite))
+        #expect(kept.bodyState == .metadataOnly, "kept: Gmail's thread still lists it")
+
+        await h.gmail.failMessage(invite, with: nil)
+        let copy = try await h.gmail.getMessage(id: invite, format: .metadata, metadataHeaders: [], priority: .sync)
+        let fresh = try GmailMapper.messageUpsert(copy, includeBody: false)
+        let result = try h.store.upsertMessages([fresh], account: h.account, generation: try h.status().generation)
+        #expect(result.skippedTombstoned == 0, "no deletion marker refuses a later copy")
+
+        await h.gmail.resetAccounting()
+        try await h.syncer.sync(reason: "poll")
+        #expect(await getMessageCalls(h) == 0, "not asked again on every poll")
+        clock.advance(by: .seconds(AccountSyncer.inviteSkipInterval + 60))
+        try await h.syncer.sync(reason: "poll")
+        let message = try #require(try h.message(invite))
+        #expect(message.bodyState == .stored && message.hasCalendarInvite)
+    }
+
+    @Test func anInvitationGmailDeletedIsRemovedOnceProvenGone() async throws {
+        let h = try harness()
+        let (invite, thread) = await h.gmail.deliver(payload: GoogleInviteFixture.payload())
+        let (reply, _) = await h.gmail.deliver(subject: "Re: Design review", threadID: thread)
+        await h.gmail.failMessage(invite, with: .server(status: 503, message: nil))
+        try await h.syncer.sync(reason: "launch")
+        #expect(try h.message(invite)?.bodyState == .metadataOnly)
+
+        // Deleted on Gmail before history says so: the thread no longer lists it and the message itself is not found
+        await h.gmail.failMessage(invite, with: nil)
+        await h.gmail.deleteMessagePermanently(invite)
+        try await h.syncer.checkInvites()
+        #expect(try h.message(invite) == nil)
+        #expect(try h.message(reply) != nil)
+    }
+
     @Test func aZeroCapMakesNoRequest() async throws {
         let h = try harness(cap: 0)
         let (invite, _) = await h.gmail.deliver(payload: GoogleInviteFixture.payload())

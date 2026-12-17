@@ -172,7 +172,7 @@ extension AccountSyncer {
             try await pace(BackfillPacer.cost(.getThread, count: chunk.count), calls: chunk.count)
             let signpost = SyncSignposts.begin("backfill-page")
             let fetched = try await fetchThreadChunk(chunk, generation: generation, priority: priority, sweep: sweep,
-                                                     tombstone: tombstone)
+                                                     tombstone: tombstone, paced: true)
             SyncSignposts.end(signpost)
             if fetched.firstError == nil { noteBackfillProgress() }
             counts += fetched.counts
@@ -303,7 +303,7 @@ extension AccountSyncer {
                 try await pace(BackfillPacer.cost(.getThread, count: chunk.count), calls: chunk.count)
                 let signpost = SyncSignposts.begin("backfill-page")
                 let fetched = try await fetchThreadChunk(chunk, generation: generation, priority: .backfill,
-                                                         sweep: resync, tombstone: tombstone)
+                                                         sweep: resync, tombstone: tombstone, paced: true)
                 SyncSignposts.end(signpost)
                 if fetched.firstError == nil { noteBackfillProgress() }
                 counts += fetched.counts

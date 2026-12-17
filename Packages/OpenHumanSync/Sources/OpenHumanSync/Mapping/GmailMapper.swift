@@ -223,6 +223,17 @@ enum GmailMapper {
         return parsed.attachments.filter { !pending.contains($0.partID) }
     }
 
+    // A draft's body as the composer holds it: flowed text decoded, and the HTML version or the text as HTML
+    static func draftBody(_ parsed: ParsedMessage) -> (html: String, text: String?) {
+        var text = parsed.textBody
+        var plainTextOnly = false
+        if case .flowed(let delSp) = parsed.textFormat, let flowed = parsed.textBody {
+            text = FlowedText.decode(flowed, delSp: delSp)
+            plainTextOnly = parsed.htmlBody == nil
+        }
+        return (plainTextOnly ? "" : (parsed.htmlBody ?? textAsHTML(text ?? "")), text)
+    }
+
     static func remoteDraft(_ d: GmailDraft) throws -> RemoteDraftUpsert {
         guard let m = d.message else { throw GmailMapperError.missingField("drafts/\(d.id).message") }
         guard let thread = m.threadId else { throw GmailMapperError.missingField("drafts/\(d.id).message.threadId") }
@@ -236,13 +247,7 @@ enum GmailMapper {
             guard seenLower.insert(lower).inserted else { continue }
             extra[field.name] = field.value.trimmingCharacters(in: .whitespaces)
         }
-        var text = parsed.textBody
-        var plainTextOnly = false
-        if case .flowed(let delSp) = parsed.textFormat, let flowed = parsed.textBody {
-            text = FlowedText.decode(flowed, delSp: delSp)
-            plainTextOnly = parsed.htmlBody == nil
-        }
-        let html = plainTextOnly ? "" : (parsed.htmlBody ?? textAsHTML(text ?? ""))
+        let (html, text) = draftBody(parsed)
         let attachments = draftFiles(parsed).map {
             DraftAttachment(filename: $0.filename, mimeType: $0.mimeType, size: $0.size, contentID: $0.contentID,
                             isInline: $0.isInline, remotePartID: $0.partID.isEmpty ? nil : $0.partID,

@@ -84,6 +84,11 @@ extension MailStore {
                         ("last_error", schedule.lastError.databaseValue),
                     ]
                 }
+                if !changed, remote.repairsDegradedBody {
+                    // Why: content is otherwise written only when the message id changes, and this copy was stored
+                    // without a body part under the id Gmail still has; the schedule and state stay as they are
+                    sets += Self.contentColumns(remote.content)
+                }
                 if (row["review_state"] as String) == DraftReviewState.pending.rawValue && !hasAgentMarker {
                     sets.append(("review_state", DraftReviewState.approved.rawValue.databaseValue))
                 }

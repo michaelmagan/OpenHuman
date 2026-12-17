@@ -195,6 +195,9 @@ public struct RemoteDraftUpsert: Sendable {
     public var gmailDraftID: GmailDraftID; public var gmailMessageID: GmailMessageID
     public var gmailThreadID: GmailThreadID; public var content: DraftContent
     public var extraHeaders: [String: String]
+    // The local copy, under this same message id, was stored without a body part Gmail sent by attachment ID; the
+    // content replaces it although the message id did not change
+    public var repairsDegradedBody: Bool = false
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -202,13 +205,15 @@ public struct RemoteDraftUpsert: Sendable {
         gmailMessageID: GmailMessageID,
         gmailThreadID: GmailThreadID,
         content: DraftContent,
-        extraHeaders: [String: String]
+        extraHeaders: [String: String],
+        repairsDegradedBody: Bool = false
     ) {
         self.gmailDraftID = gmailDraftID
         self.gmailMessageID = gmailMessageID
         self.gmailThreadID = gmailThreadID
         self.content = content
         self.extraHeaders = extraHeaders
+        self.repairsDegradedBody = repairsDegradedBody
     }
     // end generated-init
 }
