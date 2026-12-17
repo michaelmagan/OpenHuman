@@ -32,12 +32,18 @@ enum EnginePolicy {
         runsDrainer(account: account) ? configured : []
     }
 
-    static func settingKey(_ kind: ScheduleKind) -> SettingKey<Bool> {
+    /// The switches that must all be on for a runner to act. Snoozes and reminders are one feature now: its runner
+    /// stops when either older switch is turned off, so neither switch silently stops working.
+    static func settingKeys(_ kind: ScheduleKind) -> [SettingKey<Bool>] {
         switch kind {
-        case .reminder: return .schedulerRemindersEnabled
-        case .snooze: return .schedulerSnoozeEnabled
-        case .sendLater: return .schedulerSendLaterEnabled
+        case .reminder: return [.schedulerRemindersEnabled]
+        case .snooze: return [.schedulerSnoozeEnabled, .schedulerRemindersEnabled]
+        case .sendLater: return [.schedulerSendLaterEnabled]
         }
+    }
+
+    static func isEnabled(_ kind: ScheduleKind, in store: MailStore) -> Bool {
+        settingKeys(kind).allSatisfy { (try? store.setting($0, scope: .global)) ?? true }
     }
 
     static func accounts(in action: MailAction) -> Set<AccountID> {

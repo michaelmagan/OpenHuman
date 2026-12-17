@@ -232,6 +232,10 @@ enum SearchCompiler {
             "EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND t.\(column) IS NOT NULL)"
         }
 
+        func reminder() -> String {
+            "EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND (t.snoozed_until IS NOT NULL OR t.reminder_at IS NOT NULL))"
+        }
+
         func mailbox(_ box: SystemMailbox) -> String {
             switch box {
             case .inbox: return hasLabel("INBOX")
@@ -243,9 +247,9 @@ enum SearchCompiler {
             case .allMail: return "1"
             case .trash: return "m.in_trash = 1"
             case .spam: return "m.in_spam = 1"
-            case .snoozed: return thread("snoozed_until")
+            case .snoozed: return reminder()
             case .scheduled: return thread("scheduled_send_at")
-            case .reminders: return thread("reminder_at")
+            case .reminders: return reminder()
             case .done:
                 return "m.in_trash = 0 AND m.in_spam = 0 AND m.is_draft = 0 "
                     + "AND EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND t.in_inbox = 0)"
@@ -262,7 +266,7 @@ enum SearchCompiler {
             case .starred: return "m.is_starred = 1"
             case .important: return hasLabel("IMPORTANT")
             case .draft: return "m.is_draft = 1"
-            case .snoozed: return thread("snoozed_until")
+            case .snoozed: return reminder()
             case .event: return SearchCompiler.eventSQL
             }
         }

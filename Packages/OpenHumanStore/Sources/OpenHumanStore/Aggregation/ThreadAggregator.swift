@@ -406,9 +406,13 @@ enum ThreadAggregator {
         }
         if !allHidden {
             if !visible.isEmpty { put("oh:allmail", lastMessageAt, visibleUnread) }
-            if let snooze { put("oh:snoozed", snooze.wakeAt ?? 0, visibleUnread) }
+            // Why: snoozes and reminders are one feature; both lists show every reminder, label or local
+            let reminderSort = [snooze.map { $0.wakeAt ?? 0 }, reminderAt].compactMap { $0 }.min()
+            if let reminderSort {
+                put("oh:snoozed", reminderSort, visibleUnread)
+                put("oh:reminders", reminderSort, visibleUnread)
+            }
             if let scheduledSendAt { put("oh:scheduled", scheduledSendAt, visibleUnread) }
-            if let reminderAt { put("oh:reminders", reminderAt, visibleUnread) }
             if let waitingSince = WaitingRule.waitingSince(tid: tid, visible: visible, context: context, decoder: decoder) {
                 put("oh:waiting", waitingSince, false)
             }

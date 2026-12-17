@@ -237,31 +237,159 @@ public actor OperationDrainer {
         switch op.payload {
         case .sendDraft:
             return op.attempts == 0
-        case let .modifyLabels(ids, add, remove, names):
+        case let .modifyLabels(_, add, remove, names):
             return !(add.map(\.rawValue) == ["INBOX"] && remove.isEmpty && names.isEmpty) && !isMuteRuleOp(add, remove, names)
                 && !(names.isEmpty && BlockIngest.isBlockOp(add: add, remove: remove))
-                && !isSnoozeBookkeeping(ids, add, remove, names)
+                && !isReminderBookkeeping(op) && !removesOnlyReturned(remove, add: add, names: names)
         default:
             return true
         }
     }
 
-    // Why: a snooze wake (or a clear or tidy of snooze labels) already shows the thread in the Inbox through the
-    // overlay; cancelling it as stale after a rate limit or a reauth pause made the woken thread drop out again.
-    // Only while Gmail still shows a snooze label it removes: once another device archived, woke or re-snoozed the
-    // messages, the late wake would put them back in the Inbox over that change.
-    private func isSnoozeBookkeeping(_ ids: [GmailMessageID], _ add: [GmailLabelID], _ remove: [GmailLabelID],
-                                     _ names: [String]) -> Bool {
-        guard names.isEmpty, !remove.isEmpty, Set(add.map(\.rawValue)).isSubset(of: ["INBOX", "UNREAD"]) else { return false }
-        guard let carried = try? store.serverLabelIDs(account: account, messages: ids),
-              remove.contains(where: carried.contains) else { return false }
-        return remove.allSatisfy { id in
-            guard let label = (try? store.label(account: account, key: id.rawValue)) ?? nil else { return false }
-            switch ScheduleLabel.parse(label.name) {
-            case .marker(.snoozed), .malformed(.snoozed): return true
-            case let .schedule(stamp): return stamp.kind == .snoozed
-            default: return false
+    enum ReminderOp: Equatable {
+        /// Removes reminder stamps (or markers); `returns` when it also adds INBOX (a fire, or a cancel by a reply).
+        case stamps(Set<String>, returns: Bool)
+        /// Takes automated messages back out of the Inbox while a reminder holds the thread.
+        case rehide
+    }
+
+    /// A scheduler change that only makes sense while a certain reminder is still on the thread.
+    func reminderOp(_ op: OperationItem) -> ReminderOp? {
+        guard op.origin == .scheduler, case let .modifyLabels(_, add, remove, names) = op.payload else { return nil }
+        let added = add.map(\.rawValue), removed = remove.map(\.rawValue)
+        if names.isEmpty, added.isEmpty, removed == ["INBOX"] { return .rehide }
+        let stamps = Set(removed.filter { isReminderStamp($0) })
+        guard !stamps.isEmpty || removed.contains(where: { isReminderMarker($0) }) else { return nil }
+        // Why: only a change made of reminder labels is the reminder's; one that also moves a user label is not
+        guard names.allSatisfy({ $0 == OHGmailLabels.reminderReturned }), removed.allSatisfy({ stamps.contains($0) || isReminderMarker($0) }),
+              added.allSatisfy({ $0 == "INBOX" || $0 == "UNREAD" || labelName($0) == OHGmailLabels.reminderReturned })
+        else { return nil }
+        return .stamps(stamps, returns: added.contains("INBOX"))
+    }
+
+    // Why: a fire (or a clear) already shows the thread where it belongs through the overlay; cancelling it as stale
+    // after a rate limit or a reauth pause made a returned thread drop out again. Layers 1 and 2 still stop it once
+    // another device changed the reminder.
+    private func isReminderBookkeeping(_ op: OperationItem) -> Bool {
+        if case .stamps? = reminderOp(op) { return true }
+        return false
+    }
+
+    private func labelName(_ key: String) -> String? {
+        ((try? store.label(account: account, key: key)) ?? nil)?.name
+    }
+
+    private func isReminderStamp(_ key: String, learned: [String: String] = [:]) -> Bool {
+        guard let name = labelName(key) ?? learned[key], case let .schedule(label) = ScheduleLabel.parse(name) else {
+            return false
+        }
+        return label.isReminder
+    }
+
+    /// Names of labels on the thread that this device has not synced yet (a stamp another device just created).
+    /// nil when a name could not be fetched: the caller then cannot tell a new stamp from an ordinary label.
+    private func learnNames(_ keys: Set<String>, report: inout PassReport) async -> [String: String]? {
+        var names: [String: String] = [:]
+        for key in keys.sorted() where labelName(key) == nil && !Self.isSystemLabel(key) {
+            report.gmailCalls += 1
+            do {
+                names[key] = try await api.getLabel(id: key).name
+            } catch GmailError.notFound {
+                continue
+            } catch {
+                return nil
             }
+        }
+        return names
+    }
+
+    private func isReminderMarker(_ key: String) -> Bool {
+        guard let name = labelName(key) else { return false }
+        switch ScheduleLabel.parse(name) {
+        case .marker(.reminder), .marker(.snoozed), .malformed(.reminder), .malformed(.snoozed): return true
+        default: return false
+        }
+    }
+
+    private func removesOnlyReturned(_ remove: [GmailLabelID], add: [GmailLabelID], names: [String]) -> Bool {
+        guard add.isEmpty, names.isEmpty, remove.count == 1 else { return false }
+        return labelName(remove[0].rawValue) == OHGmailLabels.reminderReturned
+    }
+
+    // Why: a reminder change decided on one device must not undo what another device did since. It may go out only
+    // while a stamp it removes is still on the thread, and, when it returns the thread to the Inbox, while no other
+    // stamp is there (another device re-reminded it). The marker never counts: it outlives every stamp.
+    // `unknownIsStamp` treats a label whose name could not be learned as another device's new stamp.
+    func reminderOpAllowed(_ kind: ReminderOp, threadLabels: Set<String>, learned: [String: String] = [:],
+                           unknownIsStamp: Bool) -> Bool {
+        var present = Set<String>()
+        for key in threadLabels {
+            let unknown = labelName(key) == nil && learned[key] == nil && !Self.isSystemLabel(key)
+            if isReminderStamp(key, learned: learned) || (unknownIsStamp && unknown) { present.insert(key) }
+        }
+        switch kind {
+        case .rehide:
+            return !present.isEmpty
+        case let .stamps(stamps, returns):
+            guard !present.isDisjoint(with: stamps) else { return false }
+            return !returns || present.isSubset(of: stamps)
+        }
+    }
+
+    static func isSystemLabel(_ key: String) -> Bool {
+        key == key.uppercased() && !key.contains("/") && !key.hasPrefix("Label_")
+    }
+
+    /// Layer 1: decided from the labels Gmail last showed for the whole thread; works offline.
+    func reminderSuperseded(_ op: OperationItem) -> Bool {
+        guard let kind = reminderOp(op), case let .modifyLabels(ids, _, _, _) = op.payload else { return false }
+        guard let labels = try? store.threadServerLabelIDs(account: account, messages: ids) else { return false }
+        return !reminderOpAllowed(kind, threadLabels: Set(labels.map(\.rawValue)), unknownIsStamp: false)
+    }
+
+    /// Layer 2: just before a reminder returns a thread, re-read Gmail's live labels.
+    private func reminderLiveCheck(_ op: OperationItem, report: inout PassReport) async -> Bool {
+        guard let kind = reminderOp(op), case .stamps(_, true) = kind,
+              case let .modifyLabels(ids, _, _, _) = op.payload,
+              let threads = try? store.gmailThreadIDs(account: account, messages: ids), !threads.isEmpty else { return true }
+        var labels = Set<String>()
+        for thread in threads {
+            do {
+                report.gmailCalls += 1
+                let live = try await api.getThread(id: thread.rawValue, format: .minimal, metadataHeaders: [], priority: .queue)
+                for message in live.messages ?? [] { labels.formUnion(message.labelIds ?? []) }
+            } catch GmailError.notFound {
+                return false
+            } catch {
+                return true
+            }
+        }
+        // Why: a failed lookup (a rate limit) must not cancel a due return; layer 1 already allowed it
+        guard let learned = await learnNames(labels, report: &report) else { return true }
+        return reminderOpAllowed(kind, threadLabels: labels, learned: learned, unknownIsStamp: true)
+    }
+
+    /// Layer 3: another device may re-remind in the moment between the live check and the change. If a stamp the
+    /// change did not remove is now on the thread, put that reminder back: take the thread out of the Inbox again.
+    private func repairReminderRace(_ op: OperationItem, report: inout PassReport) async {
+        guard case .stamps(let removed, true)? = reminderOp(op), case let .modifyLabels(ids, _, _, _) = op.payload,
+              let threads = try? store.gmailThreadIDs(account: account, messages: ids) else { return }
+        var labels = Set<String>()
+        for thread in threads {
+            guard let live = try? await api.getThread(id: thread.rawValue, format: .minimal, metadataHeaders: [],
+                                                      priority: .queue) else { return }
+            report.gmailCalls += 1
+            for message in live.messages ?? [] { labels.formUnion(message.labelIds ?? []) }
+        }
+        guard let learned = await learnNames(labels, report: &report) else { return }
+        let newer = labels.filter { isReminderStamp($0, learned: learned) && !removed.contains($0) }
+        guard !newer.isEmpty else { return }
+        do {
+            if try store.restoreReminderAfterRace(account: account, messageIDs: ids) {
+                log.notice("account \(account.rawValue): remind.race-repaired")
+            }
+        } catch {
+            log.error("account \(account.rawValue): reminder race repair failed (\(AccountSyncer.code(error)))")
         }
     }
 
@@ -290,7 +418,9 @@ public actor OperationDrainer {
     private func execute(_ group: [OperationItem], report: inout PassReport) async -> Bool {
         var live: [OperationItem] = []
         for op in group {
-            if isStale(op) {
+            if reminderSuperseded(op) {
+                apply(Decision(.cancel(code: "superseded", message: "reminder changed elsewhere")), to: [op], report: &report)
+            } else if isStale(op) {
                 apply(Decision(.cancel(code: "stale_schedule", message: "scheduled action re-evaluated: queued too long")),
                       to: [op], report: &report)
             } else if let refusal = externalRefusal(op) {
@@ -300,6 +430,10 @@ public actor OperationDrainer {
             }
         }
         guard let first = live.first else { return false }
+        if live.count == 1, reminderOp(first) != nil, !(await reminderLiveCheck(first, report: &report)) {
+            apply(Decision(.cancel(code: "superseded", message: "reminder changed elsewhere")), to: live, report: &report)
+            return false
+        }
         let decision: Decision
         switch first.payload {
         case let .modifyLabels(_, add, remove, addNames):
@@ -319,6 +453,7 @@ public actor OperationDrainer {
             decision = await SendPipeline(context: context).run(first, draftID: draft, report: &report)
         }
         apply(decision, to: live, report: &report)
+        if live.count == 1, case .complete = decision.disposition { await repairReminderRace(first, report: &report) }
         return decision.stopPass
     }
 

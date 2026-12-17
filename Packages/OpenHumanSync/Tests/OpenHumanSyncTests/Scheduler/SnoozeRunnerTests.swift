@@ -111,10 +111,10 @@ import Testing
         await engine.stop()
     }
 
-    @Test func newMailIntoASnoozedThreadClearsTheSnooze() async throws {
+    @Test func aReplyBringsAReminderBackEarlyAndTheReminderStays() async throws {
         let h = try await EngineHarness()
         let thread = h.threads[0]
-        let stamp = await h.snoozeOnServer(thread, until: h.clock.now.addingTimeInterval(86_400))
+        let stamp = await h.snoozeOnServer(thread, until: h.clock.now.addingTimeInterval(86_400), kind: .reminder)
         let engine = h.engine()
         let events = EngineEvents(engine)
         await engine.start()
@@ -123,15 +123,119 @@ import Testing
         try await eventually("cached") { try snoozeCache(h, thread) != nil }
         await h.gmail.deliver(subject: "Re: Seeded thread 0", body: "Synthetic reply.", threadID: thread)
         _ = try await engine.syncNow(h.account, reason: "test")
-        try await eventually("snooze labels removed on Gmail") {
-            !(await h.serverLabels(ofThread: thread)).contains(try #require(await h.gmail.labelID(named: stamp)))
-        }
-        #expect(!(await h.serverLabels(ofThread: thread)).contains(try #require(await h.gmail.labelID(named: OHGmailLabels.snoozed))))
+        let scheduler = try #require(await engine.scheduler(for: h.account))
+        let passes = await scheduler.passes
+        h.clock.advance(to: h.clock.now.addingTimeInterval(SnoozeRunner.replyCheckInterval + 1))
+        try await eventually("checked") { await scheduler.passes > passes }
+        try await h.waitForSchedulerIdle(engine, passes: passes + 1)
+        #expect((await h.serverLabels(ofThread: thread)).contains(try #require(await h.gmail.labelID(named: stamp))))
+        #expect(try h.inbox().contains(thread))
         #expect(events.snoozesWoken.isEmpty)
-        let scheduled = try h.ops().filter { $0.origin == .scheduler }
-        #expect(scheduled.count == 1)
-        if case let .modifyLabels(_, add, _, _)? = scheduled.first?.payload { #expect(add.isEmpty) }
+        #expect(try h.ops().filter { $0.origin == .scheduler }.isEmpty)
         await engine.stop()
+    }
+
+    @Test func aReplyEndsAnOnlyIfNoReplyReminder() async throws {
+        let h = try await EngineHarness()
+        let thread = h.threads[0]
+        let stamp = await h.snoozeOnServer(thread, until: h.clock.now.addingTimeInterval(86_400), kind: .reminder,
+                                           condition: .ifNoReply)
+        #expect(stamp.hasSuffix("-noreply"))
+        let engine = h.engine()
+        let events = EngineEvents(engine)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        _ = try await engine.syncNow(h.account, reason: "test")
+        try await eventually("cached") { try snoozeCache(h, thread) != nil }
+        await h.gmail.deliver(subject: "Re: Seeded thread 0", body: "Synthetic reply.", labels: ["UNREAD"], threadID: thread)
+        _ = try await engine.syncNow(h.account, reason: "test")
+        h.clock.advance(to: h.clock.now.addingTimeInterval(SnoozeRunner.replyCheckInterval + 1))
+        let stampID = try #require(await h.gmail.labelID(named: stamp))
+        try await eventually("reminder labels removed on Gmail") {
+            !(await h.serverLabels(ofThread: thread)).contains(stampID)
+        }
+        let labels = await h.serverLabels(ofThread: thread)
+        #expect(labels.contains("INBOX"))
+        #expect(!labels.contains(try #require(await h.gmail.labelID(named: OHGmailLabels.reminder))))
+        #expect(await h.gmail.labelID(named: OHGmailLabels.reminderReturned) == nil, "ended by a reply, not returned")
+        #expect(events.snoozesWoken.isEmpty)
+        await engine.stop()
+    }
+
+    @Test func anAutoReplyIsTakenBackOutOfTheInbox() async throws {
+        let h = try await EngineHarness()
+        let thread = h.threads[0]
+        let stamp = await h.snoozeOnServer(thread, until: h.clock.now.addingTimeInterval(86_400), kind: .reminder,
+                                           condition: .ifNoReply)
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        _ = try await engine.syncNow(h.account, reason: "test")
+        try await eventually("cached") { try snoozeCache(h, thread) != nil }
+        let auto = await h.gmail.deliver(from: "Bob Example <bob@example.com>", subject: "Out of office",
+                                         body: "Synthetic auto-reply.", threadID: thread,
+                                         extraHeaders: [GmailHeader(name: "Auto-Submitted", value: "auto-replied")])
+        _ = try await engine.syncNow(h.account, reason: "test")
+        h.clock.advance(to: h.clock.now.addingTimeInterval(SnoozeRunner.replyCheckInterval + 1))
+        try await eventually("auto-reply out of the Inbox on Gmail") {
+            !((await h.gmail.labelIDs(ofMessage: auto.messageID)) ?? []).contains("INBOX")
+        }
+        #expect((await h.serverLabels(ofThread: thread)).contains(try #require(await h.gmail.labelID(named: stamp))))
+        await engine.stop()
+    }
+
+    @Test func somedayNeverReturns() async throws {
+        let h = try await EngineHarness()
+        let thread = h.threads[0]
+        let stamp = await h.snoozeOnServer(thread, until: ScheduleLabel.somedayDue, kind: .reminder)
+        #expect(stamp == "OpenHuman/Reminder/Someday")
+        let engine = h.engine()
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        _ = try await engine.syncNow(h.account, reason: "test")
+        try await eventually("cached") { try snoozeCache(h, thread) != nil }
+        h.clock.advance(to: h.clock.now.addingTimeInterval(400 * 86_400))
+        try await h.waitForSyncs(engine, 3)
+        try await h.waitForSchedulerIdle(engine, passes: 2)
+        #expect(await h.gmail.callCount(.batchModify) == 0)
+        #expect(!(await h.serverLabels(ofThread: thread)).contains("INBOX"))
+        await engine.stop()
+    }
+
+    @Test func offlineAtTheDueTimeItReturnsAnywayUnlessAnotherDeviceMovedIt() async throws {
+        for moved in [false, true] {
+            let h = try await EngineHarness()
+            let thread = h.threads[0]
+            let due = h.clock.now.addingTimeInterval(600)
+            let stamp = await h.snoozeOnServer(thread, until: due, kind: .reminder)
+            try await AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock).sync(reason: "test")
+            let events = EventLog()
+            let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+            let offline = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
+                                        jitter: .zero, emit: { events.append($0) }, pokeDrainer: {}, isReachable: { false },
+                                        labelsFreshness: LabelsFreshness())
+            try await SnoozeRunner(offline).reconcile(account: h.account, now: due.addingTimeInterval(30))
+            let woke = events.all.filter { if case .snoozeWoke = $0 { return true } else { return false } }
+            #expect(woke.count == 1, "moved: \(moved)")
+            #expect(try h.inbox().contains(thread), "shown at once, before Gmail confirms")
+            var later: String?
+            if moved {
+                let name = ScheduleLabel(kind: .reminder, due: due.addingTimeInterval(86_400)).name
+                let id = await h.gmail.addUserLabel(name)
+                let stampID = try #require(await h.gmail.labelID(named: stamp))
+                for message in await h.gmail.messageIDs(inThread: thread) {
+                    await h.gmail.modifyLabels(messageID: message, add: [id], remove: [stampID])
+                }
+                later = id
+            }
+            h.clock.advance(to: due.addingTimeInterval(31))
+            let drainer = OperationDrainer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
+                                           storeClock: h.clock, ownerID: "test-owner", emit: { _ in }, onApplied: { _ in })
+            await drainer.drainOnce()
+            let labels = await h.serverLabels(ofThread: thread)
+            #expect(labels.contains("INBOX") != moved, "moved: \(moved)")
+            if let later { #expect(labels.contains(later)) }
+        }
     }
 
     @Test func notComposedOrSwitchedOffNothingWakes() async throws {
@@ -141,7 +245,11 @@ import Testing
             let wake = h.clock.now.addingTimeInterval(120)
             _ = await h.snoozeOnServer(thread, until: wake)
             let engine = variant == "composition" ? h.engine(schedulers: [.reminder]) : h.engine()
-            if variant == "setting" { try h.store.setSetting(.schedulerSnoozeEnabled, false, scope: .global) }
+            if variant == "setting" {
+                // One switch now covers both; it stays off only when both older switches were off
+                try h.store.setSetting(.schedulerSnoozeEnabled, false, scope: .global)
+                try h.store.setSetting(.schedulerRemindersEnabled, false, scope: .global)
+            }
             await engine.setTestSeams(jitter: .zero)
             await engine.start()
             try await h.waitForSyncs(engine)

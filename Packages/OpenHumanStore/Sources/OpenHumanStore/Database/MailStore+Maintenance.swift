@@ -133,7 +133,7 @@ extension MailStore {
         return advanced
     }
 
-    static let participantsDerivedVersion = 3
+    static let participantsDerivedVersion = 4
     static var participantsTask: String { "derived.participants.v\(participantsDerivedVersion)" }
 
     func reaggregateIfDerivedVersionStale() throws {

@@ -467,7 +467,7 @@ import Testing
         let ref = try h.ref(h.threads[0])
         _ = try h.store.apply(.archive([ref]), origin: .app)
         await drainer.drainOnce()
-        _ = try h.store.apply(.setReminder(ref, dueAt: h.clock.now, condition: .always), origin: .app)
+        try h.store.setLocalReminderForTesting(ref, dueAt: h.clock.now, condition: .always)
         let reminder = try #require(try h.store.activeReminders(account: h.account, limit: 10).first)
         let fired = try #require(try h.store.fireReminder(reminder.reminder.id, now: h.clock.now, satisfied: false))
         h.instant.advance(by: .seconds(600))
@@ -536,8 +536,10 @@ import Testing
         #expect(archiveStale)
         // Archived or snoozed again on another device: Gmail no longer shows the snooze labels this wake removes
         let overtaken = op(add: ["INBOX", "UNREAD"], remove: ["Label_marker", "Label_stamp"], message: "moved-m")
-        let overtakenStale = await drainer.isStale(overtaken)
-        #expect(overtakenStale, "a late wake does not undo a change made elsewhere")
+        let overtakenSuperseded = await drainer.reminderSuperseded(overtaken)
+        #expect(overtakenSuperseded, "a late wake does not undo a change made elsewhere")
+        let wakeSuperseded = await drainer.reminderSuperseded(wake)
+        #expect(!wakeSuperseded)
     }
 
     private func scheduledDraft(_ h: WriteHarness, drainer: OperationDrainer) async throws -> DraftID {

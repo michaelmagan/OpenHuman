@@ -69,9 +69,10 @@ extension MailStore {
         case let .clearSnooze(refs):
             return try SnoozeMutations.unsnooze(refs, toInbox: false, origin: origin, in: db)
         case let .setReminder(ref, dueAt, condition):
-            return try ReminderMutations.set(ref, dueAt: dueAt, condition: condition, in: db)
+            return try SnoozeMutations.remind([ref], at: dueAt, condition: condition == .ifNoReply ? .ifNoReply : .always,
+                                              origin: origin, in: db)
         case let .cancelReminder(ref):
-            return try ReminderMutations.cancel(ref, in: db)
+            return try SnoozeMutations.unsnooze([ref], toInbox: true, origin: origin, in: db)
         case let .createLabel(account, name, applyTo):
             return try LabelCreation.create(account: account, name: name, applyTo: applyTo, origin: origin, in: db)
         }
@@ -189,16 +190,13 @@ extension MailStore {
     static func redo(of undo: MailAction, cancelled: [OperationPayload], in db: Database) throws -> MailAction? {
         switch undo {
         case let .unsnooze(refs):
-            return try snoozeStamp(in: cancelled, account: refs.first?.accountID, in: db).map { .snooze(refs, until: $0.due) }
+            return try snoozeStamp(in: cancelled, account: refs.first?.accountID, in: db).flatMap { stamp in
+                SnoozeMutations.restore(refs, wakeAt: storeMillis(stamp.due), condition: stamp.condition)
+            }
         case let .snooze(refs, _):
-            if let stamp = try snoozeStamp(in: cancelled, account: refs.first?.accountID, in: db) {
-                return .snooze(refs, until: stamp.due)
-            }
-            let woke = cancelled.contains { payload in
-                if case let .modifyLabels(_, add, _, _) = payload { return add.contains(GmailLabelID("INBOX")) }
-                return false
-            }
-            return woke ? .unsnooze(refs) : .clearSnooze(refs)
+            return try redoReminder(refs, cancelled: cancelled, in: db)
+        case let .setReminder(ref, _, _):
+            return try redoReminder([ref], cancelled: cancelled, in: db)
         case let .modifyLabels(refs, add, remove) where add.isEmpty && remove.count == 1:
             let name = remove[0].rawValue
             let createdByName = cancelled.contains { payload in
@@ -215,13 +213,24 @@ extension MailStore {
         }
     }
 
+    private static func redoReminder(_ refs: [ThreadRef], cancelled: [OperationPayload], in db: Database) throws -> MailAction? {
+        if let stamp = try snoozeStamp(in: cancelled, account: refs.first?.accountID, in: db) {
+            return SnoozeMutations.restore(refs, wakeAt: storeMillis(stamp.due), condition: stamp.condition)
+        }
+        let woke = cancelled.contains { payload in
+            if case let .modifyLabels(_, add, _, _) = payload { return add.contains(GmailLabelID("INBOX")) }
+            return false
+        }
+        return woke ? .unsnooze(refs) : .clearSnooze(refs)
+    }
+
     static func snoozeStamp(in payloads: [OperationPayload], account: AccountID?, in db: Database) throws -> ScheduleLabel? {
         guard let account else { return nil }
         let index = try LabelIndex.load(account: account.rawValue, in: db)
         for payload in payloads {
             guard case let .modifyLabels(_, add, _, names) = payload else { continue }
             for name in add.compactMap({ index.name(of: $0.rawValue) }) + names {
-                if case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .snoozed { return label }
+                if case let .schedule(label) = ScheduleLabel.parse(name), label.isReminder { return label }
             }
         }
         return nil

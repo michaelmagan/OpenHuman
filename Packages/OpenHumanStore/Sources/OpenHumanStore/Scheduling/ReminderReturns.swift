@@ -65,7 +65,9 @@ enum ReminderReturns {
     }
 
     static func decorate(_ items: [ThreadListItem], boosts: [Int64: Boost], in db: Database) throws -> [ThreadListItem] {
-        guard !items.isEmpty, !boosts.isEmpty else { return items }
+        guard !items.isEmpty else { return items }
+        let labelled = try returnedByLabel(items, in: db)
+        guard !boosts.isEmpty else { return mark(items, labelled) }
         var byAccount: [Int64: [Boosted]] = [:]
         for item in items {
             guard let found = boosts[item.id.rawValue] else { continue }
@@ -73,8 +75,8 @@ enum ReminderReturns {
                 Boosted(tid: item.id.rawValue, thread: item.ref.gmailThreadID.rawValue, boost: found.boost,
                         lastMessageAt: found.lastMessageAt))
         }
-        guard !byAccount.isEmpty else { return items }
-        var returned = Set<Int64>()
+        guard !byAccount.isEmpty else { return mark(items, labelled) }
+        var returned = labelled
         for account in byAccount.keys.sorted() {
             let recorded = try load(account: account, in: db)
             var unmatched: [Boosted] = []
@@ -87,6 +89,10 @@ enum ReminderReturns {
             }
             returned.formUnion(try superhumanReturns(account: account, candidates: unmatched, in: db))
         }
+        return mark(items, returned)
+    }
+
+    private static func mark(_ items: [ThreadListItem], _ returned: Set<Int64>) -> [ThreadListItem] {
         guard !returned.isEmpty else { return items }
         return items.map { item in
             guard returned.contains(item.id.rawValue) else { return item }
@@ -94,6 +100,33 @@ enum ReminderReturns {
             copy.returnedByReminder = true
             return copy
         }
+    }
+
+    /// Threads in the Inbox whose newest message carries the label a fired reminder sets. The same rule on every
+    /// device: any later message, a reply or the user's own, hides the marker.
+    static func returnedByLabel(_ items: [ThreadListItem], in db: Database) throws -> Set<Int64> {
+        var keys: [Int64: String] = [:]
+        for account in Set(items.map(\.ref.accountID.rawValue)) {
+            if let key = try ThreadActions.returnedKey(account: account, in: db) { keys[account] = key }
+        }
+        guard !keys.isEmpty else { return [] }
+        let tids = items.filter { keys[$0.ref.accountID.rawValue] != nil }.map(\.id.rawValue)
+        var result = Set<Int64>()
+        for chunk in chunks(tids) {
+            for row in try Row.fetchAll(db.cached("""
+                SELECT m.tid, m.account_id, m.label_ids FROM messages m JOIN threads t ON t.tid = m.tid
+                WHERE m.tid IN (SELECT value FROM json_each(?)) AND t.in_inbox = 1
+                  AND m.is_draft = 0 AND m.in_trash = 0 AND m.in_spam = 0
+                  AND NOT EXISTS (SELECT 1 FROM messages n WHERE n.tid = m.tid AND n.is_draft = 0 AND n.in_trash = 0
+                                  AND n.in_spam = 0 AND (n.internal_date > m.internal_date
+                                  OR (n.internal_date = m.internal_date AND n.mid > m.mid)))
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                let account: Int64 = row["account_id"]
+                guard let key = keys[account], Labels.split(row["label_ids"]).contains(key) else { continue }
+                result.insert(row["tid"])
+            }
+        }
+        return result
     }
 
     static func decorate(_ page: ThreadPage, in db: Database) throws -> ThreadPage {
@@ -109,8 +142,8 @@ enum ReminderReturns {
     }
 
     static func decorate(_ item: ThreadListItem, boost: Boost?, in db: Database) throws -> ThreadListItem {
-        guard let boost else { return item }
-        return try decorate([item], boosts: [item.id.rawValue: boost], in: db)[0]
+        let boosts = boost.map { [item.id.rawValue: $0] } ?? [:]
+        return try decorate([item], boosts: boosts, in: db)[0]
     }
 
     private static func superhumanReturns(account: Int64, candidates: [Boosted], in db: Database) throws -> Set<Int64> {

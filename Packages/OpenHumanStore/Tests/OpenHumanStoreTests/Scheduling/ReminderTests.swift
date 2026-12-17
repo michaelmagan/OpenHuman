@@ -5,32 +5,34 @@ import OpenHumanStoreTesting
 import Testing
 @testable import OpenHumanStore
 
+extension MutationFixture {
+    /// A reminder kept only on this Mac, as older builds wrote them; new reminders are Gmail labels.
+    @discardableResult
+    func localReminder(_ ref: ThreadRef, dueAt: Date, condition: ReminderCondition) throws -> ActionReceipt {
+        try store.write { db in try ReminderMutations.set(ref, dueAt: dueAt, condition: condition, in: db) }
+    }
+}
+
 @Suite struct ReminderTests {
-    @Test func setIsLocalMirrorsOnTheThreadAndUndoesToCancel() throws {
+    @Test func aLocalReminderMirrorsOnTheThreadAndShowsInTheRemindersList() throws {
         let f = try MutationFixture()
         let refs = try f.seed(2)
-        let receipt = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
+        let receipt = try f.localReminder(refs[0], dueAt: nine, condition: .always)
         #expect(receipt.operationIDs.isEmpty && receipt.undo == .cancelReminder(refs[0]))
         #expect(try f.ops().isEmpty)
         let row = try #require(try f.reminders("t1").first)
         #expect(row["state"] as String == "active" && row["due_at"] as Int64 == epochMillis(nine))
         #expect(row["condition"] as String == "always" && row["anchor_message_id"] as String? == "m1")
         #expect(try f.store.thread(refs[0])?.reminderAt == nine && f.view(.reminders) == ["t1"])
+        #expect(try f.view(.snoozed) == ["t1"], "one list: both entries show every reminder")
         #expect(try f.inbox().count == 2)
-
-        let redo = try #require(try f.store.undo(receipt, origin: .app))
-        #expect(try f.reminders("t1").map { $0["state"] as String } == ["cancelled"])
-        #expect(try f.store.thread(refs[0])?.reminderAt == nil && f.view(.reminders).isEmpty)
-        #expect(redo.undo == .setReminder(refs[0], dueAt: nine, condition: .always))
-        _ = try f.store.undo(redo, origin: .app)
-        #expect(try f.store.thread(refs[0])?.reminderAt == nine)
     }
 
-    @Test func aSecondReminderReplacesTheFirstAndUndoRestoresIt() throws {
+    @Test func aSecondLocalReminderReplacesTheFirst() throws {
         let f = try MutationFixture()
         let refs = try f.seed(1)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        let replace = try f.store.apply(.setReminder(refs[0], dueAt: ten, condition: .ifNoReply), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
+        let replace = try f.localReminder(refs[0], dueAt: ten, condition: .ifNoReply)
         #expect(replace.undo == .setReminder(refs[0], dueAt: nine, condition: .always))
         #expect(try f.reminders("t1").map { $0["state"] as String } == ["cancelled", "active"])
         #expect(try f.store.thread(refs[0])?.reminderAt == ten)
@@ -43,27 +45,29 @@ import Testing
                     """, arguments: [tid, f.account.rawValue])
             }
         }
-        _ = try f.store.undo(replace, origin: .app)
-        let active = try f.reminders("t1").filter { ($0["state"] as String) == "active" }
-        #expect(active.count == 1 && active[0]["due_at"] as Int64 == epochMillis(nine) && active[0]["condition"] as String == "always")
-        let same = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        #expect(try same.operationIDs.isEmpty && same.undo == nil && f.reminders("t1").count == 3)
+        let same = try f.localReminder(refs[0], dueAt: ten, condition: .ifNoReply)
+        #expect(try same.operationIDs.isEmpty && same.undo == nil && f.reminders("t1").count == 2)
     }
 
-    @Test func cancelUndoesToTheSameReminderAndCancellingNothingIsEmpty() throws {
+    @Test func setReminderNowWritesAGmailLabelAndCancelUndoesToTheSameReminder() throws {
         let f = try MutationFixture()
         let refs = try f.seed(1)
         #expect(try f.store.apply(.cancelReminder(refs[0]), origin: .app) == ActionReceipt(operationIDs: []))
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .ifNoReply), origin: .app)
+        let set = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .ifNoReply), origin: .app)
+        #expect(!set.operationIDs.isEmpty && set.undo == .unsnooze(refs))
+        #expect(try f.reminders("t1").isEmpty, "nothing is kept only on this Mac any more")
+        try f.drain()
+        let stamp = "OpenHuman/Reminder/20261012T0900Z-noreply"
+        #expect(try f.snoozeRow("t1")?["label_name"] as String? == stamp)
+        #expect(try f.inbox().isEmpty && f.view(.reminders) == ["t1"])
         let cancel = try f.store.apply(.cancelReminder(refs[0]), origin: .app)
         #expect(cancel.undo == .setReminder(refs[0], dueAt: nine, condition: .ifNoReply))
-        #expect(try f.store.thread(refs[0])?.reminderAt == nil)
+        #expect(try f.store.thread(refs[0])?.snoozedUntil == nil && f.inbox() == ["t1"])
         _ = try f.store.undo(cancel, origin: .app)
-        #expect(try f.store.thread(refs[0])?.reminderAt == nine)
+        #expect(try f.store.thread(refs[0])?.snoozedUntil == nine)
         let ghost = ThreadRef(accountID: f.account, rowID: ThreadRowID(rawValue: 999), gmailThreadID: GmailThreadID("x"))
-        #expect(throws: StoreError.notFound("thread 999")) {
-            try f.store.apply(.setReminder(ghost, dueAt: nine, condition: .always), origin: .app)
-        }
+        let none = try f.store.apply(.setReminder(ghost, dueAt: nine, condition: .always), origin: .app)
+        #expect(none.operationIDs.isEmpty)
     }
 
     @Test func firingAnAlwaysReminderQueuesOneInboxOpAndBoosts() throws {
@@ -71,7 +75,7 @@ import Testing
         let refs = try f.seed(2)
         _ = try f.store.apply(.archive([refs[0]]), origin: .app)
         try f.drain()
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
         let id = try #require(try f.store.activeReminders(account: f.account, limit: 10).first?.reminder.id)
         let fireAt = Date()
         let receipt = try #require(try f.store.fireReminder(id, now: fireAt, satisfied: false))
@@ -96,7 +100,7 @@ import Testing
                       .fixture("b1", thread: "tb", labels: ["TRASH"]),
                       .fixture("c1", thread: "tc", labels: ["L_mark", "L_s9"])])
         for t in ["ta", "tb", "tc"] {
-            _ = try f.store.apply(.setReminder(try f.ref(t), dueAt: nine, condition: .always), origin: .app)
+            try f.localReminder(try f.ref(t), dueAt: nine, condition: .always)
         }
         let ids = Dictionary(uniqueKeysWithValues: try f.store.activeReminders(account: nil, limit: 10).map {
             ($0.ref.gmailThreadID.rawValue, $0.reminder.id)
@@ -110,13 +114,22 @@ import Testing
         #expect(try f.reminders("tc").first?["state"] as String? == "fired")
         #expect(try f.ops().isEmpty)
         #expect(try f.snoozeRow("tc")?["status"] as String? == "active")
+
+        // A reminder label due later than the local reminder does not swallow it
+        try f.labels([("L_s10", snooze10)])
+        try f.upsert([.fixture("d1", thread: "td", labels: ["L_mark", "L_s10"])])
+        try f.localReminder(try f.ref("td"), dueAt: nine, condition: .always)
+        let later = try #require(try f.reminders("td").first?["reminder_id"] as String?)
+        let fired = try #require(try f.store.fireReminder(later, now: now, satisfied: false))
+        let inbox = try f.inbox()
+        #expect(fired.operationIDs.count == 1 && inbox.contains("td"))
     }
 
     @Test func ifNoReplyIsSatisfiedByALaterMessageFromSomeoneElseOnly() throws {
         let f = try MutationFixture()
         try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: ["SENT"], from: "me@example.com", to: ["bob@example.com"])])
         let t1 = try f.ref("t1")
-        _ = try f.store.apply(.setReminder(t1, dueAt: nine, condition: .ifNoReply), origin: .app)
+        try f.localReminder(t1, dueAt: nine, condition: .ifNoReply)
         let id = try #require(try f.store.activeReminders(account: f.account, limit: 10).first?.reminder.id)
         #expect(try f.store.hasReplySince(t1, anchor: nil) == false)
         try f.upsert([.fixture("m2", thread: "t1", minutes: 2, labels: ["SENT"], from: "me@example.com"),
@@ -136,7 +149,7 @@ import Testing
     @Test func markingDoneDoesNotCancelAPendingReminderAndItBringsTheThreadBack() throws {
         let f = try MutationFixture()
         let refs = try f.seed(1)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .ifNoReply), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .ifNoReply)
         _ = try f.store.apply(.archive(refs), origin: .app)
         try f.drain()
         #expect(try f.inbox().isEmpty && f.view(.reminders) == ["t1"])
@@ -150,9 +163,9 @@ import Testing
     @Test func catchUpAfterSleepListsEveryMissedReminderWithItsDueTime() throws {
         let f = try MutationFixture()
         let refs = try f.seed(3)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        _ = try f.store.apply(.setReminder(refs[1], dueAt: ten, condition: .always), origin: .app)
-        _ = try f.store.apply(.setReminder(refs[2], dueAt: ten.addingTimeInterval(86_400), condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
+        try f.localReminder(refs[1], dueAt: ten, condition: .always)
+        try f.localReminder(refs[2], dueAt: ten.addingTimeInterval(86_400), condition: .always)
         #expect(try f.store.dueItems(account: f.account, now: nine.addingTimeInterval(-1)).remindersDue.isEmpty)
         #expect(try f.store.nextDueTime(account: f.account, kinds: [.reminder]) == nine)
         #expect(try f.store.nextDueTime(account: f.account, kinds: [.snooze, .sendLater]) == nil)
@@ -174,9 +187,9 @@ import Testing
         try f.store.upsertLabels(OpenHumanStoreTesting.systemLabels, account: other, removeMissing: false)
         _ = try f.store.upsertMessages([.fixture("o1", thread: "o-t1", subject: "Other")], account: other, generation: 1)
         let otherRef = try #require(try f.store.thread(account: other, gmailThreadID: GmailThreadID("o-t1")))
-        _ = try f.store.apply(.setReminder(try f.ref("t1"), dueAt: ten, condition: .always), origin: .app)
-        _ = try f.store.apply(.setReminder(try f.ref("t2"), dueAt: nine, condition: .ifNoReply), origin: .app)
-        _ = try f.store.apply(.setReminder(otherRef, dueAt: nine.addingTimeInterval(30), condition: .always), origin: .app)
+        try f.localReminder(try f.ref("t1"), dueAt: ten, condition: .always)
+        try f.localReminder(try f.ref("t2"), dueAt: nine, condition: .ifNoReply)
+        try f.localReminder(otherRef, dueAt: nine.addingTimeInterval(30), condition: .always)
         let mine = try f.store.activeReminders(account: f.account, limit: 10)
         #expect(mine.map(\.subject) == ["Sooner one", "Later one"])
         #expect(mine.map(\.reminder.condition) == [.ifNoReply, .always])
@@ -187,15 +200,15 @@ import Testing
     @Test func historyIsKeptThirtyDaysAndThreadDeletionCascades() throws {
         let f = try MutationFixture()
         let refs = try f.seed(2)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
-        _ = try f.store.apply(.cancelReminder(refs[0]), origin: .app)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: ten, condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
+        _ = try f.store.write { db in try ReminderMutations.cancel(refs[0], in: db) }
+        try f.localReminder(refs[0], dueAt: ten, condition: .always)
         let base = max(Date(), ten)
         try f.store.garbageCollectOperations(now: base.addingTimeInterval(29 * 86_400))
         #expect(try f.reminders("t1").count == 2)
         try f.store.garbageCollectOperations(now: base.addingTimeInterval(31 * 86_400))
         #expect(try f.reminders("t1").map { $0["state"] as String } == ["active"])
-        _ = try f.store.apply(.setReminder(refs[1], dueAt: nine, condition: .always), origin: .app)
+        try f.localReminder(refs[1], dueAt: nine, condition: .always)
         _ = try f.store.deleteMessages([GmailMessageID("m2")], account: f.account, historyID: HistoryID(50))
         #expect(try f.raw("SELECT count(*) AS n FROM reminders WHERE gmail_thread_id = 't2'").first?["n"] as Int? == 0)
     }
@@ -204,7 +217,7 @@ import Testing
         let f = try MutationFixture()
         try f.upsert([.fixture("z1", thread: "tz", labels: ["TRASH"]), .fixture("s1", thread: "ts", labels: ["SPAM"])])
         for t in ["tz", "ts"] {
-            let r = try f.store.apply(.setReminder(try f.ref(t), dueAt: nine, condition: .always), origin: .app)
+            let r = try f.localReminder(try f.ref(t), dueAt: nine, condition: .always)
             #expect(r.undo == .cancelReminder(try f.ref(t)))
         }
         #expect(try f.view(.trash) == ["tz"] && f.view(.spam) == ["ts"] && f.ops().isEmpty)

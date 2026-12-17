@@ -8,8 +8,7 @@ public enum WaitingOverride: String, Codable, Sendable {
 }
 
 enum WaitingRule {
-    static let automatedPrefixes = ["noreply", "no-reply", "no_reply", "donotreply", "do-not-reply", "do_not_reply",
-                                    "mailer-daemon", "postmaster", "notifications", "notification", "bounce"]
+    static let automatedPrefixes = AutomatedSender.prefixes
 
     static func overrides(account: Int64, in db: Database) throws -> [Int64: String] {
         var out: [Int64: String] = [:]
@@ -27,8 +26,7 @@ enum WaitingRule {
     }
 
     static func isAutomated(_ email: String) -> Bool {
-        let local = email.lowercased().split(separator: "@").first.map(String.init) ?? ""
-        return automatedPrefixes.contains { local.hasPrefix($0) }
+        AutomatedSender.isAutomated(email)
     }
 
     static func waitingSince(tid: Int64, visible: [ThreadAggregator.Message], context: AggregationContext,
