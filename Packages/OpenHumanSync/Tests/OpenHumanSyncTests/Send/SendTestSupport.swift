@@ -18,6 +18,14 @@ extension WriteHarness {
         instant.advance(by: .seconds(max(0, receipt.sendAfter.timeIntervalSince(clock.now)) + 1))
     }
 
+    // The store stamps a send's window from the wall clock, while the drainer reads the injected clock, which stood
+    // still while the harness was set up. Moving it to the moment the store queued the send keeps a slow setup from
+    // carrying the drainer's own retry times past the window end along with it.
+    func catchUp(to receipt: SendReceipt, undoWindow: Duration) {
+        let queuedAt = receipt.sendAfter.addingTimeInterval(-undoWindow.timeInterval)
+        instant.advance(by: .seconds(max(0, queuedAt.timeIntervalSince(clock.now))))
+    }
+
     func newDraft(to: [String] = ["bob@example.com"], cc: [String] = [], bcc: [String] = [],
                   subject: String = "Synthetic draft", html: String = "<p>Synthetic body</p>",
                   origin: DraftOrigin = .user, review: DraftReviewState = .none, headers: [String: String] = [:],

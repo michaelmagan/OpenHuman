@@ -124,6 +124,7 @@ import Testing
         let drainer = h.drainer(api: h.gmail)
         let id = try h.newDraft()
         let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        h.catchUp(to: receipt, undoWindow: .seconds(10))
         await h.gmail.failNext(.createDraft, with: .transport(.notConnected))
         await drainer.drainOnce()
         h.advancePast(receipt)
