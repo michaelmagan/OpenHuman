@@ -6,7 +6,7 @@ public enum ForwardSubject {
     static let prefixes: Set<String> = [
         "fwd", "fw", "wg", "tr", "rv", "enc", "doorst", "pd", "i", "vb", "vl", "ilt", "i\u{307}lt",
         // Chinese, Korean, then Hebrew, Greek and Arabic as Outlook writes them
-        "转发", "轉寄", "轉發", "전달", "\u{5D4}\u{5D5}\u{5E2}\u{5D1}\u{5E8}", "\u{3C0}\u{3C1}\u{3B8}",
+        "转发", "轉寄", "轉發", "전달", "\u{5D4}\u{5E2}\u{5D1}\u{5E8}", "\u{5D4}\u{5D5}\u{5E2}\u{5D1}\u{5E8}", "\u{3C0}\u{3C1}\u{3B8}",
         "\u{625}\u{639}\u{627}\u{62F}\u{629} \u{62A}\u{648}\u{62C}\u{64A}\u{647}",
     ]
     // Why: mail gateways put these in front of the subject; they say nothing about reply or forward
@@ -36,9 +36,12 @@ public enum ForwardSubject {
         var rest = subject
         for _ in 0..<4 {
             rest = rest.drop(while: isBlank)
-            guard let open = rest.first, let close = closers[open],
-                  let end = rest.dropFirst().prefix(80).firstIndex(of: close) else { break }
+            guard let open = rest.first, let close = closers[open] else { break }
+            // Why: "**URGENT**" doubles its stars, so a run of them opens or closes the group
+            let inner = open == "*" ? rest.drop { $0 == "*" } : rest.dropFirst()
+            guard let end = inner.prefix(80).firstIndex(of: close) else { break }
             rest = rest[rest.index(after: end)...]
+            if open == "*" { rest = rest.drop { $0 == "*" } }
         }
         return rest.drop(while: isBlank)
     }

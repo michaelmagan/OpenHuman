@@ -108,7 +108,12 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
             guard let message = c.focusedMessage else { return .notHandled }
             let reader = environment?.router.accounts.first { $0.id == message.account }?.reader
             let subject = reader?.thread == c.focusedThread ? reader?.subject ?? "" : ""
-            return .started(Task { [weak self] in await self?.saveSnippet(from: message, subject: subject) })
+            // Why: the thread's subject says nothing about whether this message is a reply or a forward
+            let summary = reader?.messages.first { $0.id == message }?.summary
+            let isForward = summary.map { ForwardSubject.isForward($0.subject, from: $0.from?.email) } ?? false
+            return .started(Task { [weak self] in
+                await self?.saveSnippet(from: message, subject: subject, isForward: isForward)
+            })
         default:
             return .notHandled
         }
@@ -126,13 +131,13 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
         })
     }
 
-    func saveSnippet(from message: MessageKey, subject: String) async {
+    func saveSnippet(from message: MessageKey, subject: String, isForward: Bool) async {
         guard let environment, let commands = environment.commands else { return }
         guard let content = await ConversationPrint.content(of: message, data: environment.data) else {
             feedback.failed("Couldn't read the message")
             return
         }
-        let text = PlainTextExtractor.extract(content, isForward: ForwardSubject.isForward(subject))
+        let text = PlainTextExtractor.extract(content, isForward: isForward)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             environment.notices.post("This message has no text to save", style: .info, duration: NoticeCenter.infoDuration)
