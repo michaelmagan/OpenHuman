@@ -195,7 +195,8 @@ import Testing
         }
         #expect(try f.ops().isEmpty && journal(f).isEmpty && f.inbox() == ["t1"])
         let report = try f.store.migrateLocalReminders(account: f.account)
-        #expect(report.queued == 1 && pendingModifies(f).count == 1)
+        let modifies = try pendingModifies(f)
+        #expect(report.queued == 1 && modifies.count == 1)
         #expect(try journal(f)[id]?.status == .queued)
     }
 
@@ -247,7 +248,8 @@ import Testing
         try f.localReminder(try f.ref("t1"), dueAt: nine, condition: .ifNoReply)
         try f.upsert([.fixture("m2", thread: "t1", minutes: 2, labels: ["INBOX", "UNREAD"], from: "bob@example.com")])
         let report = try f.store.migrateLocalReminders(account: f.account)
-        #expect(report.retired == 1 && f.ops().isEmpty)
+        let remaining = try f.ops()
+        #expect(report.retired == 1 && remaining.isEmpty)
         #expect(try f.reminders("t1").map { $0["state"] as String } == ["satisfied"])
     }
 

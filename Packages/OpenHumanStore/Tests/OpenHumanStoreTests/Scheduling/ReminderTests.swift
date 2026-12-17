@@ -218,7 +218,8 @@ extension MutationFixture {
         try f.upsert([.fixture("z1", thread: "tz", labels: ["TRASH"]), .fixture("s1", thread: "ts", labels: ["SPAM"])])
         for t in ["tz", "ts"] {
             let r = try f.localReminder(try f.ref(t), dueAt: nine, condition: .always)
-            #expect(r.undo == .cancelReminder(try f.ref(t)))
+            let ref = try f.ref(t)
+            #expect(r.undo == .cancelReminder(ref))
         }
         #expect(try f.view(.trash) == ["tz"] && f.view(.spam) == ["ts"] && f.ops().isEmpty)
     }
