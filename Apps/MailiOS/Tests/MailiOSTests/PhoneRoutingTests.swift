@@ -97,7 +97,7 @@ struct PhoneRoutingTests {
         #expect(listed.count == SettingsPage.allCases.count)
         let expected: Set<String> = ["Accounts", "General", "Appearance", "Notifications", "Inbox and splits",
                                      "Importance", "Blocked senders", "VIPs", "Cleanup", "Labels", "Mailboxes",
-                                     "Search", "Snippets", "Calendar", "Privacy", "iCloud sync", "Advanced"]
+                                     "Search", "Snippets", "Calendar", "Privacy", "iCloud", "Advanced"]
         #expect(Set(listed.map(\.title)) == expected)
     }
 

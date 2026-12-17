@@ -406,6 +406,7 @@ struct SettingsLayoutTests {
             ("calendar", AnyView(CalendarSettingsPage(environment: env))),
             ("appearance", AnyView(AppearanceSettingsView(store: themes, fontFamilies: ["Inter"]))),
             ("importance", AnyView(ImportanceSettingsPage(model: importance))),
+            ("icloud", AnyView(ICloudSettingsPane(source: nil))),
         ]
         for (page, view) in pages {
             let stage = Stage(view, width: pageWidth, height: 2400, theme: theme)
@@ -413,6 +414,33 @@ struct SettingsLayoutTests {
             let shot = try stage.render("settings-page-\(page)-\(name)")
             let strays = stage.strays(in: Self.margin, of: shot, color: stage.background(of: shot))
             #expect(strays.isEmpty, "\(page) (\(name)) draws in the right margin at \(strays.prefix(3))")
+        }
+    }
+
+    @MainActor
+    private final class FakeICloudSource: ICloudSyncSource {
+        var report: ICloudSyncReport
+        init(_ report: ICloudSyncReport) { self.report = report }
+        func syncNow() async {}
+        func turnOffKeepLocal() async {}
+        func turnOn() async {}
+        func deleteICloudCopy() async throws {}
+    }
+
+    @Test(arguments: [("light", ResolvedTheme.light), ("dark", ResolvedTheme.dark)])
+    func theICloudPaneStaysInsideItsMarginInEveryState(_ name: String, _ theme: ResolvedTheme) throws {
+        let states: [(String, ICloudSyncReport)] = [
+            ("not-in-build", ICloudSyncReport(phase: .notInBuild)),
+            ("up-to-date", ICloudSyncReport(phase: .idle, lastSync: Date(timeIntervalSinceNow: -120), parkedRecords: 3)),
+            ("failed", ICloudSyncReport(phase: .failed("iCloud is full"), lastSync: Date(timeIntervalSinceNow: -86_400),
+                                        errorMessage: "iCloud is full")),
+        ]
+        for (state, report) in states {
+            let stage = Stage(ICloudSettingsPane(source: FakeICloudSource(report)), width: pageWidth, height: 700, theme: theme)
+            defer { stage.close() }
+            let shot = try stage.render("settings-icloud-\(state)-\(name)")
+            let strays = stage.strays(in: Self.margin, of: shot, color: stage.background(of: shot))
+            #expect(strays.isEmpty, "the iCloud pane (\(state), \(name)) draws in the right margin at \(strays.prefix(3))")
         }
     }
 

@@ -38,7 +38,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Identifiable {
         case .search: "Search"
         case .calendar: "Calendar"
         case .privacy: "Privacy"
-        case .icloud: "iCloud sync"
+        case .icloud: "iCloud"
         case .advanced: "Advanced"
         }
     }

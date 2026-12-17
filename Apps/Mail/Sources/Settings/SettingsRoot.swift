@@ -4,6 +4,8 @@ import MailModel
 import MailTheme
 import MailUI
 import MailUIMac
+import OpenHumanCloudSyncAdapters
+import OpenHumanMailLive
 import SwiftUI
 
 struct SettingsRoot: View {
@@ -51,6 +53,7 @@ struct SettingsRoot: View {
                 AISettingsPageContent.view(center: center, environment: environment,
                                            showsDeveloperItems: Self.showsDeveloperItems(developerOptions))
             } },
+            icloud: { CompositionRoot.cloudSync?.status },
             printText: { PrintCheatSheet.print($0) },
             showsDeveloperItems: Self.showsDeveloperItems(developerOptions),
             offersDeveloperSettings: developerOptions.isAvailable,

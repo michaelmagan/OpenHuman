@@ -9,6 +9,8 @@ public struct SettingsHosting {
     public var generalExtras: () -> AnyView
     public var advancedExtras: () -> AnyView
     public var aiProviders: (() -> AnyView)?
+    /// The iCloud sync service the iCloud page reads; nil when the app runs without one
+    public var icloud: @MainActor () -> (any ICloudSyncSource)?
     public var modulePage: (String) -> AnyView?
     public var printText: (String) -> Void
     public var showsDeveloperItems: Bool
@@ -19,7 +21,8 @@ public struct SettingsHosting {
                 notifications: @escaping () -> AnyView = { AnyView(EmptyView()) },
                 generalExtras: @escaping () -> AnyView = { AnyView(EmptyView()) },
                 advancedExtras: @escaping () -> AnyView = { AnyView(EmptyView()) },
-                aiProviders: (() -> AnyView)? = nil, modulePage: @escaping (String) -> AnyView? = { _ in nil },
+                aiProviders: (() -> AnyView)? = nil, icloud: @escaping @MainActor () -> (any ICloudSyncSource)? = { nil },
+                modulePage: @escaping (String) -> AnyView? = { _ in nil },
                 printText: @escaping (String) -> Void = { _ in }, showsDeveloperItems: Bool = false,
                 offersDeveloperSettings: Bool = false, build: BuildLabel? = nil) {
         self.appearance = appearance
@@ -27,6 +30,7 @@ public struct SettingsHosting {
         self.generalExtras = generalExtras
         self.advancedExtras = advancedExtras
         self.aiProviders = aiProviders
+        self.icloud = icloud
         self.modulePage = modulePage
         self.printText = printText
         self.showsDeveloperItems = showsDeveloperItems
@@ -135,6 +139,9 @@ public struct SettingsShellView: View {
         case .notifications: hosting.notifications()
         case .calendar: CalendarSettingsPage(environment: environment)
         case .privacy: PrivacySettingsPage(environment: environment)
+        case .icloud:
+            let source = hosting.icloud()
+            ICloudSettingsPane(source: source).id(source.map { ObjectIdentifier($0) })
         case .advanced: AdvancedSettingsPage(environment: environment, extras: hosting.advancedExtras,
                                              showsDeveloperItems: hosting.showsDeveloperItems)
         case .platform: PlatformFeaturesPage(environment: environment, showsDeveloperItems: hosting.showsDeveloperItems)

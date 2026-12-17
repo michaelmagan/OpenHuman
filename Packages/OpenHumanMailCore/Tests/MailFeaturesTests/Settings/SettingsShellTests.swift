@@ -12,7 +12,8 @@ struct SettingsShellTests {
         let model = SettingsShellModel(environment: f.env)
         let ids = model.pages.map(\.id)
         #expect(ids == ["general", "accounts", "notifications", "importance", "splitInbox", "sidebar", "snippets", "search", "shortcuts",
-                        "ai", "calendar", "appearance", "privacy", "blocked", "platform", "advanced"])
+                        "ai", "calendar", "appearance", "privacy", "icloud", "blocked", "platform",
+                        "advanced"])
         #expect(model.selected == "general")
         let off = SettingsShellModel(environment: SettingsFixture(flags: FeatureFlags().with(.notifications, false)).env)
         #expect(Array(off.pages.map(\.id).prefix(3)) == ["general", "accounts", "importance"])

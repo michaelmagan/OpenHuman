@@ -440,6 +440,7 @@ public enum ActionCatalog {
         settingsPage("notifications", "Notifications", ["alerts", "previews", "sounds"]),
         settingsPage("calendar", "Calendar", ["time zone", "timezone", "meeting link"]),
         settingsPage("privacy", "Privacy", ["remote images", "tracking pixels"]),
+        settingsPage("icloud", "iCloud", ["sync", "icloud", "devices", "iphone"]),
         settingsPage("advanced", "Advanced", ["features", "modules", "export settings", "import settings"]),
         settingsPage("platform", "Platform features", ["spotlight", "menu bar", "global shortcut"]),
         settingsPage("importance", "Importance & labels", ["important rules", "vip", "labels", "auto labels", "classifier",

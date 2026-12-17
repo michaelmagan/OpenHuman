@@ -3,7 +3,8 @@ import MailModel
 import Observation
 
 public enum SettingsPageID: String, Sendable, Hashable, CaseIterable {
-    case general, accounts, notifications, splitInbox, sidebar, snippets, search, shortcuts, ai, calendar, appearance, privacy, platform
+    case general, accounts, notifications, splitInbox, sidebar, snippets, search, shortcuts, ai, calendar, appearance, privacy, icloud
+    case platform
     case advanced
 
     public var title: String {
@@ -20,6 +21,7 @@ public enum SettingsPageID: String, Sendable, Hashable, CaseIterable {
         case .notifications: "Notifications"
         case .calendar: "Calendar"
         case .privacy: "Privacy"
+        case .icloud: "iCloud"
         case .advanced: "Advanced"
         case .platform: "Platform features"
         }
@@ -39,6 +41,7 @@ public enum SettingsPageID: String, Sendable, Hashable, CaseIterable {
         case .notifications: "bell"
         case .calendar: "calendar"
         case .privacy: "hand.raised"
+        case .icloud: "icloud"
         case .advanced: "gearshape.2"
         case .platform: "macwindow.badge.plus"
         }
