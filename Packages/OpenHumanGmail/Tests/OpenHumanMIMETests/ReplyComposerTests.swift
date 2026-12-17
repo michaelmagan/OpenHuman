@@ -244,9 +244,9 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
     }
 
     @Test func aPictureWhoseSourceIsDroppedBecomesItsAltText() {
-        let html = "<p>Before</p><img src=\"blob:https://example.com/1\" alt=\"Diagram\" width=\"300\" height=\"200\">"
-            + "<img src=\"jav&#x09;ascript:x\" width=\"1\"><img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"Vector\">"
-            + "<img src=\"data:image/png;base64,AAAA\" alt=\"png\"><p>After</p>"
+        var html = "<p>Before</p><img src=\"blob:https://example.com/1\" alt=\"Diagram\" width=\"300\" height=\"200\">"
+        html += "<img src=\"jav&#x09;ascript:x\" width=\"1\"><img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"Vector\">"
+        html += "<img src=\"data:image/png;base64,AAAA\" alt=\"png\"><p>After</p>"
         for mode in [ReplyMode.reply, .forward] {
             let q = skeleton(context(html: html, text: nil), mode).quotedHTML
             #expect(q.contains("Diagram") && q.contains("Vector") && q.contains("Before") && q.contains("After"), "\(mode): \(q)")
@@ -276,9 +276,9 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
     }
 
     @Test func aForwardTurnsACidPictureWithoutAPartIntoItsAltText() {
-        let html = "<p>Pictures</p><img src=\"cid:logo@x\" alt=\"Logo\"><img src=\"cid:GONE@x\" alt=\"Gone picture\">"
-            + "<table background=\"cid:gone@x\"><tr><td style=\"color:red;background:url(cid:gone@x)\">Cell</td></tr></table>"
-            + "<a href=\"cid:file@x\">The file</a>"
+        var html = "<p>Pictures</p><img src=\"cid:logo@x\" alt=\"Logo\"><img src=\"cid:GONE@x\" alt=\"Gone picture\">"
+        html += "<table background=\"cid:gone@x\"><tr><td style=\"color:red;background:url(cid:gone@x)\">Cell</td></tr></table>"
+        html += "<a href=\"cid:file@x\">The file</a>"
         var c = context(html: html, text: nil)
         c.inlineContentIDs = ["<logo@x>"]
         let q = skeleton(c, .forward).quotedHTML

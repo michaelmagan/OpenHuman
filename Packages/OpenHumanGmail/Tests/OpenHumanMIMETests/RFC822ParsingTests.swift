@@ -317,8 +317,13 @@ enum Fixture {
     }
 
     @Test func rawEightBitHeaderBytesReadAsWindows1252() throws {
-        let raw = Data("Subject: ".utf8) + Data([0x93]) + Data("Quoted".utf8) + Data([0x94]) + Data(" subject ".utf8)
-            + Data([0x96]) + Data(" test\r\nFrom: Ann <ann@example.com>\r\n\r\nBody.".utf8)
+        var raw = Data("Subject: ".utf8)
+        raw.append(0x93)
+        raw.append(Data("Quoted".utf8))
+        raw.append(0x94)
+        raw.append(Data(" subject ".utf8))
+        raw.append(0x96)
+        raw.append(Data(" test\r\nFrom: Ann <ann@example.com>\r\n\r\nBody.".utf8))
         let m = try MIMEParser.parse(rfc822: raw)
         #expect(m.subject == "\u{201C}Quoted\u{201D} subject \u{2013} test")
         let utf8 = try MIMEParser.parse(rfc822: Data("Subject: Caf\u{E9} \u{2013} ok\r\n\r\nBody.".utf8))
