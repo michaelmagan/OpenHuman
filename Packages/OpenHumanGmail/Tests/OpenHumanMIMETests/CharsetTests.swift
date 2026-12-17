@@ -86,6 +86,19 @@ import Testing
         #expect(sjis.warning?.contains("with utf-8 bytes") != true, "a multi-byte label is not second-guessed")
     }
 
+    @Test func latin2CapitalsThatHappenToBeUTF8KeepTheirLabel() throws {
+        for sample in ["P\u{D3}\u{141} CENY", "G\u{118}\u{15A}", "Wyprzeda\u{17C}: P\u{D3}\u{141} CENY"] {
+            let bytes = try #require(sample.data(using: .isoLatin2))
+            let r = CharsetDecoder.decode(bytes, declaredCharset: "iso-8859-2")
+            #expect(r.text == sample && r.warning == nil, "\(sample): \(r)")
+        }
+        let russian = "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43C}\u{438}\u{440}"
+        let r = CharsetDecoder.decode(Data(russian.utf8), declaredCharset: "iso-8859-2")
+        #expect(r.text == russian, "Cyrillic UTF-8 away from Latin letters is still read as UTF-8: \(r)")
+        let caps = "MO\u{17B}E P\u{D3}\u{141}NOC"
+        #expect(CharsetDecoder.decode(Data(caps.utf8), declaredCharset: "iso-8859-2").text == caps, "U+017B is not counted")
+    }
+
     @Test func genuineWesternBytesKeepTheirLabel() throws {
         let samples = ["It\u{2019}s \u{201C}done\u{201D} \u{2013} caf\u{E9}", "Gr\u{FC}\u{DF}e aus Z\u{FC}rich",
                        "se\u{F1}or \u{BF}qu\u{E9}?", "\u{A3}20 or \u{20AC}5", "\u{A9}2026 \u{BD} price",

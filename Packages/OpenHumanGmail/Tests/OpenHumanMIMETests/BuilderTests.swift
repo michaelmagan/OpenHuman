@@ -209,9 +209,15 @@ private func counter() -> () -> String {
             let parsed = try MIMEParser.parse(rfc822: data)
             #expect(parsed.subject == subject, "\(run)")
         }
+        // The plain subject may fold before the long word; unfolding removes only the CRLF
         let fits = "Re: " + String(repeating: "b", count: HeaderEncoding.longestPlainSubjectWord)
-        #expect(lines(try MIMEBuilder.build(message { $0.subject = fits }, bcc: .strip)).contains("Subject: " + fits),
-                "a run that fits on a line stays plain")
+        let plain = lines(try MIMEBuilder.build(message { $0.subject = fits }, bcc: .strip))
+        let plainStart = try #require(plain.firstIndex { $0.hasPrefix("Subject:") })
+        var plainEnd = plainStart + 1
+        while plainEnd < plain.count, plain[plainEnd].hasPrefix(" ") { plainEnd += 1 }
+        let unfolded = plain[plainStart..<plainEnd].joined()
+        #expect(unfolded == "Subject: " + fits, "a run that fits on a line stays plain")
+        for line in plain[plainStart..<plainEnd] { #expect(line.utf8.count <= 78, "\(line)") }
         let id = "<" + String(repeating: "c", count: 90) + "@example.com>"
         let threaded = try MIMEBuilder.build(message { $0.extraHeaders = [MIMEHeaderField(name: "X-Thread", value: id)] },
                                              bcc: .strip)

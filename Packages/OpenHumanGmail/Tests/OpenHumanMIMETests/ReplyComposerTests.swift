@@ -212,6 +212,52 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
         }
     }
 
+    @Test func quotesKeepLinkSchemesRecipientsCanFollow() {
+        let targets = [
+            "webcal://cal.example.com/team.ics", "ftp://files.example.com/a.zip", "sms:+15550100", "sip:ann@example.com",
+            "notes://server/db.nsf", "file://server/share/plan.docx", "ms-word:ofe|u|https://example.com/a.docx",
+            "tel:+15550100", "mailto:ann@example.com", "cid:file@x", "https://example.com/ok",
+        ]
+        let html = targets.enumerated().map { "<a href=\"\($0.element)\">link \($0.offset)</a>" }.joined(separator: " ")
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            for target in targets {
+                #expect(q.contains("href=\"" + target + "\""), "\(mode): \(target) missing from \(q)")
+            }
+        }
+    }
+
+    @Test func quotesDropLinkSchemesThatRunCode() {
+        let bad = [
+            "javascript:alert(1)", "  JaVaScRiPt:alert(1)", "vbscript:msgbox", "VBSCRIPT&colon;msgbox", "livescript:x",
+            "live&Tab;script:x", "data:text/html,x", "&#100ata:text/html,x", "data:image/png;base64,AAAA",
+            "blob:https://example.com/1", "&#x62;lob:https://example.com/1", "about:blank", "a&#x0D;bout:blank",
+        ]
+        let html = bad.enumerated().map { "<a href=\"\($0.element)\">link \($0.offset)</a>" }.joined(separator: " ")
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            #expect(!q.contains("href="), "\(mode): \(q)")
+            for index in bad.indices {
+                #expect(q.contains("link \(index)"), "\(mode): link \(index) text missing from \(q)")
+            }
+        }
+    }
+
+    @Test func aPictureWhoseSourceIsDroppedBecomesItsAltText() {
+        let html = "<p>Before</p><img src=\"blob:https://example.com/1\" alt=\"Diagram\" width=\"300\" height=\"200\">"
+            + "<img src=\"jav&#x09;ascript:x\" width=\"1\"><img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"Vector\">"
+            + "<img src=\"data:image/png;base64,AAAA\" alt=\"png\"><p>After</p>"
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            #expect(q.contains("Diagram") && q.contains("Vector") && q.contains("Before") && q.contains("After"), "\(mode): \(q)")
+            #expect(!q.contains("width=") && !q.contains("height=") && !q.contains("<img alt"), "\(mode): \(q)")
+            #expect(q.contains("<img src=\"data:image/png;base64,AAAA\" alt=\"png\">"), "\(mode): \(q)")
+        }
+        let share = "<img src=\"file://server/share/chart.png\" alt=\"Chart\"><img src=\"notes://server/x.png\" alt=\"Note\">"
+        let reply = skeleton(context(html: share, text: nil), .reply).quotedHTML
+        #expect(reply.contains("Chart") && reply.contains("Note") && !reply.contains("<img"), "a reply loads nothing: \(reply)")
+    }
+
     @Test func forwardedStylesDropDeclarationsThatRunCode() throws {
         let html = """
             <html><head><style>.a{color:red;background:url(javascript:alert(1))} .b{width:expression(alert(1))}

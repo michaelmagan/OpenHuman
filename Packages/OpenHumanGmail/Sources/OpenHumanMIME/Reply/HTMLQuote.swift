@@ -6,7 +6,8 @@ enum HTMLQuote {
     // forward: the message as the user saw it. Pictures stay, styles are kept but scoped to the forwarded block,
     // and elements the styles hid get an inline display:none so they stay hidden where the styles are not applied.
     // Both modes drop active content: scripts, frames, forms, SVG and MathML, event handlers, links and sources with a
-    // scheme other than http, https, mailto, tel or cid, and CSS that runs code or loads such a URL.
+    // scheme that runs code or carries a document (javascript, vbscript, livescript, data, blob, about), and CSS that
+    // runs code or loads such a URL.
     enum Mode: Sendable { case reply, forward }
 
     static let droppedWithContent: Set<String> = [
@@ -132,6 +133,11 @@ enum HTMLQuote {
             if attr.name == "srcset" { return !QuoteURL.isSafeSourceSet(value) }
             return false
         }
+        // A picture whose source was removed would show as an empty broken-image box
+        if name == "img", input.contains(where: { $0.name == "src" && $0.value != nil }),
+           !attrs.contains(where: { $0.name == "src" && $0.value != nil }) {
+            return altText(attrs)
+        }
         // A cid: picture whose part does not travel with the message would show as a broken image
         if name == "img", let src = attrs.last(where: { $0.name == "src" })?.value, let id = QuoteURL.cid(src), !carried(id) {
             return altText(attrs)
@@ -188,10 +194,19 @@ enum HTMLQuote {
         return false
     }
 
+    // A picture source the recipient's client would fetch from somewhere: any scheme but cid: and data: counts, since
+    // file://host and smb: load from a server too
     private static func isRemote(_ v: String?) -> Bool {
-        guard let v = v?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
-        return v.hasPrefix("http:") || v.hasPrefix("https:") || v.hasPrefix("//") || v.hasPrefix("ftp:")
-            || v.contains(" http") || v.contains(",http")
+        guard let raw = v else { return false }
+        let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if v.hasPrefix("http:") || v.hasPrefix("https:") || v.hasPrefix("//") || v.hasPrefix("ftp:")
+            || v.contains(" http") || v.contains(",http") {
+            return true
+        }
+        let url = QuoteURL.normalized(raw)
+        if url.hasPrefix("//") { return true }
+        guard let scheme = QuoteURL.scheme(url) else { return false }
+        return scheme != "cid" && scheme != "data"
     }
 
     // FNV-1a, so the scope class of a given message is stable across runs
@@ -560,17 +575,20 @@ struct QuoteStyleSheet {
 // The URL checks of a quote. A value is read as a browser reads it: character references decoded, and whitespace and
 // control characters (which browsers strip from a scheme) removed, so `java&#x09;script:` and `&#106;avascript:` are
 // seen as `javascript:`.
+// Why a deny list: the quote goes to recipients whose clients follow links such as webcal:, sms:, notes: or ms-word:,
+// and dropping those targets loses working links. Only schemes that run code or carry a whole document are blocked.
+// The reader's own URL policy is separate and unchanged.
 enum QuoteURL {
-    static let allowedSchemes: Set<String> = ["http", "https", "mailto", "tel", "cid"]
+    static let blockedSchemes: Set<String> = ["javascript", "vbscript", "livescript", "data", "blob", "about"]
     static let imageDataTypes = ["data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp",
                                  "data:image/bmp"]
 
-    // A URL with no scheme (relative, `#fragment`, `//host`) or an allowed one. imageData also allows a raster picture
-    // in a data: URL, for an <img> source
+    // A URL with no scheme (relative, `#fragment`, `//host`) or one that is not blocked. imageData also allows a
+    // raster picture in a data: URL, for an <img> source
     static func isSafe(_ value: String, imageData: Bool = false) -> Bool {
         let url = normalized(value)
         guard let scheme = scheme(url) else { return true }
-        if allowedSchemes.contains(scheme) { return true }
+        if !blockedSchemes.contains(scheme) { return true }
         return imageData && scheme == "data" && imageDataTypes.contains { url.hasPrefix($0 + ";") || url.hasPrefix($0 + ",") }
     }
 
@@ -602,7 +620,7 @@ enum QuoteURL {
         })
     }
 
-    private static func scheme(_ url: String) -> String? {
+    static func scheme(_ url: String) -> String? {
         guard let end = url.firstIndex(where: { $0 == ":" || $0 == "/" || $0 == "?" || $0 == "#" }), url[end] == ":" else {
             return nil
         }
