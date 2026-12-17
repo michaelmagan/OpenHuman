@@ -151,10 +151,10 @@ struct PastedImageTests {
         #expect(PastedImage.prepared(jpeg, fileExtension: "jpg") == .init(data: jpeg, fileExtension: "jpg"))
     }
 
-    static let phoneGPS: [CFString: Any] = [
+    static var phoneGPS: [CFString: Any] { [
         kCGImagePropertyGPSLatitude: 48.8584, kCGImagePropertyGPSLatitudeRef: "N",
         kCGImagePropertyGPSLongitude: 2.2945, kCGImagePropertyGPSLongitudeRef: "E",
-    ]
+    ] }
 
     // Re-saves a synthetic picture with the location, camera and rotation a phone writes
     static func withPhoneMetadata(_ data: Data, type: UTType, orientation: Int = 6) throws -> Data {
