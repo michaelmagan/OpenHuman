@@ -514,7 +514,7 @@ public final class ReaderModel {
             let context = RenderContext(allowRemoteImages: decision == .load,
                                         colorOverride: RemoteContentPolicy.colorOverride(forSender: summary.from?.email, in: overrides),
                                         textFormat: plainTextFormat(content.textFormat),
-                                        isForward: ForwardSubject.isForward(summary.subject),
+                                        isForward: ForwardSubject.isForward(summary.subject, from: summary.from?.email),
                                         inlineContentIDs: inlineContentIDs(summary))
             _ = await queue.renderUnlessCancelled(content, for: summary.id, context: context)
         }
@@ -775,7 +775,7 @@ public final class ReaderModel {
                              colorOverride: RemoteContentPolicy.colorOverride(forSender: sender, in: colorOverrides),
                              textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
                              keepOriginalSpacing: originalSpacing.contains(key),
-                             isForward: summary.map { ForwardSubject.isForward($0.subject) } ?? false,
+                             isForward: summary.map { ForwardSubject.isForward($0.subject, from: $0.from?.email) } ?? false,
                              inlineContentIDs: summary.map(Self.inlineContentIDs))
     }
 

@@ -24,6 +24,43 @@ private let outlookForward = "<div style=\"font-family:Calibri\">Forwarding for 
     for subject in others { #expect(!ForwardSubject.isForward(subject), "\(subject)") }
 }
 
+@Test func forwardSubjectsBehindGatewayTagsAreRecognized() {
+    let forwards = ["EXTERNAL: FW: Venue", "External: Fwd: Venue", "EXT: FW: Venue", "Extern: WG: Vertrag",
+                    "CAUTION: FW: Invoice", "*EXT* FW: Venue", "*EXTERNAL* Fwd: Venue", "[EXT]FW: Venue", "(EXT) FW: Venue",
+                    "[EXTERNAL] EXTERNAL: [dev] FW: Release", "External email: FW: Venue", "**URGENT** FW: Venue"]
+    for subject in forwards { #expect(ForwardSubject.isForward(subject), "\(subject)") }
+    let others = ["EXTERNAL: Venue", "EXTERNAL: RE: FW: Venue", "*EXT* RE: Venue", "External: review notes",
+                  "Caution: wet floor", "(no subject)", "*Urgent* Venue: update", "External audit: Q3",
+                  "**URGENT** RE: Venue"]
+    for subject in others { #expect(!ForwardSubject.isForward(subject), "\(subject)") }
+}
+
+@Test func rightToLeftAndGreekForwardSubjectsAreRecognized() {
+    let hebrew = "\u{5D4}\u{5D5}\u{5E2}\u{5D1}\u{5E8}: \u{5D7}\u{5D5}\u{5D6}\u{5D4}"
+    let greek = "\u{3A0}\u{3A1}\u{398}: \u{3A3}\u{3CD}\u{3BC}\u{3B2}\u{3B1}\u{3C3}\u{3B7}"
+    let arabic = "\u{625}\u{639}\u{627}\u{62F}\u{629} \u{62A}\u{648}\u{62C}\u{64A}\u{647}: \u{639}\u{642}\u{62F}"
+    for subject in [hebrew, greek, arabic, "\u{200F}" + hebrew, "EXTERNAL: " + greek] {
+        #expect(ForwardSubject.isForward(subject), "\(subject)")
+    }
+    let hebrewReply = "\u{5D4}\u{5E9}\u{5D1}: \u{5D7}\u{5D5}\u{5D6}\u{5D4}"
+    let greekReply = "\u{391}\u{3A0}: \u{3A3}\u{3CD}\u{3BC}\u{3B2}\u{3B1}\u{3C3}\u{3B7}"
+    let arabicReply = "\u{631}\u{62F}: \u{639}\u{642}\u{62F}"
+    for subject in [hebrewReply, greekReply, arabicReply] { #expect(!ForwardSubject.isForward(subject), "\(subject)") }
+    #expect(ForwardSubject.isForward("\u{5D4}\u{5E2}\u{5D1}\u{5E8}: \u{5D7}\u{5D5}\u{5D6}\u{5D4}"), "Outlook's shorter Hebrew prefix")
+}
+
+@Test func nordicVSIsAForwardOnlyFromANorwegianOrDanishSender() {
+    #expect(ForwardSubject.isForward("VS: Kontrakt", from: "kari@firma.no"))
+    #expect(ForwardSubject.isForward("VS: Kontrakt", from: "Lars@Firma.DK"))
+    #expect(ForwardSubject.isForward("[EXT] VS: Kontrakt", from: "kari@post.example.no"))
+    #expect(!ForwardSubject.isForward("VS: Sopimus", from: "matti@yritys.fi"), "Finnish VS: is a reply")
+    #expect(!ForwardSubject.isForward("VS: Sopimus"))
+    #expect(!ForwardSubject.isForward("VS Code: release notes", from: "kari@firma.no"))
+    #expect(!ForwardSubject.isForward("VS Code release", from: "kari@firma.no"))
+    #expect(!ForwardSubject.isForward("SV: VS: Kontrakt", from: "kari@firma.no"), "a reply to a forward")
+    #expect(!ForwardSubject.isForward("VS: Kontrakt", from: "kari@firma.no.example.com"))
+}
+
 @Test func outlookForwardWithACommentStaysExpanded() {
     let forward = sanitized(outlookForward, forward: true)
     #expect(!forward.hasQuotedText)
@@ -51,6 +88,111 @@ private let outlookForward = "<div style=\"font-family:Calibri\">Forwarding for 
     #expect(s.hasQuotedText)
     #expect(s.bodyHTML.contains("<div>Amount due</div><details class=\"oh-quoted\">"))
     #expect(s.bodyHTML.hasSuffix("<div>older</div></details>"))
+}
+
+private func isVisible(_ text: String, in s: SanitizedHTML) -> Bool {
+    guard let found = s.bodyHTML.range(of: text) else { return false }
+    guard let fold = s.bodyHTML.range(of: "<details") else { return true }
+    return found.lowerBound < fold.lowerBound
+}
+
+private let outlookHistory = "<div>Latest reply text.</div><hr style=\"display:inline-block;width:98%\">"
+    + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Billing<br><b>Sent:</b> Monday<br><b>Subject:</b> Invoice</div>"
+    + "<div>Older history.</div>"
+
+@Test func outlookHistoryInsideAGmailForwardStillFolds() {
+    let header = "<div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Dana<br>"
+        + "Subject: Invoice</div><br>"
+    for comment in ["<div dir=\"ltr\">FYI<br></div>", ""] {
+        let html = comment + "<div class=\"gmail_quote\">" + header + "<div>" + outlookHistory + "</div></div>"
+        let s = sanitized(html, forward: true)
+        #expect(s.hasQuotedText, "comment: \(comment.isEmpty ? "none" : "yes")")
+        #expect(isVisible("Latest reply text.", in: s))
+        #expect(!isVisible("Older history.", in: s))
+        #expect(s.bodyHTML.contains("Older history."))
+        let text = PlainTextExtractor.text(fromHTML: html, isForward: true)
+        #expect(text.contains("Latest reply text."))
+        #expect(!text.contains("Older history."))
+    }
+}
+
+@Test func outlookHistoryInsideAnAppleMailForwardStillFolds() {
+    let html = "<div>FYI</div><div><br><blockquote type=\"cite\"><div>Begin forwarded message:</div>"
+        + "<div><b>From:</b> Dana</div><br>" + outlookHistory + "</blockquote></div>"
+    let s = sanitized(html, forward: true)
+    #expect(s.hasQuotedText)
+    #expect(isVisible("Latest reply text.", in: s))
+    #expect(!isVisible("Older history.", in: s))
+}
+
+private let innerOutlookForward = "<div><div id=\"appendonsend\"></div><hr style=\"display:inline-block;width:98%\">"
+    + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Carol<br><b>Sent:</b> Monday<br><b>Subject:</b> Venue</div>"
+    + "<div>The venue contract is signed.</div>"
+    + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Billing<br><b>Sent:</b> Sunday</div><div>Older history.</div></div>"
+
+@Test func outlookForwardInsideAGmailForwardOfAForwardStaysVisible() {
+    let header = "<div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Dana<br>"
+        + "Subject: FW: Venue<br>To: Sam</div><br>"
+    for comment in ["<div dir=\"ltr\">FYI<br></div>", ""] {
+        let html = comment + "<div class=\"gmail_quote\">" + header + innerOutlookForward + "</div>"
+        let s = sanitized(html, forward: true)
+        #expect(isVisible("The venue contract is signed.", in: s), "comment: \(comment.isEmpty ? "none" : "yes")")
+        #expect(!isVisible("Older history.", in: s))
+        #expect(s.bodyHTML.contains("Older history."))
+        let text = PlainTextExtractor.text(fromHTML: html, isForward: true)
+        #expect(text.contains("The venue contract is signed."))
+        #expect(!text.contains("Older history."))
+    }
+}
+
+@Test func outlookForwardInsideAnAppleMailForwardOfAForwardStaysVisible() {
+    let html = "<div>FYI</div><div><br><blockquote type=\"cite\"><div>Begin forwarded message:</div>"
+        + "<div><b>From:</b> Dana</div><div><b>Subject:</b> FW: Venue</div><br>" + innerOutlookForward + "</blockquote></div>"
+    let s = sanitized(html, forward: true)
+    #expect(isVisible("The venue contract is signed.", in: s))
+    #expect(!isVisible("Older history.", in: s))
+    let text = PlainTextExtractor.text(fromHTML: html, isForward: true)
+    #expect(text.contains("The venue contract is signed."))
+    #expect(!text.contains("Older history."))
+}
+
+@Test func outlookForwardOfAnOutlookForwardStaysVisible() {
+    let html = "<div>FYI</div><div id=\"appendonsend\"></div><hr style=\"display:inline-block;width:98%\">"
+        + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Dana<br><b>Sent:</b> Tuesday<br><b>Subject:</b> FW: Venue</div>"
+        + innerOutlookForward
+    let s = sanitized(html, forward: true)
+    #expect(isVisible("Dana", in: s))
+    #expect(isVisible("The venue contract is signed.", in: s))
+    #expect(!isVisible("Older history.", in: s))
+    let text = PlainTextExtractor.text(fromHTML: html, isForward: true)
+    #expect(text.contains("The venue contract is signed."))
+}
+
+@Test func historyInsideAGmailForwardOfAReplyStillFolds() {
+    let header = "<div dir=\"ltr\" class=\"gmail_attr\">---------- Forwarded message ---------<br>From: Dana<br>"
+        + "Subject: RE: FW: Venue</div><br>"
+    let html = "<div class=\"gmail_quote\">" + header + "<div>" + outlookHistory + "</div></div>"
+    let s = sanitized(html, forward: true)
+    #expect(s.hasQuotedText)
+    #expect(isVisible("Latest reply text.", in: s))
+    #expect(!isVisible("Older history.", in: s))
+}
+
+@Test func outlookForwardWithoutACommentFoldsItsNestedHistory() {
+    let html = "<div id=\"appendonsend\"></div><hr style=\"display:inline-block;width:98%\">"
+        + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Carol<br><b>Sent:</b> Monday<br><b>Subject:</b> Venue</div>"
+        + "<div>The venue contract is signed.</div>"
+        + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Dana<br><b>Sent:</b> Sunday</div><div>Older question.</div>"
+    let s = sanitized(html, forward: true)
+    #expect(s.hasQuotedText)
+    #expect(isVisible("Carol", in: s), "the forward header itself stays")
+    #expect(isVisible("The venue contract is signed.", in: s))
+    #expect(!isVisible("Older question.", in: s))
+    #expect(s.bodyHTML.hasSuffix("<div>Older question.</div></details>"))
+    let single = "<div id=\"divRplyFwdMsg\"><b>From:</b> Carol<br><b>Sent:</b> Monday</div><div>The venue contract is signed.</div>"
+    let plain = sanitized(single, forward: true)
+    #expect(!plain.hasQuotedText, "a forward with no comment and no history shows everything")
+    #expect(plain.bodyHTML.contains("The venue contract is signed."))
 }
 
 @Test func desktopOutlookForwardWithACommentStaysExpanded() {

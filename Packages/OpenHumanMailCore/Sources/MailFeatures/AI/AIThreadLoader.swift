@@ -136,7 +136,8 @@ struct AIThreadLoader: Sendable {
         }
         guard let content else { return (summary.snippet, false) }
         let text = PlainTextExtractor.extract(content, format: Self.format(content.textFormat),
-                                              maxCharacters: Self.maxBodyCharacters)
+                                              maxCharacters: Self.maxBodyCharacters,
+                                              isForward: ForwardSubject.isForward(summary.subject, from: summary.from?.email))
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? (summary.snippet, false) : (trimmed, text.count >= Self.maxBodyCharacters)
     }

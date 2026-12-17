@@ -511,11 +511,13 @@ public enum HTMLSanitizer {
                 if lastBlank, !wasBlank { keptBlank = true }
             }
 
-            // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment
+            // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment.
+            // A forward's first header still uses up the hint then, so history nested in the forwarded mail folds
             var insideQuote = frame.insideQuote
-            if options.mode == .reader, !insideQuote, contentSeen, isRestFoldMarker(element, tag: tag, attrs: attrs),
+            if options.mode == .reader, !insideQuote, contentSeen || options.isForward && !forwardHeaderPassed,
+               isRestFoldMarker(element, tag: tag, attrs: attrs),
                frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true,
-               !passForwardHeader() {
+               !passForwardHeader(element) {
                 quoted = true
                 ops.append(.raw(Self.detailsOpen(signature: false)))
                 stack[top].foldOpen = true
@@ -523,15 +525,25 @@ public enum HTMLSanitizer {
                 insideQuote = true
             }
             var wrap = false
-            if options.mode == .reader, !insideQuote, contentSeen {
-                if isQuotedHistory(tag: tag, attrs: attrs), !isForwarded(element, tag: tag) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: false)))
-                } else if isSignature(tag: tag, attrs: attrs) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: true)))
+            if options.mode == .reader, !insideQuote {
+                let history = isQuotedHistory(tag: tag, attrs: attrs)
+                let forwarded = history && (contentSeen || options.isForward) && isForwarded(element, tag: tag)
+                // Why: a Gmail or Apple Mail forward header is quoted history, so Outlook headers inside it are older mail,
+                // unless its subject says the quoted mail is itself a forward
+                if history {
+                    forwardHeaderPassed = !(options.isForward && forwarded
+                        && headerForwardsAForward(element, followingMarkers: false))
                 }
-                if wrap { quoted = true }
+                if contentSeen {
+                    if history, !forwarded {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: false)))
+                    } else if isSignature(tag: tag, attrs: attrs) {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: true)))
+                    }
+                    if wrap { quoted = true }
+                }
             }
             let index = elements.count
             if purpose == .html {
@@ -556,11 +568,42 @@ public enum HTMLSanitizer {
 
         // Why: in a forward the first header starts the forwarded mail. Header markers that follow it before any text
         // (Outlook writes `appendonsend`, a rule and `divRplyFwdMsg` together) belong to the same header
-        mutating func passForwardHeader() -> Bool {
+        mutating func passForwardHeader(_ element: Element) -> Bool {
             guard options.isForward, !forwardHeaderPassed else { return false }
-            forwardHeaderPassed = true
+            forwardHeaderPassed = !headerForwardsAForward(element, followingMarkers: true)
             contentSeen = false
             return true
+        }
+
+        // Why: when a forward header's subject is itself a forward ("FW: FW: x", "Fwd: FW: x"), the next header starts
+        // the inner forwarded mail and must not fold. Outlook splits one header over markers and a rule, so those count
+        func headerForwardsAForward(_ element: Element, followingMarkers: Bool) -> Bool {
+            var candidate = element
+            for _ in 0..<4 {
+                let text = Self.boundedText(of: candidate, limit: 2000, keepLines: true)
+                if let subject = Self.headerSubject(text) { return ForwardSubject.isForward(subject) }
+                guard followingMarkers, let next = try? candidate.nextElementSibling() else { return false }
+                let tag = next.tagNameNormal()
+                guard tag == "hr" || isRestFoldMarker(next, tag: tag, attrs: Attributes(next, purpose: purpose)) else {
+                    return false
+                }
+                candidate = next
+            }
+            return false
+        }
+
+        static let subjectLabels = ["subject:", "betreff:", "objet :", "objet:", "asunto:", "oggetto:", "assunto:"]
+
+        // The subject line among the first lines of a header, as in "Subject: FW: Venue"
+        static func headerSubject(_ text: String) -> String? {
+            for line in text.split(separator: "\n").prefix(12) {
+                let trimmed = line.drop(while: \.isWhitespace)
+                let lower = trimmed.prefix(9).lowercased()
+                if let label = subjectLabels.first(where: { lower.hasPrefix($0) }) {
+                    return String(trimmed.dropFirst(label.count))
+                }
+            }
+            return nil
         }
 
         mutating func emitBlockedImageAlt(_ alt: String) {
@@ -1038,9 +1081,10 @@ public enum HTMLSanitizer {
         ]
 
         // Why: reads at most `limit` characters instead of the element's whole text, which nested containers repeat
-        static func boundedText(of root: Element, limit: Int, fromEnd: Bool = false) -> String {
+        static func boundedText(of root: Element, limit: Int, fromEnd: Bool = false, keepLines: Bool = false) -> String {
             var scalars: [Unicode.Scalar] = []
             var pendingSpace = false
+            var pendingLine = false
             var stack: [Node?] = []
             func push(_ children: [Node]) {
                 if fromEnd {
@@ -1056,8 +1100,13 @@ public enum HTMLSanitizer {
                     pendingSpace = true
                     return true
                 }
-                if pendingSpace, !scalars.isEmpty { scalars.append(" ") }
+                if pendingLine, !scalars.isEmpty {
+                    scalars.append("\n")
+                } else if pendingSpace, !scalars.isEmpty {
+                    scalars.append(" ")
+                }
                 pendingSpace = false
+                pendingLine = false
                 scalars.append(scalar)
                 return scalars.count < limit
             }
@@ -1065,6 +1114,7 @@ public enum HTMLSanitizer {
                 visited += 1
                 guard let node = item else {
                     pendingSpace = true
+                    if keepLines { pendingLine = true }
                     continue
                 }
                 if let text = node as? TextNode {
@@ -1082,6 +1132,7 @@ public enum HTMLSanitizer {
                     let breaks = textBreakTags.contains(element.tagNameNormal())
                     if breaks {
                         pendingSpace = true
+                        if keepLines { pendingLine = true }
                         stack.append(nil)
                     }
                     push(element.getChildNodes())
