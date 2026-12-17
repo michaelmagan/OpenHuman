@@ -22,7 +22,8 @@ enum LabelCreation {
         }
         let (createID, inserted) = try SnoozeMutations.ensureCreateLabel(label, account: a, origin: origin, after: nil, in: db)
         var ops = inserted ? [OperationID(rawValue: createID)] : []
-        let targets = try Targets.select(account: a, tids: applyTo.map(\.rowID.rawValue), scope: .visibleElseNonDraft, in: db)
+        let live = try MailStore.liveRefs(applyTo, in: db).map(\.rowID.rawValue)
+        let targets = try Targets.select(account: a, tids: live, scope: .visibleElseNonDraft, in: db)
         var applied = false
         if !targets.isEmpty {
             let op = try OpWriter.modifyLabels(account: a, targets: targets, add: [], remove: [], addNames: [label],

@@ -445,6 +445,22 @@ import Testing
         }
     }
 
+    @Test func unsubscribeAndTrashLeavesAStarredConversationFromTheSender() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (thread, older, _) = try await letters(f)
+        _ = try await f.store.apply(.star([older]))
+        await untilObserved { f.rows.first { $0.id == older }?.isStarred == true }
+        f.router.open(thread)
+        await untilObserved { f.router.reader?.thread == thread && f.router.reader?.messages.isEmpty == false }
+        let ran = await f.run(.unsubscribeAndTrash)
+        #expect(ran)
+        #expect(inTrash(f, thread), "the conversation the user acted on goes")
+        await endWindow(handler, window)
+        #expect(!inTrash(f, older), "a starred conversation is not swept into Trash")
+        #expect(inInbox(f, older))
+    }
+
     @Test func aFailedUnsubscribeRequestPutsTheConversationBack() async throws {
         let f = ActionFixture()
         let (handler, window) = try heldWindow(f)

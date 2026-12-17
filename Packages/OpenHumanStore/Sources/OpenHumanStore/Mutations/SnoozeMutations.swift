@@ -29,8 +29,9 @@ enum SnoozeMutations {
     }
 
     static func load(_ ref: ThreadRef, index: LabelIndex, in db: Database) throws -> ThreadState? {
-        guard let thread = try Row.fetchOne(db, sql: "SELECT in_inbox FROM threads WHERE tid = ? AND account_id = ?",
-                                            arguments: [ref.rowID.rawValue, ref.accountID.rawValue]) else { return nil }
+        guard let thread = try Row.fetchOne(db, sql: """
+            SELECT in_inbox FROM threads WHERE tid = ? AND account_id = ? AND gmail_thread_id = ?
+            """, arguments: [ref.rowID.rawValue, ref.accountID.rawValue, ref.gmailThreadID.rawValue]) else { return nil }
         let account = ref.accountID.rawValue
         let targets = try Targets.select(account: account, tids: [ref.rowID.rawValue], scope: .visible, in: db)
         let pending = try LabelOverlay.pendingNames(mids: targets.map(\.mid), account: account,
@@ -73,7 +74,7 @@ enum SnoozeMutations {
         var anyInInbox = false
         var mids = Set<Int64>(), tids = Set<Int64>()
 
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let a = account.rawValue
             var index = try LabelIndex.load(account: a, in: db)
@@ -142,7 +143,7 @@ enum SnoozeMutations {
         let markUnread = toInbox ? try MailStore.snoozeMarkUnread(in: db) : false
         let now = nowMillis()
 
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let a = account.rawValue
             var index = try LabelIndex.load(account: a, in: db)

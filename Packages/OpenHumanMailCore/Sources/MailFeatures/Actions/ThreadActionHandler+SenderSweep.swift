@@ -44,11 +44,13 @@ extension ThreadActionHandler {
         var capped = false
     }
 
-    func sweepTargets(_ sweep: SenderSweep, scope: SenderSweep.Scope) async -> [ThreadKey] {
-        await sweepPlan(sweep, scope: scope).targets
+    func sweepTargets(_ sweep: SenderSweep, scope: SenderSweep.Scope, trashing: Bool = false) async -> [ThreadKey] {
+        await sweepPlan(sweep, scope: scope, trashing: trashing).targets
     }
 
-    func sweepPlan(_ sweep: SenderSweep, scope: SenderSweep.Scope) async -> SweepPlan {
+    // Why: trash keeps the safety filter (no starred, labelled, replied-to or scheduled conversations) whatever the
+    // scope; "Unsubscribe & trash" sweeps the Inbox and used to take a conversation the user was part of
+    func sweepPlan(_ sweep: SenderSweep, scope: SenderSweep.Scope, trashing: Bool = false) async -> SweepPlan {
         guard let environment else { return SweepPlan() }
         var plan = SweepPlan()
         if let query = sweep.query(scope), let account = sweep.account {
@@ -56,7 +58,7 @@ extension ThreadActionHandler {
                 for try await page in environment.data.search(query, accounts: [account], limit: Self.sweepLimit) {
                     let rows = page.hits.map(\.row)
                     plan.capped = rows.count >= Self.sweepLimit
-                    plan.targets = scope == .all ? sweep.trashable(rows) : rows.map(\.id)
+                    plan.targets = scope == .all || trashing ? sweep.trashable(rows) : rows.map(\.id)
                     let taken = Set(plan.targets)
                     plan.leftOut = rows.count { !taken.contains($0.id) && $0.id != sweep.thread }
                     break
@@ -72,7 +74,7 @@ extension ThreadActionHandler {
     func sweepSender(_ sweep: SenderSweep, _ action: ActionID, scope: SenderSweep.Scope = .inbox,
                      host: (any ActionHost)?) async {
         guard let environment else { return }
-        let targets = await sweepTargets(sweep, scope: scope)
+        let targets = await sweepTargets(sweep, scope: scope, trashing: action == .trash)
         guard let first = targets.first else { return }
         var context = host?.actionContext() ?? ActionContext()
         context.account = sweep.account ?? first.account

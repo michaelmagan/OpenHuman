@@ -4,7 +4,16 @@ import OpenHumanCore
 
 extension MailStore: AccountStoring {
     public func addAccount(email: String, displayName: String?, scopes: [String]) throws -> AccountID {
-        try write { db in
+        // Why: a removal cut short (quit, crash, full disk) leaves the row 'removing' with half its threads gone and
+        // sync state that says the mailbox is complete. Reviving that row would resume incremental sync over the gap,
+        // so the removal is finished first and the account starts again from a fresh row.
+        if let interrupted = try read({ db in
+            try Int64.fetchOne(db, sql: "SELECT account_id FROM accounts WHERE email = ? AND status = 'removing'",
+                               arguments: [email])
+        }) {
+            try removeAccountData(AccountID(interrupted)) { _ in }
+        }
+        return try write { db in
             let now = nowMillis()
             if let existing = try Int64.fetchOne(db, sql: "SELECT account_id FROM accounts WHERE email = ?",
                                                  arguments: [email]) {
@@ -38,6 +47,18 @@ extension MailStore: AccountStoring {
             try db.execute(sql: "INSERT INTO sync_state (account_id, updated_at) VALUES (?, ?)", arguments: [id, now])
             try Self.seedDefaultSplits(db, account: id, now: now)
             return AccountID(id)
+        }
+    }
+
+    // Records a changed grant. Unlike addAccount it leaves a disabled or removing account as it is.
+    public func updateGrantedScopes(_ id: AccountID, scopes: [String]) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE accounts SET granted_scopes = ?, updated_at = ?,
+                       status = CASE WHEN status IN ('disabled', 'removing') THEN status ELSE 'active' END
+                WHERE account_id = ?
+                """, arguments: [scopes.joined(separator: " "), nowMillis(), id.rawValue])
+            if db.changesCount == 0 { throw StoreError.notFound("account \(id.rawValue)") }
         }
     }
 

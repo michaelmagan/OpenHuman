@@ -8,7 +8,7 @@ enum ThreadActions {
         var ops: [OperationID] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
         var delta = UndoDelta()
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let targets = try Targets.select(account: account.rawValue, tids: accountTids, scope: scope, in: db)
             guard Targets.wouldChange(targets, add: add, remove: remove) else { continue }
@@ -46,7 +46,7 @@ enum ThreadActions {
         var ops: [OperationID] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
         var delta = UndoDelta()
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let targets = try Targets.select(account: account.rawValue, tids: accountTids,
                                              scope: untrash ? .trashed : .notTrashed, in: db)
@@ -147,7 +147,7 @@ enum ThreadActions {
         var ops: [OperationID] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
         var delta = UndoDelta()
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let (addKeys, removeKeys) = try resolve(account: account.rawValue, add: add, remove: remove, in: db)
             guard !addKeys.isEmpty || !removeKeys.isEmpty else { continue }

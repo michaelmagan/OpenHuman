@@ -57,6 +57,17 @@ import Testing
         #expect(BlockIngest.plan(arrived: [message("1", from: "x@acme.example")], rules: [], defaultDisposition: .archive).isEmpty)
     }
 
+    @Test func mailDatedBeforeTheRuleIsLeftWhereItIs() {
+        let rules = [rule(.sender, "news@acme.example", .trash)]
+        var older = message("1", from: "news@acme.example")
+        older.internalDate = String(Int64(Self.now.timeIntervalSince1970 * 1000) - 60_000)
+        var newer = message("2", from: "news@acme.example")
+        newer.internalDate = String(Int64(Self.now.timeIntervalSince1970 * 1000) + 60_000)
+        let plan = BlockIngest.plan(arrived: [older, newer], rules: rules, defaultDisposition: .archive)
+        #expect(plan.trash == [GmailMessageID("2")])
+        #expect(plan.archive.isEmpty)
+    }
+
     @Test func theSchedulerOpShapesAreRecognised() {
         let inbox = GmailLabelID("INBOX"), unread = GmailLabelID("UNREAD"), trash = GmailLabelID("TRASH")
         #expect(BlockIngest.isBlockOp(add: [], remove: [inbox, unread]))

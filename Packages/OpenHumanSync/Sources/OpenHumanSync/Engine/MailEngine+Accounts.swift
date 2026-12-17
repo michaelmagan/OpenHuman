@@ -62,7 +62,9 @@ extension MailEngine {
             guard let item = accounts.first(where: { AccountCredentials.accountKey($0.email) == email }) else { return }
             let couldWrite = EnginePolicy.grantAllowsWrites(item)
             let canWrite = scopes.contains(GmailScope.modify)
-            _ = try? store.addAccount(email: item.email, displayName: nil, scopes: scopes)
+            try? store.updateGrantedScopes(item.id, scopes: scopes)
+            // Why: a token refresh must not bring back an account the user disabled or is removing
+            guard Self.isSyncable(item) else { return }
             if couldWrite, !canWrite {
                 log.notice("account \(item.id.rawValue): needs reauth (gmail.modify no longer granted)")
                 if let runtime = runtimes.removeValue(forKey: item.id) { await runtime.stop() }

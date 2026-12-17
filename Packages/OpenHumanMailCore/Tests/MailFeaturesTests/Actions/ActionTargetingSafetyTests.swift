@@ -49,11 +49,16 @@ import Testing
         #expect(!inInbox(f, row.id))
     }
 
-    @Test func showingAndReadToggleStillWorkWithHeldMessages() async throws {
+    @Test func starWithHeldMessagesShowsThemAndStarsNothing() async throws {
         let f = ActionFixture(options: .init(remoteAck: .manual))
         let (_, reader, arrived) = try await openReadAndHold(f)
-        #expect(await f.run(.toggleStar))
-        #expect(reader.pendingMessages == [arrived], "star does not move mail, so it is not held up")
+        let ran = await f.run(.toggleStar)
+        #expect(ran)
+        await f.toast("New message shown. Nothing was changed.")
+        #expect(reader.pendingMessages.isEmpty, "the held reply is shown")
+        #expect(f.env.undo?.stack.isEmpty == true, "no change was made")
+        let labels = f.store.serverLabels(of: arrived)
+        #expect(!labels.contains(GmailLabelID("STARRED")), "the unseen reply is not starred")
     }
 
     @Test func markReadOnOpenLeavesHeldMessagesUnread() async throws {
