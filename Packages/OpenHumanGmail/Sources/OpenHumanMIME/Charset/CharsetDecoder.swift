@@ -12,7 +12,7 @@ public enum CharsetDecoder {
             guard data.contains(where: { $0 >= 0x80 }) else { return (windows1252(data), nil) }
             return utf8OrWindows1252(data, reason: "charset:us-ascii with 8-bit bytes")
         }
-        if westernSingleByte.contains(name), let text = mislabeledUTF8(data) {
+        if isSingleByte(name), let text = mislabeledUTF8(data), !capitalPairsUnderLabel(data, label: name) {
             return (text, "charset:\(name) with utf-8 bytes; used utf-8")
         }
         if name == "windows-1252" { return (windows1252(data), nil) }
@@ -28,8 +28,48 @@ public enum CharsetDecoder {
         return (r.text, r.warning ?? "charset:unknown \(name); used utf-8")
     }
 
-    // Why: bytes under these labels always decode to something, so UTF-8 sent under them became "â€™", not an error
-    static let westernSingleByte: Set<String> = ["windows-1252", "iso-8859-15"]
+    // Why: bytes under a single-byte label (nearly) always decode to something, so UTF-8 sent under one became "â€™"
+    // or "ZaĹźĂłĹ", not an error. Natural single-byte text is essentially never valid multi-byte UTF-8 throughout.
+    static func isSingleByte(_ name: String) -> Bool {
+        ["iso-8859-", "iso8859-", "iso_8859-", "windows-125", "cp125", "koi8-"].contains { name.hasPrefix($0) }
+    }
+
+    // Why: an accented capital followed by another accented letter (iso-8859-2 "PÓŁ" is 50 D3 A3) can also be valid
+    // UTF-8, here "Pӣ". The UTF-8 reading is rejected when a two-byte sequence decodes past Latin Extended-B (IPA,
+    // Greek, Cyrillic and on), sits next to an ASCII letter, and both of its bytes are letters under the label: real
+    // UTF-8 rarely puts such a letter inside a Latin word, and real Cyrillic or Greek UTF-8 has a C1 byte under
+    // iso-8859-x for most letters. Characters up to U+024F (Polish, Czech, Western accents) never count.
+    static func capitalPairsUnderLabel(_ data: Data, label: String) -> Bool {
+        let bytes = Array(withoutByteOrderMark(data))
+        func isASCIILetter(_ index: Int) -> Bool {
+            guard bytes.indices.contains(index) else { return false }
+            let b = bytes[index] | 0x20
+            return b >= 0x61 && b <= 0x7A
+        }
+        func isLetterUnderLabel(_ byte: UInt8) -> Bool {
+            let text = label == "windows-1252" ? windows1252(Data([byte])) : encoding(for: label).flatMap {
+                String(data: Data([byte]), encoding: $0)
+            }
+            return text?.unicodeScalars.first?.properties.isAlphabetic == true
+        }
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            switch b {
+            case 0xC2...0xDF where i + 1 < bytes.count:
+                let scalar = (UInt32(b & 0x1F) << 6) | UInt32(bytes[i + 1] & 0x3F)
+                if scalar >= 0x250, isASCIILetter(i - 1) || isASCIILetter(i + 2),
+                   isLetterUnderLabel(b), isLetterUnderLabel(bytes[i + 1]) {
+                    return true
+                }
+                i += 2
+            case 0xE0...0xEF: i += 3
+            case 0xF0...0xF4: i += 4
+            default: i += 1
+            }
+        }
+        return false
+    }
 
     private static let quoteTrimSet = CharacterSet(charactersIn: "\"'")
 

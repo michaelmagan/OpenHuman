@@ -293,6 +293,9 @@ public struct ReplyContext: Sendable, Hashable {
     public var subject: String; public var from: EmailAddress?; public var to: [EmailAddress]; public var cc: [EmailAddress]
     public var replyTo: [EmailAddress]; public var date: Date; public var htmlBody: String?; public var textBody: String?
     public var gmailThreadID: String
+    // The Content-IDs of the parts a forward carries. A forward quotes a cid: picture with no such part as its alt
+    // text; nil keeps every cid: reference
+    public var inlineContentIDs: Set<String>?
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -307,7 +310,8 @@ public struct ReplyContext: Sendable, Hashable {
         date: Date,
         htmlBody: String? = nil,
         textBody: String? = nil,
-        gmailThreadID: String
+        gmailThreadID: String,
+        inlineContentIDs: Set<String>? = nil
     ) {
         self.messageID = messageID
         self.references = references
@@ -321,6 +325,7 @@ public struct ReplyContext: Sendable, Hashable {
         self.htmlBody = htmlBody
         self.textBody = textBody
         self.gmailThreadID = gmailThreadID
+        self.inlineContentIDs = inlineContentIDs
     }
     // end generated-init
 }

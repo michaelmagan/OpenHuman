@@ -5,30 +5,57 @@ enum HTMLQuote {
     // pictures become their alt text (the reply carries no inline parts and loads nothing from the sender).
     // forward: the message as the user saw it. Pictures stay, styles are kept but scoped to the forwarded block,
     // and elements the styles hid get an inline display:none so they stay hidden where the styles are not applied.
+    // Both modes drop active content: scripts, frames, forms, SVG and MathML, event handlers, links and sources with a
+    // scheme that runs code or carries a document (javascript, vbscript, livescript, data, blob, about), and CSS that
+    // runs code or loads such a URL.
     enum Mode: Sendable { case reply, forward }
 
-    static let droppedWithContent: Set<String> = ["head", "iframe", "object", "embed", "noscript"]
-    static let droppedTags: Set<String> = ["html", "body", "meta", "link", "base", "!doctype"]
+    static let droppedWithContent: Set<String> = [
+        "head", "iframe", "object", "embed", "noscript", "applet", "frameset", "svg", "math", "select", "template", "portal",
+    ]
+    static let droppedTags: Set<String> = [
+        "html", "body", "meta", "link", "base", "!doctype", "form", "input", "button", "textarea", "frame", "keygen",
+    ]
     static let rawText: Set<String> = ["script", "style", "title"]
 
-    static func clean(_ html: String, mode: Mode = .reply) -> String {
+    // Attributes whose value is a URL the browser loads or follows
+    static let urlAttributes: Set<String> = [
+        "href", "src", "action", "background", "poster", "cite", "longdesc", "lowsrc", "dynsrc", "data", "codebase",
+    ]
+    // URL attributes that load a picture. A cid: link (`<a href>`) loads nothing, so it is left alone
+    static let pictureAttributes: Set<String> = ["src", "background", "poster", "lowsrc", "dynsrc"]
+    // Attributes that only matter for active content; dropped whatever their value
+    static let activeAttributes: Set<String> = ["formaction", "xlink:href", "srcdoc"]
+
+    // The scope class wraps forwarded styles. Why: the reader reserves `oh-` names and drops every rule that uses one,
+    // so a forward read in OpenHuman would lose all its styles under an `oh-` class
+    static let scopePrefix = "fwd-"
+
+    // inlineContentIDs: the Content-IDs whose parts travel with a forward. When given, a forward turns a cid: picture
+    // without a part into its alt text, as a reply does for every cid: picture. nil keeps every cid: reference.
+    static func clean(_ html: String, mode: Mode = .reply, inlineContentIDs: Set<String>? = nil) -> String {
         let chars = Array(html.unicodeScalars)
+        let known: Set<String>? = mode == .reply ? [] : inlineContentIDs.map { Set($0.map(QuoteURL.contentID)) }
+        let carried: (String) -> Bool = { id in known.map { $0.contains(QuoteURL.contentID(id)) } ?? true }
         let sheet = QuoteStyleSheet(css: html.range(of: "<style", options: .caseInsensitive) == nil ? [] : styles(chars))
         var out = String.UnicodeScalarView()
         var scanner = TagScanner(chars: chars)
-        var skipUntil: String?
+        var skip: (name: String, depth: Int)?
         var hidden = HiddenRegion()
         while let token = scanner.next() {
             switch token {
             case .text(let range):
-                if skipUntil == nil, !hidden.isActive { out.append(contentsOf: chars[range]) }
+                if skip == nil, !hidden.isActive { out.append(contentsOf: chars[range]) }
             case .raw:
                 continue
             case .invalid:
-                if skipUntil == nil, !hidden.isActive { out.append(contentsOf: "&lt;".unicodeScalars) }
+                if skip == nil, !hidden.isActive { out.append(contentsOf: "&lt;".unicodeScalars) }
             case let .tag(name, closing, selfClosing, rest):
-                if let waiting = skipUntil {
-                    if closing && name == waiting { skipUntil = nil }
+                if let waiting = skip {
+                    if name == waiting.name, !selfClosing {
+                        let depth = waiting.depth + (closing ? -1 : 1)
+                        skip = depth == 0 ? nil : (name: waiting.name, depth: depth)
+                    }
                     continue
                 }
                 if hidden.isActive {
@@ -36,7 +63,8 @@ enum HTMLQuote {
                 }
                 if rawText.contains(name) || droppedTags.contains(name) { continue }
                 if droppedWithContent.contains(name) {
-                    if !closing && !selfClosing { skipUntil = name }
+                    // Why: a void element such as <embed> has no end tag, so waiting for one would drop the rest
+                    if !closing && !selfClosing && !HiddenMarkup.voidElements.contains(name) { skip = (name: name, depth: 1) }
                     continue
                 }
                 if closing { out.append(contentsOf: "</\(name)>".unicodeScalars); continue }
@@ -48,13 +76,13 @@ enum HTMLQuote {
                     continue
                 }
                 if styleHidden { hideInline(&attrs) }
-                out.append(contentsOf: rewrite(name: name, attrs: attrs, mode: mode).unicodeScalars)
+                out.append(contentsOf: rewrite(name: name, attrs: attrs, mode: mode, carried: carried).unicodeScalars)
             }
         }
         let body = String(out)
         guard mode == .forward else { return body }
-        let scope = "oh-fwd-" + hash(html)
-        let css = sheet.scoped(to: "." + scope)
+        let scope = scopePrefix + hash(html)
+        let css = sheet.scoped(to: "." + scope, carried: carried)
         guard !css.isEmpty else { return body }
         return "<div class=\"\(scope)\"><style>\(css)</style>" + body + "</div>"
     }
@@ -74,7 +102,8 @@ enum HTMLQuote {
             case let .tag(name, closing, selfClosing, _):
                 if let waiting = skipUntil {
                     if closing && name == waiting { skipUntil = nil }
-                } else if !closing, !selfClosing, name != "head", droppedWithContent.contains(name) {
+                } else if !closing, !selfClosing, name != "head", droppedWithContent.contains(name),
+                          !HiddenMarkup.voidElements.contains(name) {
                     skipUntil = name
                 }
             case .text, .invalid:
@@ -93,12 +122,37 @@ enum HTMLQuote {
         attrs[index].value = existing.isEmpty || existing.hasSuffix(";") ? existing + "display:none" : existing + ";display:none"
     }
 
-    private static func rewrite(name: String, attrs input: [(name: String, value: String?)], mode: Mode) -> String {
+    private static func rewrite(name: String, attrs input: [(name: String, value: String?)], mode: Mode,
+                                carried: (String) -> Bool) -> String {
         var attrs = input
-        attrs.removeAll { $0.name.hasPrefix("on") }
-        attrs.removeAll { ["href", "src", "action", "formaction", "xlink:href"].contains($0.name) && isScript($0.value) }
+        attrs.removeAll { $0.name.hasPrefix("on") || activeAttributes.contains($0.name) }
+        let pictureData = name == "img" || name == "source" || name == "video" || name == "audio"
+        attrs.removeAll { attr in
+            guard let value = attr.value else { return false }
+            if urlAttributes.contains(attr.name) { return !QuoteURL.isSafe(value, imageData: pictureData && attr.name == "src") }
+            if attr.name == "srcset" { return !QuoteURL.isSafeSourceSet(value) }
+            return false
+        }
+        // A picture whose source was removed would show as an empty broken-image box
+        if name == "img", input.contains(where: { $0.name == "src" && $0.value != nil }),
+           !attrs.contains(where: { $0.name == "src" && $0.value != nil }) {
+            return altText(attrs)
+        }
+        // A cid: picture whose part does not travel with the message would show as a broken image
+        if name == "img", let src = attrs.last(where: { $0.name == "src" })?.value, let id = QuoteURL.cid(src), !carried(id) {
+            return altText(attrs)
+        }
+        attrs.removeAll { attr in
+            guard pictureAttributes.contains(attr.name), let value = attr.value, let id = QuoteURL.cid(value) else {
+                return false
+            }
+            return !carried(id)
+        }
+        for index in attrs.indices where attrs[index].name == "style" {
+            attrs[index].value = attrs[index].value.map { QuoteCSS.safeDeclarations($0, carried: carried) }
+        }
         if mode == .reply {
-            if name == "img", let src = attrs.last(where: { $0.name == "src" })?.value, isRemote(src) || isCID(src) {
+            if name == "img", let src = attrs.last(where: { $0.name == "src" })?.value, isRemote(src) {
                 return altText(attrs)
             }
             if name == "img" || name == "input" || name == "video" || name == "audio" || name == "source" {
@@ -140,20 +194,19 @@ enum HTMLQuote {
         return false
     }
 
-    private static func isCID(_ v: String) -> Bool {
-        v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("cid:")
-    }
-
+    // A picture source the recipient's client would fetch from somewhere: any scheme but cid: and data: counts, since
+    // file://host and smb: load from a server too
     private static func isRemote(_ v: String?) -> Bool {
-        guard let v = v?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
-        return v.hasPrefix("http:") || v.hasPrefix("https:") || v.hasPrefix("//") || v.hasPrefix("ftp:")
-            || v.contains(" http") || v.contains(",http")
-    }
-
-    private static func isScript(_ v: String?) -> Bool {
-        guard let v else { return false }
-        let compact = String(v.lowercased().unicodeScalars.filter { !$0.properties.isWhitespace && $0.value >= 0x20 })
-        return compact.hasPrefix("javascript:") || compact.hasPrefix("vbscript:")
+        guard let raw = v else { return false }
+        let v = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if v.hasPrefix("http:") || v.hasPrefix("https:") || v.hasPrefix("//") || v.hasPrefix("ftp:")
+            || v.contains(" http") || v.contains(",http") {
+            return true
+        }
+        let url = QuoteURL.normalized(raw)
+        if url.hasPrefix("//") { return true }
+        guard let scheme = QuoteURL.scheme(url) else { return false }
+        return scheme != "cid" && scheme != "data"
     }
 
     // FNV-1a, so the scope class of a given message is stable across runs
@@ -343,8 +396,11 @@ struct QuoteStyleSheet {
         return !inline.contains { $0.property == "display" && $0.value != "none" }
     }
 
-    func scoped(to scope: String) -> String {
-        sources.map { Self.scope(Self.items(Self.stripComments($0)), to: scope) }.filter { !$0.isEmpty }.joined(separator: "\n")
+    // Rules and declarations that run code or load a URL the quote does not allow, or a cid: part that does not
+    // travel with the message, are dropped
+    func scoped(to scope: String, carried: (String) -> Bool = { _ in true }) -> String {
+        sources.map { Self.scope(Self.items(Self.stripComments($0)), to: scope, carried: carried) }
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     private static let keptAtRules: Set<String> = [
@@ -352,23 +408,26 @@ struct QuoteStyleSheet {
     ]
     private static let nestedAtRules: Set<String> = ["media", "supports", "container", "layer"]
 
-    private static func scope(_ items: [Item], to scope: String) -> String {
+    private static func scope(_ items: [Item], to scope: String, carried: (String) -> Bool) -> String {
         var out: [String] = []
         for case let .block(atName, prelude, body) in items {
             if let atName {
                 if nestedAtRules.contains(atName) {
-                    let inner = Self.scope(Self.items(body), to: scope)
+                    guard !QuoteCSS.isUnsafe(prelude, carried: carried) else { continue }
+                    let inner = Self.scope(Self.items(body), to: scope, carried: carried)
                     if !inner.isEmpty { out.append("@\(atName)\(prelude.dropFirst(atName.count + 1)){\(inner)}") }
-                } else if keptAtRules.contains(atName) {
+                } else if keptAtRules.contains(atName), !QuoteCSS.isUnsafe(prelude + "{" + body + "}", carried: carried) {
                     out.append(prelude + "{" + body + "}")
                 }
                 continue
             }
+            guard !QuoteCSS.isUnsafe(prelude, carried: carried) else { continue }
             let selectors = HiddenMarkup.splitTopLevel(prelude, separator: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                 .map { scopeSelector($0, scope) }
             guard !selectors.isEmpty else { continue }
-            out.append(selectors.joined(separator: ", ") + "{" + body + "}")
+            let declarations = QuoteCSS.safeDeclarations(body, carried: carried, entities: false)
+            out.append(selectors.joined(separator: ", ") + "{" + declarations + "}")
         }
         return out.joined(separator: "\n")
     }
@@ -511,4 +570,184 @@ struct QuoteStyleSheet {
         }
         return items
     }
+}
+
+// The URL checks of a quote. A value is read as a browser reads it: character references decoded, and whitespace and
+// control characters (which browsers strip from a scheme) removed, so `java&#x09;script:` and `&#106;avascript:` are
+// seen as `javascript:`.
+// Why a deny list: the quote goes to recipients whose clients follow links such as webcal:, sms:, notes: or ms-word:,
+// and dropping those targets loses working links. Only schemes that run code or carry a whole document are blocked.
+// The reader's own URL policy is separate and unchanged.
+enum QuoteURL {
+    static let blockedSchemes: Set<String> = ["javascript", "vbscript", "livescript", "data", "blob", "about"]
+    static let imageDataTypes = ["data:image/png", "data:image/jpeg", "data:image/jpg", "data:image/gif", "data:image/webp",
+                                 "data:image/bmp"]
+
+    // A URL with no scheme (relative, `#fragment`, `//host`) or one that is not blocked. imageData also allows a
+    // raster picture in a data: URL, for an <img> source
+    static func isSafe(_ value: String, imageData: Bool = false) -> Bool {
+        let url = normalized(value)
+        guard let scheme = scheme(url) else { return true }
+        if !blockedSchemes.contains(scheme) { return true }
+        return imageData && scheme == "data" && imageDataTypes.contains { url.hasPrefix($0 + ";") || url.hasPrefix($0 + ",") }
+    }
+
+    // Each candidate of a srcset is a URL followed by an optional size
+    static func isSafeSourceSet(_ value: String) -> Bool {
+        let decoded = QuoteText.decodeReferences(value)
+        return HiddenMarkup.splitTopLevel(decoded, separator: ",").allSatisfy { candidate in
+            let url = candidate.trimmingCharacters(in: .whitespacesAndNewlines).prefix { !$0.isWhitespace }
+            return isSafe(String(url), imageData: true)
+        }
+    }
+
+    // The Content-ID a `cid:` URL points at, or nil for any other URL
+    static func cid(_ value: String) -> String? {
+        let url = QuoteText.decodeReferences(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard url.lowercased().hasPrefix("cid:") else { return nil }
+        return contentID(String(url.dropFirst(4)))
+    }
+
+    // A Content-ID as the forward attaches it: percent-decoded, without angle brackets, lowercased
+    static func contentID(_ id: String) -> String {
+        let decoded = id.removingPercentEncoding ?? id
+        return decoded.trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\r\n")).lowercased()
+    }
+
+    static func normalized(_ value: String) -> String {
+        String(QuoteText.decodeReferences(value).lowercased().unicodeScalars.filter {
+            !$0.properties.isWhitespace && $0.value >= 0x20 && $0.value != 0x7F
+        })
+    }
+
+    static func scheme(_ url: String) -> String? {
+        guard let end = url.firstIndex(where: { $0 == ":" || $0 == "/" || $0 == "?" || $0 == "#" }), url[end] == ":" else {
+            return nil
+        }
+        return String(url[..<end])
+    }
+}
+
+// The CSS checks of a quote: expressions, bindings, imports and URLs the quote does not allow
+enum QuoteCSS {
+    private static let activeNeedles = [
+        "expression(", "-moz-binding", "behavior:", "behaviour:", "@import", "javascript:", "vbscript:", "livescript:",
+        "data:text/html", "data:image/svg", "data:application",
+    ]
+
+    // A style attribute (entities: true, its character references decoded first) or a rule body with every unsafe
+    // declaration removed. A style with none is returned unchanged
+    static func safeDeclarations(_ style: String, carried: (String) -> Bool, entities: Bool = true) -> String {
+        guard isUnsafe(style, carried: carried, entities: entities) else { return style }
+        let text = entities ? QuoteText.decodeReferences(style) : style
+        let kept = HiddenMarkup.splitTopLevel(text, separator: ";").filter {
+            !isUnsafe($0, carried: carried, entities: false)
+        }
+        let joined = kept.joined(separator: ";")
+        return entities ? joined.replacingOccurrences(of: "&", with: "&amp;") : joined
+    }
+
+    static func isUnsafe(_ css: String, carried: (String) -> Bool, entities: Bool = false) -> Bool {
+        let text = unescaped(entities ? QuoteText.decodeReferences(css) : css)
+        let compact = String(text.lowercased().unicodeScalars.filter {
+            !$0.properties.isWhitespace && $0.value >= 0x20 && $0.value != 0x7F
+        })
+        if activeNeedles.contains(where: { compact.contains($0) }) { return true }
+        var search = compact.startIndex..<compact.endIndex
+        while let open = compact.range(of: "url(", range: search) {
+            var arg = compact[open.upperBound...].prefix { $0 != ")" }
+            if let quote = arg.first, quote == "\"" || quote == "'" {
+                arg = arg.dropFirst()
+                if arg.last == quote { arg = arg.dropLast() }
+            }
+            let url = String(arg)
+            // Why: newsletters embed web fonts as data: URLs; a font cannot run code
+            if !QuoteURL.isSafe(url, imageData: true) && !url.hasPrefix("data:font/") { return true }
+            if let id = QuoteURL.cid(url), !carried(id) { return true }
+            search = open.upperBound..<compact.endIndex
+        }
+        return false
+    }
+
+    // CSS escapes undone (`\6a` and `\j` are both `j`) and comments removed, as a browser reads them
+    private static func unescaped(_ css: String) -> String {
+        guard css.contains("\\") || css.contains("/*") else { return css }
+        let c = Array(css.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        while i < c.count {
+            if c[i] == "/", i + 1 < c.count, c[i + 1] == "*" {
+                var j = i + 2
+                while j + 1 < c.count, !(c[j] == "*" && c[j + 1] == "/") { j += 1 }
+                i = min(c.count, j + 2)
+                continue
+            }
+            guard c[i] == "\\", i + 1 < c.count else { out.append(c[i]); i += 1; continue }
+            var j = i + 1
+            var hex = ""
+            while j < c.count, hex.count < 6, c[j].properties.isASCIIHexDigit { hex.unicodeScalars.append(c[j]); j += 1 }
+            if hex.isEmpty {
+                out.append(c[i + 1])
+                i += 2
+                continue
+            }
+            if j < c.count, c[j].properties.isWhitespace { j += 1 }
+            out.append(UInt32(hex, radix: 16).flatMap { Unicode.Scalar($0) } ?? "\u{FFFD}")
+            i = j
+        }
+        return String(out)
+    }
+}
+
+enum QuoteText {
+    // Numeric references (with or without the closing semicolon) and named ones, including the HTML 5 names that
+    // spell URL punctuation
+    static func decodeReferences(_ s: String) -> String {
+        guard s.contains("&") else { return s }
+        let c = Array(s.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        while i < c.count {
+            guard c[i] == "&" else { out.append(c[i]); i += 1; continue }
+            var j = i + 1
+            if j < c.count, c[j] == "#" {
+                j += 1
+                let hex = j < c.count && (c[j] == "x" || c[j] == "X")
+                if hex { j += 1 }
+                var digits = ""
+                while j < c.count, digits.count < 10,
+                      hex ? c[j].properties.isASCIIHexDigit : (0x30...0x39).contains(c[j].value) {
+                    digits.unicodeScalars.append(c[j])
+                    j += 1
+                }
+                if !digits.isEmpty {
+                    let value = UInt32(digits, radix: hex ? 16 : 10).flatMap { Unicode.Scalar($0) } ?? "\u{FFFD}"
+                    out.append(value)
+                    if j < c.count, c[j] == ";" { j += 1 }
+                    i = j
+                    continue
+                }
+            } else {
+                var name = ""
+                while j < c.count, name.count < 32, c[j].isASCII,
+                      c[j].properties.isAlphabetic || c[j].properties.numericType != nil {
+                    name.unicodeScalars.append(c[j])
+                    j += 1
+                }
+                if j < c.count, c[j] == ";", let decoded = namedURLPunctuation[name] ?? HTMLText.entity(name) {
+                    out.append(contentsOf: decoded.unicodeScalars)
+                    i = j + 1
+                    continue
+                }
+            }
+            out.append(c[i])
+            i += 1
+        }
+        return String(out)
+    }
+
+    private static let namedURLPunctuation: [String: String] = [
+        "colon": ":", "Tab": "\t", "NewLine": "\n", "sol": "/", "quest": "?", "num": "#", "lpar": "(", "rpar": ")",
+        "period": ".", "comma": ",", "semi": ";", "excl": "!", "bsol": "\\",
+    ]
 }

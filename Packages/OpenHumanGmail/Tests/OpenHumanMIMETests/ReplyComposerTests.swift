@@ -164,7 +164,7 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
         let s = skeleton(context(html: html, text: nil), .forward)
         let q = s.quotedHTML
         #expect(q.contains("<img src=\"https://cdn.example/logo.png\" alt=\"Logo\">") && q.contains("<img src=\"cid:chart@x\">"))
-        let marker = try #require(q.range(of: "<div class=\"oh-fwd-"))
+        let marker = try #require(q.range(of: "<div class=\"fwd-"), "the scope class is not one the reader reserves (oh-)")
         let scope = "." + q[q.index(after: q.index(marker.lowerBound, offsetBy: 11))...].prefix { $0 != "\"" }
         let open = try #require(q.range(of: "<style>"))
         let close = try #require(q.range(of: "</style>"))
@@ -179,7 +179,115 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
         #expect(s.quotedText.contains("Hi") && !s.quotedText.contains("Mobile") && !s.quotedText.contains("background"))
         #expect(skeleton(context(html: html, text: nil), .forward).quotedHTML == q)
         let plain = skeleton(context(html: "<p>No styles</p>", text: nil), .forward).quotedHTML
-        #expect(!plain.contains("oh-fwd-") && plain.contains("<p>No styles</p>"))
+        #expect(!plain.contains("fwd-") && plain.contains("<p>No styles</p>"))
+    }
+
+    @Test func quotesDropActiveContent() {
+        let html = """
+            <p>Start</p><a href="java&#x09;script:alert(1)">tab link</a> <a href="&#106;avascript:alert(1)">entity link</a>
+            <a href="&#x6A&#x61vascript&colon;alert(1)">named link</a> <a href="data:text/html;base64,PHA+">data link</a>
+            <a href="mailto:ann@example.com">mail</a> <a href="https://example.com/ok">web</a> <a href="#top">top</a>
+            <img src="jav&#x0A;ascript:alert(1)" alt="bad picture"><img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg picture">
+            <img src="data:image/png;base64,AAAA" alt="png"><table background="vbscript:x"><tr><td>Cell</td></tr></table>
+            <svg onload="x()"><svg><text>svg text</text></svg><a xlink:href="https://example.com/svg">svg link</a></svg>
+            <math><mtext>math text</mtext></math><form action="https://example.com/post"><input name="pw">
+            <button formaction="https://example.com/b">Send it</button><select><option>Option text</option></select>
+            <textarea>Typed text</textarea></form>
+            <div style="color:red;background:url(&quot;javascript:alert(1)&quot;);width:e\\78pression(1);-moz-binding:url(x)">Styled</div>
+            <embed src="x.swf"><p>After embed</p>
+            """
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            let lower = q.lowercased()
+            for forbidden in ["javascript", "&#106;", "&#x6a", "data:text/html", "data:image/svg", "vbscript", "<svg", "svg text",
+                              "<math", "math text", "<form", "<input", "<button", "formaction", "<select", "option text",
+                              "<textarea", "<embed", "xlink:href", "e\\78pression", "-moz-binding", "x.swf"] {
+                #expect(!lower.contains(forbidden), "\(mode): \(forbidden) in \(q)")
+            }
+            for kept in ["Start", "tab link", "entity link", "named link", "data link", "href=\"mailto:ann@example.com\"",
+                         "href=\"https://example.com/ok\"", "href=\"#top\"", "<img src=\"data:image/png;base64,AAAA\" alt=\"png\">",
+                         "Cell", "Send it", "Typed text", "style=\"color:red\"", "Styled", "After embed"] {
+                #expect(q.contains(kept), "\(mode): \(kept) missing from \(q)")
+            }
+        }
+    }
+
+    @Test func quotesKeepLinkSchemesRecipientsCanFollow() {
+        let targets = [
+            "webcal://cal.example.com/team.ics", "ftp://files.example.com/a.zip", "sms:+15550100", "sip:ann@example.com",
+            "notes://server/db.nsf", "file://server/share/plan.docx", "ms-word:ofe|u|https://example.com/a.docx",
+            "tel:+15550100", "mailto:ann@example.com", "cid:file@x", "https://example.com/ok",
+        ]
+        let html = targets.enumerated().map { "<a href=\"\($0.element)\">link \($0.offset)</a>" }.joined(separator: " ")
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            for target in targets {
+                #expect(q.contains("href=\"" + target + "\""), "\(mode): \(target) missing from \(q)")
+            }
+        }
+    }
+
+    @Test func quotesDropLinkSchemesThatRunCode() {
+        let bad = [
+            "javascript:alert(1)", "  JaVaScRiPt:alert(1)", "vbscript:msgbox", "VBSCRIPT&colon;msgbox", "livescript:x",
+            "live&Tab;script:x", "data:text/html,x", "&#100ata:text/html,x", "data:image/png;base64,AAAA",
+            "blob:https://example.com/1", "&#x62;lob:https://example.com/1", "about:blank", "a&#x0D;bout:blank",
+        ]
+        let html = bad.enumerated().map { "<a href=\"\($0.element)\">link \($0.offset)</a>" }.joined(separator: " ")
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            #expect(!q.contains("href="), "\(mode): \(q)")
+            for index in bad.indices {
+                #expect(q.contains("link \(index)"), "\(mode): link \(index) text missing from \(q)")
+            }
+        }
+    }
+
+    @Test func aPictureWhoseSourceIsDroppedBecomesItsAltText() {
+        var html = "<p>Before</p><img src=\"blob:https://example.com/1\" alt=\"Diagram\" width=\"300\" height=\"200\">"
+        html += "<img src=\"jav&#x09;ascript:x\" width=\"1\"><img src=\"data:image/svg+xml;base64,PHN2Zz4=\" alt=\"Vector\">"
+        html += "<img src=\"data:image/png;base64,AAAA\" alt=\"png\"><p>After</p>"
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            #expect(q.contains("Diagram") && q.contains("Vector") && q.contains("Before") && q.contains("After"), "\(mode): \(q)")
+            #expect(!q.contains("width=") && !q.contains("height=") && !q.contains("<img alt"), "\(mode): \(q)")
+            #expect(q.contains("<img src=\"data:image/png;base64,AAAA\" alt=\"png\">"), "\(mode): \(q)")
+        }
+        let share = "<img src=\"file://server/share/chart.png\" alt=\"Chart\"><img src=\"notes://server/x.png\" alt=\"Note\">"
+        let reply = skeleton(context(html: share, text: nil), .reply).quotedHTML
+        #expect(reply.contains("Chart") && reply.contains("Note") && !reply.contains("<img"), "a reply loads nothing: \(reply)")
+    }
+
+    @Test func forwardedStylesDropDeclarationsThatRunCode() throws {
+        let html = """
+            <html><head><style>.a{color:red;background:url(javascript:alert(1))} .b{width:expression(alert(1))}
+            .c{behavior:url(x.htc)} @font-face{font-family:Mono;src:url(data:font/woff2;base64,AAAA)}
+            @font-face{font-family:Bad;src:url(javascript:x)} a[href^="javascript:"]{color:blue}</style></head>
+            <body><p class="a">Styled</p></body></html>
+            """
+        let q = skeleton(context(html: html, text: nil), .forward).quotedHTML
+        let open = try #require(q.range(of: "<style>"))
+        let close = try #require(q.range(of: "</style>"))
+        let css = String(q[open.upperBound..<close.lowerBound])
+        #expect(css.contains(" .a{color:red}") && css.contains("font-family:Mono"), "\(css)")
+        for forbidden in ["javascript", "expression", "behavior", "Bad", "color:blue"] {
+            #expect(!css.contains(forbidden), "\(forbidden) in \(css)")
+        }
+    }
+
+    @Test func aForwardTurnsACidPictureWithoutAPartIntoItsAltText() {
+        var html = "<p>Pictures</p><img src=\"cid:logo@x\" alt=\"Logo\"><img src=\"cid:GONE@x\" alt=\"Gone picture\">"
+        html += "<table background=\"cid:gone@x\"><tr><td style=\"color:red;background:url(cid:gone@x)\">Cell</td></tr></table>"
+        html += "<a href=\"cid:file@x\">The file</a>"
+        var c = context(html: html, text: nil)
+        c.inlineContentIDs = ["<logo@x>"]
+        let q = skeleton(c, .forward).quotedHTML
+        #expect(q.contains("<img src=\"cid:logo@x\" alt=\"Logo\">") && q.contains("Gone picture"))
+        #expect(!q.lowercased().contains("cid:gone@x") && q.contains("<td style=\"color:red\">"), "\(q)")
+        #expect(q.contains("href=\"cid:file@x\""), "a link loads nothing and stays")
+        c.inlineContentIDs = nil
+        let unknown = skeleton(c, .forward).quotedHTML
+        #expect(unknown.contains("cid:GONE@x") && unknown.contains("cid:logo@x"), "without the parts, every reference stays")
     }
 
     @Test func scopedSelectorsStayInsideTheBlock() {

@@ -316,6 +316,82 @@ enum Fixture {
         #expect(throws: MIMEError.tooLarge(bytes: RFC822.maxInputBytes + 1)) { try MIMEParser.parse(rfc822: tooBig) }
     }
 
+    @Test func rawEightBitHeaderBytesReadAsWindows1252() throws {
+        var raw = Data("Subject: ".utf8)
+        raw.append(0x93)
+        raw.append(Data("Quoted".utf8))
+        raw.append(0x94)
+        raw.append(Data(" subject ".utf8))
+        raw.append(0x96)
+        raw.append(Data(" test\r\nFrom: Ann <ann@example.com>\r\n\r\nBody.".utf8))
+        let m = try MIMEParser.parse(rfc822: raw)
+        #expect(m.subject == "\u{201C}Quoted\u{201D} subject \u{2013} test")
+        let utf8 = try MIMEParser.parse(rfc822: Data("Subject: Caf\u{E9} \u{2013} ok\r\n\r\nBody.".utf8))
+        #expect(utf8.subject == "Caf\u{E9} \u{2013} ok", "UTF-8 header bytes stay UTF-8")
+    }
+
+    @Test func reportSectionsGetDefaultNames() throws {
+        let raw = """
+            Subject: Delivery Status Notification
+            Content-Type: multipart/report; report-type=delivery-status; boundary="r"
+
+            --r
+            Content-Type: text/plain; charset=us-ascii
+
+            Delivery failed.
+            --r
+            Content-Type: message/delivery-status
+
+            Reporting-MTA: dns; mx.example.net
+            --r
+            Content-Type: text/rfc822-headers
+            Content-Disposition: attachment
+
+            Subject: Original
+            --r--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.textBody == "Delivery failed.")
+        #expect(m.attachments.map(\.filename) == ["delivery-status.txt", "headers.txt"])
+    }
+
+    @Test func encryptedPartsAreListedAsFiles() throws {
+        let raw = """
+            Subject: Secret
+            Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="e"
+
+            --e
+            Content-Type: application/pgp-encrypted
+
+            Version: 1
+            --e
+            Content-Type: application/octet-stream
+
+            -----BEGIN PGP MESSAGE-----
+            c3ludGhldGlj
+            -----END PGP MESSAGE-----
+            --e--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == nil && m.textBody == nil && m.warnings.contains("encrypted message"))
+        #expect(m.attachments.map(\.filename) == ["encrypted.asc"], "the control part is not a file")
+        #expect(m.attachments.map(\.mimeType) == ["application/octet-stream"] && m.attachments.allSatisfy { !$0.isInline })
+        let data = m.attachments.first?.inlineData ?? Data()
+        #expect(String(decoding: data, as: UTF8.self).contains("BEGIN PGP MESSAGE"))
+    }
+
+    @Test func flowedTextJoinedIntoHTMLIsDecoded() throws {
+        let raw = [
+            "Subject: Flowed", "Content-Type: multipart/mixed; boundary=\"f\"", "", "--f",
+            "Content-Type: text/html; charset=utf-8", "", "<p>First part.</p>", "--f",
+            "Content-Type: text/plain; charset=utf-8; format=flowed", "", "This line was wrapped ", " by the sender.", "--f--",
+        ].joined(separator: "\r\n")
+        let m = try MIMEParser.parse(rfc822: Data(raw.utf8))
+        let html = m.htmlBody ?? ""
+        #expect(html.hasPrefix("<p>First part.</p><hr>"), "\(html)")
+        #expect(html.contains("This line was wrapped by the sender."), "soft break and space-stuffing removed: \(html)")
+    }
+
     @Test func badCharsetsNeverCrash() throws {
         for label in ["x-bogus", "\"\"", "utf-7", "UTF-16", "iso-2022-jp", "euc-kr", "💥", String(repeating: "a", count: 10_000)] {
             let raw = "Subject: s\r\nContent-Type: text/plain; charset=\(label)\r\n\r\n" + "bytes \u{FF}\u{FE}"

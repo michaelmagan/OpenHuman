@@ -120,10 +120,11 @@ enum RFC822 {
         return (fields, end)
     }
 
+    // Raw 8-bit header bytes that are not UTF-8 are read as windows-1252, as browsers read Latin-1, so curly quotes
+    // and dashes from Western mailers do not become C1 control characters
     static func string(_ bytes: [UInt8]) -> String {
         if let s = String(bytes: bytes, encoding: .utf8) { return s }
-        if let latin = String(bytes: bytes, encoding: .isoLatin1) { return latin }
-        return String(String.UnicodeScalarView(bytes.map { Unicode.Scalar($0) }))
+        return CharsetDecoder.windows1252(Data(bytes))
     }
 
     static func value(_ fields: [MIMEHeaderField], _ name: String) -> String? {
