@@ -41,21 +41,52 @@ public enum PastedImage {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return original }
         // A JPEG re-encoded only to drop its metadata stays a JPEG
         let photo = (isJPEG && !scales) || (width * height > photoPixelCount && isOpaque(image) && !looksDrawn(image))
-        guard let encoded = photo ? jpeg(image) : png(image) else { return original }
+        let density = density(properties, longest: longest, image: image)
+        guard let encoded = photo ? jpeg(image, density: density) : png(image, density: density) else { return original }
         if !scales, !personal, encoded.count >= data.count { return original }
         return Prepared(data: encoded, fileExtension: photo ? "jpg" : "png")
     }
 
-    // EXIF fields an encoder writes about the bitmap itself; any other field (dates, camera, lens, serial numbers,
-    // owner, comments) describes the person or the device
-    static let bitmapExifKeys = Set([
-        kCGImagePropertyExifColorSpace, kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension,
-        kCGImagePropertyExifVersion, kCGImagePropertyExifFlashPixVersion, kCGImagePropertyExifComponentsConfiguration,
-    ].map { $0 as String })
+    // Why: a retina screenshot is 144 DPI, and the composer sizes a picture in points from its DPI; written without it,
+    // the picture would show and go out at twice its size. A scaled picture keeps its size in points, never below
+    // 72 DPI, the size a picture without DPI already gets
+    static func density(_ properties: [CFString: Any], longest: Int, image: CGImage) -> [CFString: Any] {
+        guard var dpiWidth = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue,
+              var dpiHeight = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue,
+              dpiWidth > standardDPI || dpiHeight > standardDPI else { return [:] }
+        // Orientations 5 to 8 turn the picture a quarter, so its axes swap
+        if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, (5...8).contains(orientation) {
+            swap(&dpiWidth, &dpiHeight)
+        }
+        let scale = Double(max(image.width, image.height)) / Double(longest)
+        return [kCGImagePropertyDPIWidth: max(dpiWidth * scale, standardDPI),
+                kCGImagePropertyDPIHeight: max(dpiHeight * scale, standardDPI)]
+    }
+
+    static let standardDPI = 72.0
+
+    // Only what places the person or identifies them or their device: where, when, which camera or lens, serial
+    // numbers, owner and maker notes. Fields that describe the bitmap or a screenshot ("Screenshot" as the user comment)
+    // keep the original bytes
+    static let personalExifKeys = [
+        kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized, kCGImagePropertyExifSubsecTimeOriginal,
+        kCGImagePropertyExifSubsecTimeDigitized, kCGImagePropertyExifOffsetTimeOriginal,
+        kCGImagePropertyExifOffsetTimeDigitized, kCGImagePropertyExifCameraOwnerName, kCGImagePropertyExifBodySerialNumber,
+        kCGImagePropertyExifLensMake, kCGImagePropertyExifLensModel, kCGImagePropertyExifLensSerialNumber,
+        kCGImagePropertyExifMakerNote,
+    ].map { $0 as String }
+    static let personalExifAuxKeys = [
+        kCGImagePropertyExifAuxSerialNumber, kCGImagePropertyExifAuxLensSerialNumber, kCGImagePropertyExifAuxOwnerName,
+        kCGImagePropertyExifAuxLensModel,
+    ].map { $0 as String }
     static let personalTIFFKeys = [
-        kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFSoftware, kCGImagePropertyTIFFArtist,
-        kCGImagePropertyTIFFCopyright, kCGImagePropertyTIFFDateTime, kCGImagePropertyTIFFHostComputer,
-        kCGImagePropertyTIFFImageDescription,
+        kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFArtist, kCGImagePropertyTIFFDateTime,
+    ].map { $0 as String }
+    static let personalIPTCKeys = [
+        kCGImagePropertyIPTCByline, kCGImagePropertyIPTCCreatorContactInfo, kCGImagePropertyIPTCDateCreated,
+        kCGImagePropertyIPTCTimeCreated, kCGImagePropertyIPTCDigitalCreationDate,
+        kCGImagePropertyIPTCDigitalCreationTime, kCGImagePropertyIPTCCity, kCGImagePropertyIPTCSubLocation,
+        kCGImagePropertyIPTCProvinceState, kCGImagePropertyIPTCCountryPrimaryLocationName,
     ].map { $0 as String }
 
     // Why: a phone photo carries where and when it was taken and the device it came from, and the recipient would get
@@ -63,16 +94,20 @@ public enum PastedImage {
     static func carriesPersonalMetadata(_ properties: [CFString: Any]) -> Bool {
         if let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any], !gps.isEmpty { return true }
         if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, orientation != 1 { return true }
-        if let iptc = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any], !iptc.isEmpty { return true }
         if let apple = properties[kCGImagePropertyMakerAppleDictionary] as? [CFString: Any], !apple.isEmpty { return true }
         if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any] {
             let orientation = (tiff[kCGImagePropertyTIFFOrientation as String] as? NSNumber)?.intValue
             if let orientation, orientation != 1 { return true }
             if personalTIFFKeys.contains(where: { tiff[$0] != nil }) { return true }
         }
-        if let exif = properties[kCGImagePropertyExifDictionary] as? [String: Any],
-           exif.keys.contains(where: { !bitmapExifKeys.contains($0) }) {
-            return true
+        let keyed: [(CFString, [String])] = [
+            (kCGImagePropertyExifDictionary, personalExifKeys), (kCGImagePropertyExifAuxDictionary, personalExifAuxKeys),
+            (kCGImagePropertyIPTCDictionary, personalIPTCKeys),
+        ]
+        for (dictionary, keys) in keyed {
+            if let fields = properties[dictionary] as? [String: Any], keys.contains(where: { fields[$0] != nil }) {
+                return true
+            }
         }
         return false
     }
@@ -125,7 +160,7 @@ public enum PastedImage {
         return colours.count <= drawnColourLimit || share >= drawnRepeatShare
     }
 
-    static func jpeg(_ image: CGImage) -> Data? {
+    static func jpeg(_ image: CGImage, density: [CFString: Any] = [:]) -> Data? {
         let space = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)
         guard let space,
               let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
@@ -136,11 +171,13 @@ public enum PastedImage {
         context.fill(bounds)
         context.draw(image, in: bounds)
         guard let flat = context.makeImage() else { return nil }
-        return encode(flat, type: .jpeg, properties: [kCGImageDestinationLossyCompressionQuality: jpegQuality])
+        var properties = density
+        properties[kCGImageDestinationLossyCompressionQuality] = jpegQuality
+        return encode(flat, type: .jpeg, properties: properties)
     }
 
-    static func png(_ image: CGImage) -> Data? {
-        encode(image, type: .png, properties: [:])
+    static func png(_ image: CGImage, density: [CFString: Any] = [:]) -> Data? {
+        encode(image, type: .png, properties: density)
     }
 
     static func encode(_ image: CGImage, type: UTType, properties: [CFString: Any]) -> Data? {

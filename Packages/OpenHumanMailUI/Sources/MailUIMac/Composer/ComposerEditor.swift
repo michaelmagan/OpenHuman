@@ -221,7 +221,7 @@ public struct ComposerEditor: NSViewRepresentable {
                 }
                 return true
             }
-            text.onInlineImageFile = { url in session.addInlineImage(file: url) }
+            text.onInlineImageFile = { url in await session.addInlineImage(file: url) }
             text.onInlineImageData = { data, fileExtension in session.addInlineImage(data: data, fileExtension: fileExtension) }
             text.inlineImageKnown = { contentID in session.hasInlineImage(contentID) }
             text.inlineImageProvider = { [weak self] ref in self?.image(ref) }

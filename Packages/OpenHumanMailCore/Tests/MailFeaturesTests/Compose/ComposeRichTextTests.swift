@@ -60,7 +60,7 @@ final class RecordingFormatter: ComposeFormatEditing {
         let originalProperties = CGImageSourceCopyPropertiesAtIndex(originalSource, 0, nil) as? [CFString: Any]
         #expect(originalProperties?[kCGImagePropertyGPSDictionary] != nil, "the fixture carries a location")
 
-        let ref = try #require(session.addInlineImage(file: file))
+        let ref = try #require(await session.addInlineImage(file: file))
         #expect(ref.alt == "Beach", "the alt text still comes from the dropped file's name")
         let part = try #require(session.attachments.first)
         #expect(part.isInline && part.filename == "Beach.jpg")
@@ -100,7 +100,7 @@ final class RecordingFormatter: ComposeFormatEditing {
         let session = try #require(f.compose.openNew(placement: .modal))
         let source = try picture(named: "Chart.png")
         defer { try? FileManager.default.removeItem(at: source.folder) }
-        let ref = try #require(session.addInlineImage(file: source.file))
+        let ref = try #require(await session.addInlineImage(file: source.file))
         session.subject = "Weekly chart"
         session.updateBody(RichTextDocument(blocks: [.paragraph([.text("Numbers below", [])]), .image(ref)]))
 
@@ -129,7 +129,7 @@ final class RecordingFormatter: ComposeFormatEditing {
         let source = try picture(named: "Chart.png")
         defer { try? FileManager.default.removeItem(at: source.folder) }
 
-        let ref = try #require(session.addInlineImage(file: source.file))
+        let ref = try #require(await session.addInlineImage(file: source.file))
         #expect(ref.alt == "Chart" && ref.contentID.hasSuffix("@openhuman"))
         let part = try #require(session.attachments.first)
         #expect(part.isInline && part.contentID == ref.contentID && part.mimeType == "image/png" && part.size == 8)
@@ -185,7 +185,8 @@ final class RecordingFormatter: ComposeFormatEditing {
         await f.loaded()
         let session = try #require(f.compose.openNew(placement: .modal))
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("oh-missing-\(UUID().uuidString).png")
-        #expect(session.addInlineImage(file: missing) == nil)
+        let ref = await session.addInlineImage(file: missing)
+        #expect(ref == nil)
         #expect(session.notice == ComposeSession.Notice(.error, "Couldn't add the image.") && session.attachments.isEmpty)
     }
 

@@ -17,7 +17,9 @@ public final class ComposerTextView: NSTextView {
     var onTypedCaret: ((Int) -> Void)?
     public var pickerKeys: ((PickerKey) -> Bool)?
     public var suggestionKeys: ((InstantReplyModel.Key) -> Bool)?
-    public var onInlineImageFile: ((URL) -> InlineImageRef?)?
+    public var onInlineImageFile: (@MainActor (URL) async -> InlineImageRef?)?
+    // The pictures of the last file drop or paste, prepared off the main actor before they go in
+    var pendingInlineImages: Task<Void, Never>?
     public var onInlineImageData: ((Data, String) -> InlineImageRef?)?
     public var inlineImageKnown: ((String) -> Bool)?
     public var inlineImageProvider: ((InlineImageRef) -> InlineImageContent?)?
@@ -1075,12 +1077,27 @@ public final class ComposerTextView: NSTextView {
         return true
     }
 
+    // Why: a dropped photo is scaled and re-encoded before it goes in, which takes too long for the main actor; the
+    // pictures go in where they were dropped once ready, unless the text changed meanwhile, then at the caret
     func insertFiles(_ urls: [URL]) {
         let pictures = onInlineImageFile == nil ? [] : urls.filter(InlineImages.canInline)
         let files = urls.filter { !pictures.contains($0) }
-        let refs = pictures.compactMap { onInlineImageFile?($0) }
-        if !refs.isEmpty { insertPasted(RichTextDocument(blocks: refs.map { .image($0) })) }
         if !files.isEmpty { onFiles?(files) }
+        guard !pictures.isEmpty else { return }
+        let target = selectedRange()
+        let text = string
+        let previous = pendingInlineImages
+        pendingInlineImages = Task { [weak self] in
+            await previous?.value
+            var refs: [InlineImageRef] = []
+            for url in pictures {
+                guard let add = self?.onInlineImageFile else { return }
+                if let ref = await add(url) { refs.append(ref) }
+            }
+            guard let self, !refs.isEmpty else { return }
+            if string == text { setSelectedRange(target) }
+            insertPasted(RichTextDocument(blocks: refs.map { .image($0) }))
+        }
     }
 
     func readHTML(from board: NSPasteboard) -> Bool {

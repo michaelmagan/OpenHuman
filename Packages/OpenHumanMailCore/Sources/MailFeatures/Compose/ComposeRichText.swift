@@ -119,14 +119,21 @@ extension ComposeSession {
 
     // Why: a dropped photo went out as it was, with where it was taken and the camera's data; it gets the same
     // treatment as a pasted one (scaled, turned upright, metadata dropped). A picture that needs none keeps its bytes
-    public func addInlineImage(file: URL) -> InlineImageRef? {
-        if let data = try? Data(contentsOf: file, options: .mappedIfSafe) {
-            let picture = PastedImage.prepared(data, fileExtension: file.pathExtension)
-            if picture.data != data {
-                return addInlineImage(picture, named: file.deletingPathExtension().lastPathComponent)
-            }
+    public func addInlineImage(file: URL) async -> InlineImageRef? {
+        if let picture = await Self.preparedPicture(file: file) {
+            return addInlineImage(picture, named: file.deletingPathExtension().lastPathComponent)
         }
         return stageInlineImage(file: file)
+    }
+
+    // Why: decoding and re-encoding a photo of many megapixels takes long enough to stall the window, so it runs off the
+    // main actor. Nil when the file cannot be read or needs no change
+    nonisolated static func preparedPicture(file: URL) async -> PastedImage.Prepared? {
+        await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+            let picture = PastedImage.prepared(data, fileExtension: file.pathExtension)
+            return picture.data == data ? nil : picture
+        }.value
     }
 
     private func stageInlineImage(file: URL) -> InlineImageRef? {
