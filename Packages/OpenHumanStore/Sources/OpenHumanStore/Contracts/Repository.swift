@@ -91,6 +91,9 @@ public protocol MailReading: Sendable {
     func operations(account: AccountID?, statuses: Set<OperationStatus>, limit: Int) throws -> [OperationItem]
     func operation(_ id: OperationID) throws -> OperationItem?
     func syncLog(account: AccountID, limit: Int) throws -> [SyncLogEntry]
+    // Messages and threads Gmail keeps failing to return, and those sync gave up on
+    func syncFailedItems(account: AccountID) throws -> [SyncFailedItem]
+    func syncRetiredItems(account: AccountID) throws -> [SyncFailedItem]
 
     func superhumanReminderEmails(account: AccountID, limit: Int) throws -> [SuperhumanReminderEmailItem]
 }

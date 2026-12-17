@@ -50,7 +50,7 @@ extension MailStoreAdapter {
                 lastSyncAt: status?.lastSuccessAt, consecutiveFailures: status?.consecutiveFailures ?? 0,
                 threadCount: allMail?.totalThreads ?? 0, messageCount: messageCount(store, account: item.id),
                 draftCount: counts?.draftsCount ?? 0, pendingOperations: status?.pendingOperations ?? 0,
-                failedOperations: status?.failedOperations ?? 0))
+                failedOperations: status?.failedOperations ?? 0, syncItems: syncItems(store, account: item.id)))
             for run in (try? store.syncLog(account: item.id, limit: 50)) ?? [] {
                 if let code = run.errorCode { tally(code, at: run.finishedAt ?? run.startedAt) }
             }
@@ -74,6 +74,27 @@ extension MailStoreAdapter {
             recentErrors: errors.keys.sorted().map {
                 DiagnosticsSnapshot.ErrorTally(code: $0, count: errors[$0]?.count ?? 0, lastAt: errors[$0]?.lastAt)
             })
+    }
+
+    static let diagnosticsSyncItemLimit = 200
+
+    // Held items first: they are what sync waits on
+    static func syncItems(_ store: any Store, account: AccountID) -> [DiagnosticsSnapshot.SyncItemEntry]? {
+        let failed = (try? store.syncFailedItems(account: account)) ?? []
+        let retired = (try? store.syncRetiredItems(account: account)) ?? []
+        func entry(_ item: SyncFailedItem, _ state: String) -> DiagnosticsSnapshot.SyncItemEntry {
+            DiagnosticsSnapshot.SyncItemEntry(kind: item.kind.rawValue, gmailID: item.gmailID, state: state,
+                                              errorCode: item.errorCode, attempts: item.attempts,
+                                              firstFailedAt: item.firstFailedAt, lastFailedAt: item.lastFailedAt,
+                                              retiredAt: item.retiredAt)
+        }
+        let byDate: (SyncFailedItem, SyncFailedItem) -> Bool = {
+            ($0.lastFailedAt, $0.gmailID) > ($1.lastFailedAt, $1.gmailID)
+        }
+        let entries = failed.filter { !$0.skipped }.sorted(by: byDate).map { entry($0, "held") }
+            + failed.filter(\.skipped).sorted(by: byDate).map { entry($0, "skipped") }
+            + retired.sorted(by: byDate).map { entry($0, "retired") }
+        return entries.isEmpty ? nil : Array(entries.prefix(diagnosticsSyncItemLimit))
     }
 
     static func messageCount(_ store: any Store, account: AccountID) -> Int {

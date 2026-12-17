@@ -184,6 +184,9 @@ public final class StatusModel {
         if code == "owned_elsewhere" {
             return "Another copy of Mail is syncing \(account ?? "this account"). Quit it to sync here."
         }
+        if code == "items_held" {
+            return "Some messages couldn't be loaded. Sync is paused while Mail retries them."
+        }
         if code.hasPrefix("server_") { return "Gmail is having trouble. Retrying." }
         if code == "unauthorized" || code.hasPrefix("forbidden") {
             return "Gmail refused access to \(account ?? "this account"). Retrying."

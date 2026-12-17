@@ -16,6 +16,10 @@ extension AccountSyncer {
     struct FetchHints {
         var threadIDs: [String: String] = [:]
         var historyIDs: [String: HistoryID] = [:]
+        // A history the page saw the message at, for one it did not announce as added (a label change)
+        var seenAt: [String: HistoryID] = [:]
+
+        func seen(_ id: String) -> HistoryID? { historyIDs[id] ?? seenAt[id] }
     }
 
     func needingFetch(_ stubs: [GmailThread]) throws -> [String] {
@@ -28,10 +32,9 @@ extension AccountSyncer {
                           tombstone: HistoryID) async throws -> ThreadFetch {
         var out = ThreadFetch()
         guard !ids.isEmpty else { return out }
-        let deletes = sweep || priority != .interactive
         // Why: a run that stores a reply while this request waits must not see it deleted by this older answer
-        let before = try deletes ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
-                                 : [:]
+        let before = try sweep ? store.messageVersions(account: account, gmailThreadIDs: ids.map { GmailThreadID($0) })
+                               : [:]
         let results = try await api.getThreads(ids: ids, format: .metadata, metadataHeaders: standardMetadataHeaders,
                                                priority: priority)
         var upserts: [MessageUpsert] = []
@@ -85,8 +88,13 @@ extension AccountSyncer {
                 }
             }
         }
-        if deletes, !out.gone.isEmpty {
+        // Why: a thread 404 may come from a replica that has not seen the thread yet, and there is no answer to hold
+        // the rows to, so outside a resync they are kept; a real deletion arrives through history. A resync's expired
+        // history cannot bring it, so a row from before the resync is held to the 404 as its sweep would hold it; a row
+        // stored since may be news the answering replica has not seen
+        if sweep, !out.gone.isEmpty {
             let goneMessages = out.gone.flatMap { before[GmailThreadID($0)] ?? [] }
+                .filter { $0.generation < generation }
             if !goneMessages.isEmpty {
                 out.counts.deleted += try store.deleteMessagesIfUnchanged(goneMessages, account: account,
                                                                           historyID: tombstone).updated
@@ -143,7 +151,6 @@ extension AccountSyncer {
                 }
             case .failure(.notFound):
                 gone.append(GmailMessageID(item.id))
-                local.succeed(.message, item.id)
             case .failure(let error):
                 local.fail(.message, item.id, error, threadID: hints.threadIDs[item.id],
                            historyID: hints.historyIDs[item.id])
@@ -159,14 +166,61 @@ extension AccountSyncer {
             counts.changed += result.updated
             if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
         }
-        if !gone.isEmpty {
-            counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
-        }
         // Why: a finished backfill does not run again by itself, and its body pass is what fetches deferred bodies
         if !withoutBody.isEmpty { noteBodiesDeferred() }
         if let error = local.firstAccountError { throw error }
+        if !gone.isEmpty {
+            let settled = try await settleNotFound(gone, hints: hints)
+            counts.deleted += settled.deleted
+            for id in gone {
+                if settled.proven.contains(id) {
+                    local.succeed(.message, id.rawValue)
+                } else {
+                    local.fail(.message, id.rawValue, MessageNotProvenGone(), threadID: hints.threadIDs[id.rawValue],
+                               historyID: hints.seen(id.rawValue))
+                }
+            }
+        }
         outcomes.formUnion(local)
         return counts
+    }
+
+    // Why: a message a history page just announced can 404 from a replica that has not seen it yet. Deleting it, or
+    // marking it deleted, on that answer alone loses it: the marker refuses it later and history has moved past it. A
+    // 404 is applied only when proven (see `BodyFetcher`); the rest fail as items, so history waits and the next run
+    // asks again (see `settleItemOutcomes`). A real deletion arrives through history.
+    private func settleNotFound(_ ids: [GmailMessageID], hints: FetchHints) async throws
+        -> (deleted: Int, proven: Set<GmailMessageID>) {
+        let stored = try store.knownMessageIDs(account: account, among: ids)
+        var proven = Set<GmailMessageID>()
+        var deleted = 0
+        let storedIDs = ids.filter { stored.contains($0) }
+        if !storedIDs.isEmpty {
+            let checked = try await BodyFetcher.deleteIfProvenGone(storedIDs, account: account, store: store, api: api,
+                                                                   priority: .sync, log: log)
+            deleted += checked.deleted
+            let kept = Set(checked.kept)
+            proven.formUnion(storedIDs.filter { !kept.contains($0) })
+        }
+        let unstored = ids.filter { !stored.contains($0) }
+        if !unstored.isEmpty {
+            var seenAt: [String: HistoryID] = [:]
+            for id in unstored { seenAt[id.rawValue] = hints.seen(id.rawValue) }
+            let gone = try await BodyFetcher.provenGoneUnstored(unstored, threadIDs: hints.threadIDs, seenAt: seenAt,
+                                                                account: account, api: api, priority: .sync, log: log)
+            // The marker sits at the answer that proved it, so a stale copy from an older answer is refused
+            for (history, group) in Dictionary(grouping: gone.keys, by: { gone[$0] ?? HistoryID(0) })
+                .sorted(by: { $0.key < $1.key }) {
+                _ = try store.deleteMessages(group.sorted { $0.rawValue < $1.rawValue }, account: account,
+                                             historyID: history)
+            }
+            proven.formUnion(gone.keys)
+        }
+        if proven.count < ids.count {
+            log.notice("account \(account.rawValue): \(ids.count - proven.count) message(s) not found but not proven "
+                       + "deleted; kept to fetch again")
+        }
+        return (deleted, proven)
     }
 
     // Why: a thread with no row may hold older messages the backfill has not stored, and thread actions would miss them

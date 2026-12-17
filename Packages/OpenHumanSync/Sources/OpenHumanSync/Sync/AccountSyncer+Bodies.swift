@@ -27,7 +27,6 @@ extension AccountSyncer {
                           generation: Int) async throws -> (fetched: Int, hadStuck: Bool) {
         let started = clock.now
         let (units0, calls0) = (pacer.units, pacer.calls)
-        let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
         var stuck = Set<GmailMessageID>()
         var counts = Counts()
         var fetched = 0
@@ -99,12 +98,26 @@ extension AccountSyncer {
                         stuck.insert(GmailMessageID(item.id))
                     }
                 }
+                var deleted = 0
                 if !gone.isEmpty {
-                    counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
+                    do {
+                        let checked = try await BodyFetcher.deleteIfProvenGone(
+                            gone, account: account, store: store, api: api, priority: .backfill, log: log,
+                            pace: { method, count in
+                                try await self.pace(BackfillPacer.cost(method, count: count), calls: count)
+                            })
+                        deleted = checked.deleted
+                        counts.deleted += checked.deleted
+                        // Why: not proven gone may be a replica behind; the next pass asks again
+                        stuck.formUnion(checked.kept)
+                    } catch let error where rateLimitPause(error) != nil {
+                        // Why: the rows are kept and asked again after the pause, like a rate-limited download
+                        pauseError = pauseError ?? error
+                    }
                 }
                 if deep {
                     tally.stored = stored
-                    tally.pending = max(tally.pending - saved - gone.count, 0)
+                    tally.pending = max(tally.pending - saved - deleted, 0)
                     let total = Self.bodyTotal(tally, cap: bodyPolicy().maxMessages)
                     broadcaster.update {
                         $0.bodiesFetched += saved

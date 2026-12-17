@@ -113,33 +113,61 @@ extension MailStore {
 
     // Why: kept in the settings table so recording them needs no schema change; account removal drops the scope
     static let syncFailedItemsKey = "sync.failed_items"
+    static let syncRetiredItemsKey = "sync.retired_items"
 
     public func syncFailedItems(account: AccountID) throws -> [SyncFailedItem] {
+        try syncItems(account: account, key: Self.syncFailedItemsKey)
+    }
+
+    public func syncRetiredItems(account: AccountID) throws -> [SyncFailedItem] {
+        try syncItems(account: account, key: Self.syncRetiredItemsKey)
+    }
+
+    public func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws {
+        let json = try Self.syncItemsJSON(items, key: Self.syncFailedItemsKey)
+        try write { db in
+            try Self.storeSyncItems(json, account: account, key: Self.syncFailedItemsKey, in: db)
+        }
+    }
+
+    public func setSyncFailedItems(_ items: [SyncFailedItem], retired: [SyncFailedItem], account: AccountID) throws {
+        let failedJSON = try Self.syncItemsJSON(items, key: Self.syncFailedItemsKey)
+        let retiredJSON = try Self.syncItemsJSON(retired, key: Self.syncRetiredItemsKey)
+        try write { db in
+            try Self.storeSyncItems(failedJSON, account: account, key: Self.syncFailedItemsKey, in: db)
+            try Self.storeSyncItems(retiredJSON, account: account, key: Self.syncRetiredItemsKey, in: db)
+        }
+    }
+
+    private func syncItems(account: AccountID, key: String) throws -> [SyncFailedItem] {
         let json: String? = try read { db in
             try String.fetchOne(db, sql: "SELECT value_json FROM settings WHERE scope = ? AND key = ?",
-                                arguments: [Self.scopeString(.account(account)), Self.syncFailedItemsKey])
+                                arguments: [Self.scopeString(.account(account)), key])
         }
         guard let json else { return [] }
         do {
             return try JSONDecoder().decode([SyncFailedItem].self, from: Data(json.utf8))
         } catch {
-            throw StoreError.integrity("setting \(Self.syncFailedItemsKey) is unreadable")
+            throw StoreError.integrity("setting \(key) is unreadable")
         }
     }
 
-    public func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws {
+    // nil for an empty list, which removes the setting
+    private static func syncItemsJSON(_ items: [SyncFailedItem], key: String) throws -> String? {
+        guard !items.isEmpty else { return nil }
         let data: Data
         do { data = try JSONEncoder().encode(items) } catch {
-            throw StoreError.integrity("setting \(Self.syncFailedItemsKey) is not encodable")
+            throw StoreError.integrity("setting \(key) is not encodable")
         }
-        let json = String(decoding: data, as: UTF8.self)
-        try write { db in
-            if items.isEmpty {
-                try db.execute(sql: "DELETE FROM settings WHERE scope = ? AND key = ?",
-                               arguments: [Self.scopeString(.account(account)), Self.syncFailedItemsKey])
-            } else {
-                try Self.upsertSetting(scope: .account(account), key: Self.syncFailedItemsKey, json: json, in: db)
-            }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func storeSyncItems(_ json: String?, account: AccountID, key: String, in db: Database) throws {
+        if let json {
+            try upsertSetting(scope: .account(account), key: key, json: json, in: db)
+        } else {
+            try db.execute(sql: "DELETE FROM settings WHERE scope = ? AND key = ?",
+                           arguments: [scopeString(.account(account)), key])
         }
     }
 

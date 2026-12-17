@@ -136,8 +136,8 @@ public final class DiagnosticsExporter {
         OpenHuman Mail diagnostics
         Contains no email content: no subjects, snippets, message text, addresses, label names or attachment names.
         Accounts are numbered. diagnostics.json has versions, module switches, sync status and counts, and
-        error codes, and each numbered account's calendar connection state; log.txt is the app's recent log with
-        anything that could be content removed.
+        error codes, the Gmail ids of messages sync could not load, and each numbered account's calendar
+        connection state; log.txt is the app's recent log with anything that could be content removed.
         """
 
     static func sanitized(_ snapshot: DiagnosticsSnapshot) -> DiagnosticsSnapshot {
@@ -146,6 +146,14 @@ public final class DiagnosticsExporter {
             var e = entry
             e.health = code(entry.health)
             e.connectivity = code(entry.connectivity)
+            e.syncItems = entry.syncItems?.map { item in
+                var i = item
+                i.kind = code(item.kind)
+                i.gmailID = code(item.gmailID)
+                i.state = code(item.state)
+                i.errorCode = code(item.errorCode)
+                return i
+            }
             return e
         }
         copy.operations = snapshot.operations.map { DiagnosticsSnapshot.OperationTally(kind: code($0.kind), status: code($0.status), count: $0.count) }
