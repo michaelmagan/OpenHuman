@@ -269,11 +269,13 @@ struct ReaderViewTests {
         try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
         let pngFile = folder.url.appendingPathComponent("chart.png")
         try TestImages.png(width: 12, height: 8).write(to: pngFile)
-        let chart = AttachmentInfo(id: 2, filename: "chart.png", mimeType: "image/png", size: 100, contentID: "chart@x", isInline: true)
+        // Why: other tests load ohcid:chart@x in the same web process, and WebKit would serve it from its cache
+        let cid = "late-\(UUID().uuidString)@x"
+        let chart = AttachmentInfo(id: 2, filename: "chart.png", mimeType: "image/png", size: 100, contentID: cid, isInline: true)
         let early = ConversationDetail(id: F.thread(10), subject: "Files", messages: [F.summary(1000)])
         let key = early.messages[0].id
-        let html = "<p>See the chart:</p><img src=\"cid:chart@x\" width=\"12\" height=\"8\">"
-        let body = MessageContent(html: html, text: nil, inlineContentIDs: ["chart@x"])
+        let html = "<p>See the chart:</p><img src=\"cid:\(cid)\" width=\"12\" height=\"8\">"
+        let body = MessageContent(html: html, text: nil, inlineContentIDs: [cid])
         let source = UITestSource(details: [early], bodies: [key: body], files: [2: pngFile], keepsDetailsOpen: true)
         let h = try await ReaderHarness.make(source, thread: early.id)
         defer { h.close() }
@@ -288,7 +290,7 @@ struct ReaderViewTests {
         #expect(before == 0, "the summary lists no parts yet, so the picture cannot be served")
 
         source.emit(ConversationDetail(id: early.id, subject: "Files", messages: [F.summary(1000, attachments: [chart])]))
-        try await until { h.container(key)?.htmlBody?.current?.inlineParts?.attachment(forContentID: "chart@x") != nil }
+        try await until { h.container(key)?.htmlBody?.current?.inlineParts?.attachment(forContentID: cid) != nil }
         let web = try await h.shownWebView(key)
         let loaded = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
         #expect(loaded == 12)
