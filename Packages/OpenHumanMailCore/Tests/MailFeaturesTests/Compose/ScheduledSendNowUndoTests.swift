@@ -69,7 +69,10 @@ import Testing
         f.compose.scheduledSendHeldOpen(draft.id, dueAt: fixedNow)
         let notice = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Scheduled message to ") })
         await f.env.notices.activate(notice.id)
-        await soon { f.compose.heldSendCount == 1 }
+        // The send's own Undo is on the stack only once its toast shows. Before that, Send and mark done may still be
+        // archiving the conversation, and ⌘Z would undo that instead of the send
+        await f.toast("Reply sent.")
+        #expect(f.compose.heldSendCount == 1)
         #expect(await f.draftRow(draft.id)?.status == .sending)
 
         #expect(await f.run(.undo))
@@ -86,11 +89,12 @@ import Testing
         f.heldGate.release()
         await f.settled()
         #expect(!registry.isOpen(draft.id))
+        // The corpus's other scheduled draft (no conversation, due in a day) is due too and goes out; this one never
         let report = f.store.runSchedulers(now: fixedNow.addingTimeInterval(7 * 86_400))
-        #expect(report.sent.isEmpty, "closing the window never sends the message whose send was undone")
+        #expect(!report.sent.contains(draft.id), "closing the window never sends the message whose send was undone")
         f.store.completeHeldSends()
         await f.settled()
-        #expect(f.store.sentMessages.isEmpty)
+        #expect(!f.store.sentMessages.contains { $0.draft == draft.id })
         #expect(sendCalls(f) == 1)
         let after = await f.draftRow(draft.id)
         #expect(after?.status == .editing && after?.sendAt == nil)
@@ -107,7 +111,9 @@ import Testing
         await soon { registry.isOpen(draft.id) }
 
         #expect(await f.run(.send, in: session))
-        await soon { f.compose.heldSendCount == 1 }
+        // As above: ⌘Z waits for the send's own Undo, not the mark done that comes with it
+        await f.toast("Reply sent.")
+        #expect(f.compose.heldSendCount == 1)
         #expect(await f.run(.undo))
         await soon { f.compose.windowSession === session && session.isOpen }
         let back = await f.draftRow(draft.id)
@@ -118,9 +124,16 @@ import Testing
         // The undone send's watcher still sleeps out its window on the held gate; settling waits for it
         f.heldGate.release()
         await f.settled()
+        // The corpus's other scheduled draft is due by then too and goes out; this one never
         let past = try #require(draft.sendAt).addingTimeInterval(86_400)
-        #expect(f.store.runSchedulers(now: past).sent.isEmpty, "its old time no longer sends it")
-        #expect(f.store.sentMessages.isEmpty)
+        let report = f.store.runSchedulers(now: past)
+        #expect(!report.sent.contains(draft.id), "its old time no longer sends it")
+        f.store.completeHeldSends()
+        await f.settled()
+        #expect(!f.store.sentMessages.contains { $0.draft == draft.id })
+        #expect(sendCalls(f) == 1)
+        let after = await f.draftRow(draft.id)
+        #expect(after?.status == .editing && after?.sendAt == nil)
     }
 
     @Test func aReminderChosenWithTheScheduleGoesWithASendFromTheComposer() async throws {
