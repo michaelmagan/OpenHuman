@@ -96,4 +96,37 @@ extension FakeGmail {
         drafts[draftID] = messageID
         return (draftID, messageID)
     }
+
+    // A sent copy's HTML part is then given by attachment ID alone, as Gmail does for large parts, and attachments.get
+    // serves `html` for it. Nil sends copies as they are.
+    public func setSentHTMLByAttachmentID(_ html: String?) { sentHTMLByAttachmentID = html }
+
+    func serveSentHTMLByAttachmentID(_ messageID: String) {
+        guard let html = sentHTMLByAttachmentID, var message = messages[messageID] else { return }
+        let attachmentID = "ATT-sent-html-\(messageID)"
+        func moved(_ part: GmailMessagePart) -> GmailMessagePart {
+            var out = part
+            if part.mimeType?.lowercased() == "text/html", part.body?.data != nil {
+                out.body = GmailMessagePartBody(attachmentId: attachmentID, size: html.utf8.count)
+            }
+            out.parts = part.parts?.map(moved)
+            return out
+        }
+        message.payload = moved(message.payload)
+        message.attachments[attachmentID] = Data(html.utf8)
+        messages[messageID] = message
+    }
+
+    // Replaces a draft's message with one of this payload, as an edit in another client does. `attachments` holds what
+    // attachments.get serves for each attachment ID the payload names. Returns the new message ID.
+    @discardableResult
+    public func replaceDraft(id draftID: String, payload: GmailMessagePart,
+                             attachments: [String: Data] = [:]) -> String? {
+        guard let old = drafts[draftID], let oldMessage = messages[old] else { return nil }
+        removeMessage(old)
+        let (messageID, _) = deliver(payload: payload, labels: Array(oldMessage.labels.union(["DRAFT"])),
+                                     threadID: oldMessage.threadID, attachments: attachments)
+        drafts[draftID] = messageID
+        return messageID
+    }
 }

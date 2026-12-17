@@ -167,7 +167,7 @@ extension AccountSyncer {
             if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
         }
         // Why: a finished backfill does not run again by itself, and its body pass is what fetches deferred bodies
-        if !withoutBody.isEmpty { backfillFinished = false }
+        if !withoutBody.isEmpty { noteBodiesDeferred() }
         if let error = local.firstAccountError { throw error }
         if !gone.isEmpty {
             let settled = try await settleNotFound(gone, hints: hints)
