@@ -81,6 +81,9 @@ private func indexNames(_ db: Database) throws -> [String] {
         try file.write { db in
             for name in v3Indexes { try db.execute(sql: "DROP INDEX \(name)") }
             try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3'")
+            // Later migrations come off too: the witness is migrated up to the last applied one
+            try db.execute(sql: "ALTER TABLE drafts DROP COLUMN synced_digest")
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v4'")
         }
         #expect(try file.read(indexNames).isEmpty, "the file is now a v2 store")
         try file.close()
