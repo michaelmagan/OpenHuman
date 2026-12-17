@@ -39,6 +39,7 @@ struct DraftUpload: Sendable {
             break
         }
         do {
+            let previousMessageID = draft.gmailMessageID
             var build = try await context.build(draft)
             var raw = try build.message.raw(forSend: false)
             let thread = draft.gmailThreadID?.rawValue
@@ -66,16 +67,19 @@ struct DraftUpload: Sendable {
                         return .init(.cancel(code: "target_gone", message: "the Gmail draft was sent or deleted elsewhere"),
                                      event: stoppedASend ? .sendFailed(draft.id, MailStore.gmailDraftGoneSendError) : nil)
                     case .recreate(let unscheduled):
-                        if unscheduled {
-                            // The schedule was cleared in the store; the copy created now must not carry it
-                            guard let row = try context.store.draft(draftID) else {
-                                return .init(.fail(code: "draft_missing", message: "the draft no longer exists locally"))
-                            }
-                            draft = row
-                            build = try await context.build(draft)
-                            raw = try build.message.raw(forSend: false)
-                            event = .sendFailed(draft.id, MailStore.goneDraftUnscheduledError)
+                        // Why: the row may have changed since it was read, its schedule cleared here or by the drafts
+                        // sweep meanwhile, so the copy created now is built from the row as it is. A copy built from
+                        // the old read could carry a schedule the row no longer has
+                        guard let row = try context.store.draft(draftID) else {
+                            return .init(.fail(code: "draft_missing", message: "the draft no longer exists locally"))
                         }
+                        guard [.editing, .scheduled, .sending, .failed].contains(row.state) else {
+                            return .init(.cancel(code: "target_gone", message: "the draft was sent or discarded meanwhile"))
+                        }
+                        draft = row
+                        build = try await context.build(draft)
+                        raw = try build.message.raw(forSend: false)
+                        if unscheduled { event = .sendFailed(draft.id, MailStore.goneDraftUnscheduledError) }
                         context.log.notice("draft \(draft.id.rawValue): Gmail draft gone, creating it again\(unscheduled ? " without its schedule" : "")")
                         saved = try await create(raw, draft: draft, attempts: op.attempts, messageID: build.message.messageID,
                                                  report: &report)
@@ -86,7 +90,6 @@ struct DraftUpload: Sendable {
                                          report: &report)
             }
             let message = build.message
-            let previousMessageID = draft.gmailMessageID
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
             context.noteUploaded(build, draft: draft.id, gmailMessageID: returned.id)
             let markers = await applyMarkers(message.markerLabels, to: returned, draft: draft, report: &report)

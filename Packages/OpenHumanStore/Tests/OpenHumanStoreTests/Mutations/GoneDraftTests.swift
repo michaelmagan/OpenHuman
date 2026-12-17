@@ -94,4 +94,39 @@ import Testing
         try f.store.fail(op, code: MailStore.deletedElsewhere, message: "the draft was deleted elsewhere", retryAt: nil)
         #expect(try f.draftRow(id)["state"] as String == "failed")
     }
+
+    @Test func aKeptDraftChangedAgainIsCreatedAgainWithWhatTheUserChose() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        try f.store.scheduleSend(id, at: due)
+        try f.drain()
+        try f.store.cancelScheduledSend(id)
+        try f.store.scheduleSend(id, at: due)
+        #expect(try f.store.settleGoneGmailDraft(id) == .kept(stoppedASend: true))
+
+        try f.store.scheduleSend(id, at: due.addingTimeInterval(3_600))
+        #expect(try f.draftRow(id)["synced_digest"] as String? == DraftRow.goneAcknowledgedDigest)
+        #expect(try f.store.settleGoneGmailDraft(id) == .recreate(unscheduled: false),
+                "the user was told it is gone and scheduled it anyway")
+        let row = try f.draftRow(id)
+        #expect(row["state"] as String == "scheduled" && row["last_error"] as String? == nil)
+        #expect((row["extra_headers_json"] as String).contains(OHGmailLabels.sendAtHeader))
+        #expect((row["local_version"] as Int) > (row["synced_version"] as Int))
+    }
+
+    @Test func aKeptDraftSavedUnchangedIsCreatedAgainAsAPlainDraft() throws {
+        let f = try MutationFixture()
+        let id = try f.syncedDraft()
+        try f.store.scheduleSend(id, at: due)
+        try f.drain()
+        try f.store.cancelScheduledSend(id)
+        try f.store.scheduleSend(id, at: due)
+        #expect(try f.store.settleGoneGmailDraft(id) == .kept(stoppedASend: true))
+        let content = try #require(try f.store.draft(id)).content
+
+        _ = try f.store.updateDraft(id, content: content, expectedVersion: nil)
+        #expect(try f.store.settleGoneGmailDraft(id) == .recreate(unscheduled: false))
+        let row = try f.draftRow(id)
+        #expect(row["state"] as String == "editing" && row["last_error"] as String? == nil)
+    }
 }

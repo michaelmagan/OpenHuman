@@ -476,7 +476,10 @@ public protocol SyncWriting: Sendable {
     func knownMessageIDs(account: AccountID, among: [GmailMessageID]) throws -> Set<GmailMessageID>
     func threadsNeedingFetch(account: AccountID, stubs: [(GmailThreadID, HistoryID)]) throws -> [GmailThreadID]
     func inboxThreads(account: AccountID, labelled label: GmailLabelID) throws -> [ThreadRef]
+    // Returns the drafts whose scheduled send it stopped because their Gmail copy was gone
+    @discardableResult
     func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+        -> [StoppedDraftSend]
     func setAttachmentDownloaded(aid: Int64, relativePath: String) throws
     func updateSyncState(account: AccountID, _ update: (inout SyncStateUpdate) -> Void) throws
     func beginFullResync(account: AccountID) throws -> Int

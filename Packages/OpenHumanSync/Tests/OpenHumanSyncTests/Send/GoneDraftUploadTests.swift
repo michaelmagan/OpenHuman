@@ -209,4 +209,167 @@ import Testing
         #expect(after.state == .editing && after.lastError == nil)
         #expect(await h.gmail.callCount(.createDraft) == 2)
     }
+
+    // Kept as a failed draft after only its schedule changed and its Gmail copy was gone
+    private func keptAfterSentElsewhere(_ h: WriteHarness, _ drainer: OperationDrainer)
+        async throws -> (id: DraftID, due: Date, uploaded: DraftListItem) {
+        let (id, due, uploaded) = try await scheduledAndUploaded(h, drainer: drainer)
+        try await sentElsewhere(h, uploaded)
+        try h.store.cancelScheduledSend(id)
+        try h.store.scheduleSend(id, at: due)
+        await drainer.drainOnce()
+        let kept = try h.draft(id)
+        #expect(kept.state == .failed && kept.lastError == MailStore.gmailDraftGoneSendError)
+        return (id, due, uploaded)
+    }
+
+    @Test func aDraftsRefreshDuringTheUploadsGoneAnswerLeavesNoScheduledCopyInGmail() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe, events: events)
+        let (id, _, uploaded) = try await scheduledAndUploaded(h, drainer: drainer)
+        try await sentElsewhere(h, uploaded)
+        _ = try h.store.updateDraft(id, content: MarkerAndScheduleTests.content("Edited here"), expectedVersion: nil)
+        _ = try h.store.saveDraftRemotely(id)
+
+        // The upload has built its copy, schedule included, and waits for Gmail while a drafts refresh runs
+        let gate = probe.pauseNext(.updateDraft)
+        let pass = Task { await drainer.drainOnce() }
+        try await eventually("upload held before Gmail answers") { gate.reached }
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
+                                   emit: { events.append($0) })
+        try await syncer.refreshDrafts()
+        let swept = try h.draft(id)
+        #expect(swept.state == .editing && swept.sendAt == nil && swept.gmailDraftID == nil && swept.isDirty)
+        gate.open()
+        await pass.value
+        await drainer.drainOnce()
+
+        let after = try h.draft(id)
+        #expect(after.state == .editing && after.sendAt == nil && !after.isDirty)
+        #expect(after.extraHeaders[OHGmailLabels.sendAtHeader] == nil)
+        #expect(after.content.bodyHTML == "<p>Edited here</p>")
+        let gmailDraft = try #require(after.gmailDraftID)
+        #expect(try await h.gmailDraftIDs() == [gmailDraft.rawValue])
+        let message = try #require(after.gmailMessageID).rawValue
+        let raw = try await h.rawOnGmail(message)
+        #expect(raw.contains("Edited here"))
+        #expect(lines(raw, startingWith: "x-openhuman-send-at").isEmpty, "the stale copy with its schedule was not uploaded")
+        let labels = await h.labelNames(ofMessage: message)
+        #expect(!labels.contains { DraftMessage.isMarkerLabel($0) })
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        #expect(events.sendFailures.map(\.0) == [id], "the refresh that stopped the schedule said so, once")
+        #expect(events.sendFailures.map(\.1) == [MailStore.goneDraftUnscheduledError])
+        #expect(try h.ops([.pending]).isEmpty)
+        #expect(throws: StoreError.self) { _ = try h.store.send(id, undoWindow: .zero, origin: .scheduler) }
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(try await h.sentOnGmail().count == 1)
+    }
+
+    @Test func aDraftsRefreshThatClearsAScheduleQueuesItsUpload() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let (id, _, uploaded) = try await scheduledAndUploaded(h, drainer: drainer)
+        try await sentElsewhere(h, uploaded)
+        _ = try h.store.updateDraft(id, content: MarkerAndScheduleTests.content("Edited here"), expectedVersion: nil)
+        #expect(try h.ops([.pending]).isEmpty, "the edit alone queues nothing")
+
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
+                                   emit: { events.append($0) })
+        try await syncer.refreshDrafts()
+        #expect(try h.ops([.pending]).count == 1, "the cleared schedule is uploaded")
+        #expect(events.sendFailures.map(\.1) == [MailStore.goneDraftUnscheduledError])
+        await drainer.drainOnce()
+
+        let after = try h.draft(id)
+        #expect(after.state == .editing && !after.isDirty)
+        let message = try #require(after.gmailMessageID).rawValue
+        let raw = try await h.rawOnGmail(message)
+        #expect(lines(raw, startingWith: "x-openhuman-send-at").isEmpty)
+        #expect(events.sendFailures.count == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+    }
+
+    @Test func aDraftsRefreshThatKeepsAScheduledDraftSaysSo() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let (id, due, uploaded) = try await scheduledAndUploaded(h, drainer: drainer)
+        try await sentElsewhere(h, uploaded)
+        try h.store.cancelScheduledSend(id)
+        try h.store.scheduleSend(id, at: due)
+
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock,
+                                   emit: { events.append($0) })
+        try await syncer.refreshDrafts()
+        #expect(events.sendFailures.map(\.0) == [id])
+        #expect(events.sendFailures.map(\.1) == [MailStore.gmailDraftGoneSendError])
+        await drainer.drainOnce()
+        try await syncer.refreshDrafts()
+        #expect(events.sendFailures.count == 1, "reported once")
+        try await expectKeptNotSent(h, id, uploaded: uploaded)
+    }
+
+    @Test func aKeptDraftScheduledAgainIsCreatedAgainWithItsNewSchedule() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let (id, due, uploaded) = try await keptAfterSentElsewhere(h, drainer)
+        #expect(events.sendFailures.count == 1)
+
+        try h.store.scheduleSend(id, at: due.addingTimeInterval(3_600))
+        await drainer.drainOnce()
+
+        let rescheduled = try h.draft(id)
+        #expect(rescheduled.state == .scheduled && !rescheduled.isDirty && rescheduled.lastError == nil)
+        #expect(rescheduled.extraHeaders[OHGmailLabels.sendAtHeader] != nil)
+        let gmailDraft = try #require(rescheduled.gmailDraftID)
+        #expect(gmailDraft != uploaded.gmailDraftID)
+        #expect(try await h.gmailDraftIDs() == [gmailDraft.rawValue])
+        let message = try #require(rescheduled.gmailMessageID).rawValue
+        let raw = try await h.rawOnGmail(message)
+        #expect(!lines(raw, startingWith: "x-openhuman-send-at").isEmpty, "the new copy carries the schedule just chosen")
+        let labels = await h.labelNames(ofMessage: message)
+        #expect(labels.contains { DraftMessage.isMarkerLabel($0) })
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        #expect(events.sendFailures.count == 1, "no second notice that it is gone")
+        #expect(try h.ops([.pending]).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(try await h.sentOnGmail().count == 1)
+
+        try await h.syncer.refreshDrafts()
+        #expect(try h.draft(id).state == .scheduled, "the drafts sweep sees the new copy")
+    }
+
+    @Test func savingAKeptDraftUnchangedCreatesItAgainOnceWithoutALoop() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let (id, _, uploaded) = try await keptAfterSentElsewhere(h, drainer)
+        let kept = try h.draft(id)
+
+        _ = try h.store.updateDraft(id, content: kept.content, expectedVersion: nil)
+        _ = try h.store.saveDraftRemotely(id)
+        await drainer.drainOnce()
+
+        let saved = try h.draft(id)
+        #expect(saved.state == .editing && !saved.isDirty && saved.lastError == nil && saved.sendAt == nil)
+        let gmailDraft = try #require(saved.gmailDraftID)
+        #expect(gmailDraft != uploaded.gmailDraftID)
+        #expect(try await h.gmailDraftIDs() == [gmailDraft.rawValue])
+        let raw = try await h.rawOnGmail(try #require(saved.gmailMessageID).rawValue)
+        #expect(lines(raw, startingWith: "x-openhuman-send-at").isEmpty)
+        #expect(events.sendFailures.count == 1, "no second notice that it is gone")
+
+        _ = try h.store.updateDraft(id, content: saved.content, expectedVersion: nil)
+        _ = try h.store.saveDraftRemotely(id)
+        await drainer.drainOnce()
+        let again = try h.draft(id)
+        #expect(again.state == .editing && !again.isDirty && again.gmailDraftID == gmailDraft)
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        #expect(events.sendFailures.count == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+    }
 }

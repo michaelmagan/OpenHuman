@@ -2,6 +2,17 @@ import Foundation
 import GRDB
 import OpenHumanCore
 
+// A draft whose scheduled send (or send) a store write stopped, and the error it was left with, for a notice
+public struct StoppedDraftSend: Equatable, Sendable {
+    public let draft: DraftID
+    public let error: String
+
+    public init(draft: DraftID, error: String) {
+        self.draft = draft
+        self.error = error
+    }
+}
+
 extension MailStore {
     // What became of a draft with unsynced changes whose Gmail copy is gone
     public enum GoneGmailDraft: Equatable, Sendable {
@@ -38,6 +49,9 @@ enum GoneDrafts {
     // with a schedule that could send it on its own.
     static func settle(_ row: DraftRow, in db: Database) throws -> MailStore.GoneGmailDraft {
         guard [.editing, .scheduled, .failed, .sending].contains(row.state), row.isDirty else { return .notDirty }
+        // Why: the user was already told this draft is gone and acted on it anyway (scheduled it again, saved it):
+        // it is created again as they left it, schedule included, and is not reported as gone a second time
+        if row.goneAcknowledged { return .recreate(unscheduled: false) }
         let scheduled = row.state == .scheduled || row.sendAt != nil
             || DraftMutations.withoutSendAt(row.headers).count != row.headers.count
         if row.contentUnchangedSinceSync {

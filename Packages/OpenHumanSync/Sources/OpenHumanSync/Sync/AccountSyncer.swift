@@ -120,15 +120,19 @@ public actor AccountSyncer {
     var draftCache: [String: RemoteDraftUpsert] = [:]
     var failedItems: [String: SyncFailedItem]?
     let draftEchoes: DraftEchoCache?
+    // Notices for the user, such as a scheduled send the drafts refresh stopped
+    let emit: (@Sendable (EngineEvent) -> Void)?
     let muting: (any MailMutating)?
     let blocking: (any BlockStoring)?
 
     public init(account: AccountID, store: any SyncStore, api: any GmailAPI, clock: any OHClock,
                 settings: SyncSettings = SyncSettings(), metrics: SyncMetricsCollector? = nil,
                 gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
-                muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil) {
+                muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil,
+                emit: (@Sendable (EngineEvent) -> Void)? = nil) {
         self.gate = gate
         self.draftEchoes = nil
+        self.emit = emit
         self.muting = muting
         self.blocking = blocking
         let fallback = settings.bodyDownload
@@ -146,9 +150,10 @@ public actor AccountSyncer {
          settings: SyncSettings = SyncSettings(), metrics: SyncMetricsCollector? = nil,
          gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
          muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil,
-         draftEchoes: DraftEchoCache?) {
+         draftEchoes: DraftEchoCache?, emit: (@Sendable (EngineEvent) -> Void)? = nil) {
         self.gate = gate
         self.draftEchoes = draftEchoes
+        self.emit = emit
         self.muting = muting
         self.blocking = blocking
         let fallback = settings.bodyDownload
