@@ -35,9 +35,13 @@ public struct SyncSettings: Sendable {
     public var failedItemBurstLimit: Int = 200
     public var failedItemBurstWindow: Duration = .seconds(86_400)
     // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped.
-    // Why 6,000: skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
+    // Why 6,000: brake skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
     // `failedItemRetireAfter` after its first failure, so at most 200 x 30 = 6,000 are ever recorded. At this size the
-    // cap never holds sync on its own; only the burst brake does, and it frees within a window
+    // cap never holds sync on its own; only the burst brake does, and it frees within a window.
+    // A 404 not proven gone (`not_proven_gone`) is skipped at once with no skip time, so it counts toward neither the
+    // burst limit nor this cap. Those entries are bounded otherwise: a history delete or a fetch that stores the
+    // message clears one, and what is left retires `failedItemRetireAfter` after its first failure. However many there
+    // are, at most `failedItemRetriesPerRun` items are retried a run
     public var failedItemCap: Int = 6_000
     // A skipped item still failing this long after its first failure is no longer retried; the sync log records it
     public var failedItemRetireAfter: Duration = .seconds(30 * 86_400)
@@ -383,6 +387,9 @@ public actor AccountSyncer {
         var newest = start
         var touchesDrafts = false
         var knownLabels = try knownLabelKeys()
+        // Why: a message a page announced that answers 404 without proof may be deleted by a later page; it waits here
+        // until every page is read (history is saved only after the last), so that delete settles it first
+        var notProvenGone: [String: ItemOutcomes.Failure] = [:]
         repeat {
             let page = try await api.listHistory(startHistoryID: start, pageToken: token,
                                                  types: [.messageAdded, .messageDeleted, .labelAdded, .labelRemoved],
@@ -424,8 +431,14 @@ public actor AccountSyncer {
             let unknown = candidates.filter {
                 !known.contains($0) && !echo.skipFetchMessageIDs.contains($0.rawValue) && seen.insert($0).inserted
             }.map(\.rawValue)
-            let hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            var hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            for delta in batch.labelDeltas {
+                let id = delta.gmailMessageID.rawValue
+                hints.seenAt[id] = max(hints.seenAt[id] ?? delta.historyID, delta.historyID)
+            }
             var outcomes = ItemOutcomes()
+            // Why: a message history deletes is settled, so one kept after a 404 that was not proven leaves the list
+            for id in deleted { outcomes.succeed(.message, id.rawValue) }
             for start in stride(from: 0, to: unknown.count, by: chunkSize) {
                 var fetched: [GmailMessage] = []
                 defer {
@@ -436,6 +449,11 @@ public actor AccountSyncer {
                                                       generation: generation, tombstone: pageNewest, hints: hints,
                                                       fetched: &fetched, outcomes: &outcomes)
             }
+            for (kind, id) in outcomes.succeeded where kind == .message { notProvenGone.removeValue(forKey: id) }
+            for failure in outcomes.failures where failure.error is MessageNotProvenGone {
+                notProvenGone[failure.id] = failure
+            }
+            outcomes.failures.removeAll { $0.error is MessageNotProvenGone }
             // Why: a message Gmail keeps failing on is skipped after a few runs, so history can move past it
             try settleItemOutcomes(outcomes)
             // Why: a message stored before this run is not fetched again, so label changes after its arrival apply as deltas
@@ -446,6 +464,11 @@ public actor AccountSyncer {
             newest = max(newest, pageNewest)
             token = page.nextPageToken
         } while token != nil
+        if !notProvenGone.isEmpty {
+            var rest = ItemOutcomes()
+            rest.failures = notProvenGone.values.sorted { $0.id < $1.id }
+            try settleItemOutcomes(rest)
+        }
         if touchesDrafts { try await refreshDrafts() }
         let now = clock.now
         try store.updateSyncState(account: account) {
@@ -685,6 +708,7 @@ public actor AccountSyncer {
         case let e as GmailError: return e.code
         case is GmailMapperError: return "mapping"
         case is SyncItemsHeld: return "items_held"
+        case is MessageNotProvenGone: return "not_proven_gone"
         case is StoreError: return "store"
         case is CancellationError: return "cancelled"
         default: return "error"

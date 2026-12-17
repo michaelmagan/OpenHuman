@@ -44,13 +44,18 @@ public struct SyncItemsHeld: Error, Equatable, Sendable {
     public init(count: Int) { self.count = count }
 }
 
+// Gmail answered 404 for a message that is not proven deleted: it may be new to the replica that answered. It is
+// recorded as a failing item that is skipped at once, so history moves on and `retryFailedItems` fetches it again
+// until it is stored, deleted by history, or retired; it is never deleted on that answer alone
+struct MessageNotProvenGone: Error, Equatable, Sendable {}
+
 extension AccountSyncer {
     // The most retired items kept for Diagnostics and "fetch again"; the oldest go first
     static let retiredItemsKept = 500
 
     static func isItemFault(_ error: Error) -> Bool {
         switch error {
-        case is SyncItemsHeld:
+        case is SyncItemsHeld, is MessageNotProvenGone:
             return true
         case GmailError.server, GmailError.decoding, GmailError.badRequest, GmailError.preconditionFailed,
              GmailError.payloadTooLarge:
@@ -169,6 +174,17 @@ extension AccountSyncer {
         if !retired.isEmpty { changed = true }
         var retiredIndex: [String: Int] = [:]
         for (index, item) in retired.enumerated() { retiredIndex[Self.failedItemKey(item.kind, item.gmailID)] = index }
+        // Why: an item retired in an earlier call that fails again is the same case: it stays retired with the failure
+        // recorded, instead of coming back unskipped in both lists to hold history
+        if !outcomes.failures.isEmpty {
+            let failing = Set(outcomes.failures.map { Self.failedItemKey($0.kind, $0.id) })
+            for item in try store.syncRetiredItems(account: account) {
+                let key = Self.failedItemKey(item.kind, item.gmailID)
+                guard failing.contains(key), retiredIndex[key] == nil, items[key] == nil else { continue }
+                retiredIndex[key] = retired.count
+                retired.append(item)
+            }
+        }
         let windowStart = now.addingTimeInterval(-settings.failedItemBurstWindow.timeInterval)
         var recentSkips = items.values.filter { $0.skipped && ($0.skippedAt ?? .distantPast) >= windowStart }.count
         // Why: only items this brake skipped count toward the cap; one put back by "fetch again" has no skip time and
@@ -180,13 +196,14 @@ extension AccountSyncer {
             let key = Self.failedItemKey(failure.kind, failure.id)
             let code = Self.code(failure.error)
             if let index = retiredIndex[key] {
-                // Why: an item retiring in this call that failed again stays retired with the new failure recorded;
-                // made anew it would be in both lists, unskipped, and hold history again
+                // Why: an item retired in this call or an earlier one that failed again stays retired with the new
+                // failure recorded; made anew it would be in both lists, unskipped, and hold history again
                 retired[index].attempts += 1
                 retired[index].errorCode = code
                 retired[index].lastFailedAt = now
                 retired[index].threadID = failure.threadID ?? retired[index].threadID
                 retired[index].historyID = failure.historyID ?? retired[index].historyID
+                changed = true
                 continue
             }
             var item = items[key] ?? SyncFailedItem(kind: failure.kind, gmailID: failure.id, attempts: 0, errorCode: code,
@@ -196,7 +213,13 @@ extension AccountSyncer {
             item.lastFailedAt = now
             item.threadID = failure.threadID ?? item.threadID
             item.historyID = failure.historyID ?? item.historyID
-            if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1) {
+            if !item.skipped, failure.error is MessageNotProvenGone {
+                // Why: a 404 that is not proven is routine (a replica behind, or a draft discarded whose delete is in
+                // history not yet read), not an outage. It is skipped at once, so it neither holds history nor shows as
+                // a sync failure, and with no skip time it does not count toward the brake, so a bulk purge cannot
+                // stall sync. It stays recorded with its thread and history, so the retry fetches it again
+                item.skipped = true
+            } else if !item.skipped, item.attempts >= max(settings.failedItemAttempts, 1) {
                 // Why: many skips in a short time look like an outage, not a few bad items; waiting keeps the history
                 // replayable. The window lets old permanent failures age out of the count, so they never stall sync
                 if recentSkips < max(settings.failedItemBurstLimit, 1), skippedCount < max(settings.failedItemCap, 1) {
@@ -231,6 +254,14 @@ extension AccountSyncer {
         return now.timeIntervalSince(item.lastFailedAt) >= wait
     }
 
+    // The order due items are retried in: fewer attempts first, then the longest waiting. Why: an item skipped at once
+    // (a 404 not proven gone) is usually new mail a replica had not seen yet; it must not wait behind a backlog of old
+    // failures that fell due together. An old item still gets its turn once the fresh ones are stored or back off
+    static func retriesBefore(_ a: SyncFailedItem, _ b: SyncFailedItem) -> Bool {
+        (a.attempts, a.lastFailedAt, a.kind.rawValue, a.gmailID)
+            < (b.attempts, b.lastFailedAt, b.kind.rawValue, b.gmailID)
+    }
+
     // Fetches recorded items again, a few per run. Never fails the run: what still fails stays recorded.
     func retryFailedItems(generation: Int, tombstone: HistoryID) async throws -> Counts {
         let now = clock.now
@@ -239,7 +270,7 @@ extension AccountSyncer {
         if !retired.isEmpty { try saveFailedItems(items, retiring: retired) }
         let due = items.values
             .filter { failedItemIsDue($0, now: now) }
-            .sorted { ($0.lastFailedAt, $0.gmailID) < ($1.lastFailedAt, $1.gmailID) }
+            .sorted(by: Self.retriesBefore)
             .prefix(max(settings.failedItemRetriesPerRun, 0))
         guard !due.isEmpty else { return Counts() }
         var counts = Counts()

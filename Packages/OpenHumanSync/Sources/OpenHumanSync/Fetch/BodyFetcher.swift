@@ -38,11 +38,18 @@ public struct BodyFetcher: Sendable {
             let missing = wanted.subtracting(messages.map(\.id))
             let candidates = Self.provenGone(before.filter { missing.contains($0.gmailMessageID.rawValue) }, by: full)
             if !candidates.isEmpty, let threadHistory = Self.historyID(of: full) {
-                let notFound = try await Self.confirmNotFound(candidates.map(\.gmailMessageID), account: account,
-                                                              api: api, priority: priority, log: log)
-                let gone = candidates.filter { notFound.contains($0.gmailMessageID) }
-                if !gone.isEmpty {
-                    _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
+                do {
+                    let notFound = try await Self.confirmNotFound(candidates.map(\.gmailMessageID), account: account,
+                                                                  api: api, priority: priority, log: log)
+                    let gone = candidates.filter { notFound.contains($0.gmailMessageID) }
+                    if !gone.isEmpty {
+                        _ = try store.deleteMessagesIfUnchanged(gone, account: account, historyID: threadHistory)
+                    }
+                } catch let error where Self.isRateLimit(error) {
+                    // Why: the bodies are already stored, so the open succeeded; the rows stay until a later check or
+                    // history says they are gone
+                    log.notice("account \(account.rawValue): could not confirm \(candidates.count) missing message(s) "
+                               + "(\(AccountSyncer.code(error))); kept")
                 }
             }
             // Why: a message whose body part may still download keeps no body, and the caller sees why
@@ -83,24 +90,8 @@ public struct BodyFetcher: Sendable {
         let before = try store.messageVersions(account: account, gmailMessageIDs: ids)
         guard !before.isEmpty else { return (0, []) }
         let stored = Set(before.values.flatMap { $0.map(\.gmailMessageID) })
-        let threadIDs = before.keys.map(\.rawValue).sorted()
-        var answers: [String: GmailThread] = [:]
-        do {
-            try await pace(.getThread, threadIDs.count)
-            let results = try await api.getThreads(ids: threadIDs, format: .minimal, metadataHeaders: [],
-                                                   priority: priority)
-            for item in results {
-                switch item.result {
-                case .success(let thread): answers[item.id] = thread
-                case .failure(let error): if passesOn(error) { throw error }
-                }
-            }
-        } catch let error where passesOn(error) {
-            throw error
-        } catch {
-            log.notice("account \(account.rawValue): could not check \(ids.count) missing message(s) "
-                       + "(\(AccountSyncer.code(error))); kept")
-        }
+        let answers = try await freshThreads(before.keys.map(\.rawValue), checking: ids.count, account: account,
+                                             api: api, priority: priority, log: log, pace: pace)
         var candidates: [(threadHistory: HistoryID, versions: [StoredMessageVersion])] = []
         for thread in before.keys.sorted(by: { $0.rawValue < $1.rawValue }) {
             guard let answer = answers[thread.rawValue], let threadHistory = historyID(of: answer) else { continue }
@@ -123,6 +114,62 @@ public struct BodyFetcher: Sendable {
             log.notice("account \(account.rawValue): \(kept.count) message(s) not found but not proven deleted; kept")
         }
         return (deleted, kept)
+    }
+
+    // Why: a message a history page announced can 404 from a replica that has not seen it yet. With no stored row
+    // there is no row history to hold a thread answer to, so the history the page saw the message at stands in for
+    // it: a fresh answer for the thread the page named that has seen that history and lacks the message, and a fresh
+    // lookup that does not find it either, prove it gone. Returns those ids with the answer's history; the rest are
+    // not proven. A rate limit is thrown with nothing proven
+    static func provenGoneUnstored(_ ids: [GmailMessageID], threadIDs: [String: String],
+                                   seenAt: [String: HistoryID], account: AccountID, api: any GmailAPI,
+                                   priority: RequestPriority, log: Log) async throws -> [GmailMessageID: HistoryID] {
+        let known = ids.compactMap { id -> (id: GmailMessageID, thread: String, seen: HistoryID)? in
+            guard let thread = threadIDs[id.rawValue], let seen = seenAt[id.rawValue], seen.rawValue != 0 else {
+                return nil
+            }
+            return (id, thread, seen)
+        }
+        guard !known.isEmpty else { return [:] }
+        let answers = try await freshThreads(known.map { $0.thread }, checking: known.count, account: account, api: api,
+                                             priority: priority, log: log)
+        var candidates: [GmailMessageID: HistoryID] = [:]
+        for item in known {
+            guard let answer = answers[item.thread], let threadHistory = historyID(of: answer),
+                  item.seen <= threadHistory,
+                  !(answer.messages ?? []).contains(where: { $0.id == item.id.rawValue }) else { continue }
+            candidates[item.id] = threadHistory
+        }
+        let notFound = try await confirmNotFound(Array(candidates.keys), account: account, api: api,
+                                                 priority: priority, log: log)
+        return candidates.filter { notFound.contains($0.key) }
+    }
+
+    // Fresh minimal answers for these threads, keyed by id. A thread that fails (a 404 included) has no answer, so
+    // nothing in it is proven gone. A rate limit or cancellation is thrown
+    private static func freshThreads(_ threadIDs: [String], checking count: Int, account: AccountID, api: any GmailAPI,
+                                     priority: RequestPriority, log: Log,
+                                     pace: @Sendable (GmailMethod, Int) async throws -> Void = { _, _ in })
+        async throws -> [String: GmailThread] {
+        let ids = Array(Set(threadIDs)).sorted()
+        guard !ids.isEmpty else { return [:] }
+        var answers: [String: GmailThread] = [:]
+        do {
+            try await pace(.getThread, ids.count)
+            let results = try await api.getThreads(ids: ids, format: .minimal, metadataHeaders: [], priority: priority)
+            for item in results {
+                switch item.result {
+                case .success(let thread): answers[item.id] = thread
+                case .failure(let error): if passesOn(error) { throw error }
+                }
+            }
+        } catch let error where passesOn(error) {
+            throw error
+        } catch {
+            log.notice("account \(account.rawValue): could not check \(count) missing message(s) "
+                       + "(\(AccountSyncer.code(error))); kept")
+        }
+        return answers
     }
 
     // Why: a message Gmail moved to another thread is missing from its old thread's answer but still on Gmail; only
