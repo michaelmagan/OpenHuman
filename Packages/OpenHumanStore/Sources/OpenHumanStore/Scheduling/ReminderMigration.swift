@@ -136,7 +136,8 @@ enum ReminderMigration {
                 }
                 // Why: a succeeded change means Gmail held the label; another device may already have ended that
                 // reminder, so waiting for a sync to show the label could wait forever
-                if status == "succeeded" || (try serverHolds(entry.label, tid: row.tid, account: account, in: db)) {
+                let holds = try status == "succeeded" || serverHolds(entry.label, tid: row.tid, account: account, in: db)
+                if holds {
                     entry.status = .confirmed
                     journal[row.id] = entry
                     try save(journal, account: account, in: db)
@@ -303,7 +304,7 @@ extension MailStore {
             let local = try Bool.fetchOne(db, sql: """
                 SELECT EXISTS (SELECT 1 FROM reminders WHERE account_id = ? AND state = 'active')
                 """, arguments: [account.rawValue]) ?? false
-            return !local || (try ReminderMigration.isDone(account: account.rawValue, in: db))
+            return try !local || ReminderMigration.isDone(account: account.rawValue, in: db)
         }
     }
 }
