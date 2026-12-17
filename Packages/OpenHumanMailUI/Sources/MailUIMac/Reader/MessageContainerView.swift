@@ -553,7 +553,7 @@ final class MessageContainerView: NSView {
         let key = key
         let inline = message.summary.attachments.filter { $0.contentID != nil }
         guard !inline.isEmpty else { return nil }
-        return InlinePartSource(attachments: inline) { [weak model] attachment in
+        return InlinePartSource(message: key, attachments: inline) { [weak model] attachment in
             guard let model else { throw CancellationError() }
             return try await model.attachmentFile(attachment, of: key)
         }

@@ -17,10 +17,14 @@ public struct SanitizerOptions: Sendable, Hashable {
     public var isForward: Bool
     // The Content-IDs of the message's parts; a cid: picture outside this set shows its alt text. nil when unknown
     public var inlineContentIDs: Set<String>?
+    // The reader writes inline pictures as `ohcid:<scope>/<id>` for the message's scope (`InlineParts.scope(for:)`),
+    // so the shared WebKit cache never hands one message's picture to another. nil keeps the plain `ohcid:<id>` form
+    public var inlinePartScope: String?
 
     public init(allowRemoteImages: Bool = false, trackerHosts: Set<String> = TrackerList.hosts,
                 limits: RenderLimits = .default, mode: Mode = .reader, trimBlankSpace: Bool = true,
-                isForward: Bool = false, inlineContentIDs: Set<String>? = nil) {
+                isForward: Bool = false, inlineContentIDs: Set<String>? = nil, inlinePartScope: String? = nil) {
+        self.inlinePartScope = inlinePartScope
         self.trimBlankSpace = trimBlankSpace
         self.isForward = isForward
         self.inlineContentIDs = inlineContentIDs
@@ -299,7 +303,7 @@ public enum HTMLSanitizer {
         }
 
         func isUnknownInlinePart(_ url: String) -> Bool {
-            guard let known = knownInlineIDs, let id = InlineParts.contentID(fromString: url) else { return false }
+            guard let known = knownInlineIDs, let id = InlineParts.unscopedContentID(fromString: url) else { return false }
             return !known.contains(id.lowercased())
         }
 
@@ -339,6 +343,7 @@ public enum HTMLSanitizer {
             var s = CSSSanitizer(allowRemoteImages: options.allowRemoteImages || options.mode == .compose,
                                  scopeSelectors: scoped, trackerHosts: options.trackerHosts)
             s.composeURLs = options.mode == .compose
+            if options.mode == .reader { s.inlinePartScope = options.inlinePartScope }
             return s
         }
 
@@ -919,7 +924,11 @@ public enum HTMLSanitizer {
             switch decision {
             case .allow(let url):
                 if options.mode == .reader, isUnknownInlinePart(url) { return nil }
-                if let id = InlineParts.contentID(fromString: url), inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
+                guard let id = InlineParts.unscopedContentID(fromString: url) else { return url }
+                if inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
+                if options.mode == .reader, let scope = options.inlinePartScope {
+                    return InlineParts.urlString(forContentID: id, scope: scope)
+                }
                 return url
             case .remote(let url):
                 remote += 1

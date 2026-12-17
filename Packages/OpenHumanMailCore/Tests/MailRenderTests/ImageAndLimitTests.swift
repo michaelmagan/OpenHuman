@@ -63,6 +63,60 @@ import Testing
     #expect(InlineParts.contentID(fromString: url) == "odd id/with?chars@x")
 }
 
+@Test func scopedInlinePartURLsNameTheirMessage() throws {
+    let key = MessageKey(account: AccountID(3), rowID: 41, gmailMessageID: GmailMessageID("m41"))
+    let scope = InlineParts.scope(for: key)
+    #expect(scope == "a3m41")
+    let url = InlineParts.urlString(forContentID: "<odd id/with?chars@x>", scope: scope)
+    #expect(url == "ohcid:a3m41/odd%20id%2Fwith%3Fchars@x")
+    let part = try #require(InlineParts.scopedPart(fromString: url))
+    #expect(part.scope == scope && part.contentID == "odd id/with?chars@x")
+    #expect(InlineParts.contentID(fromString: url) == "odd id/with?chars@x", "a copied reader URL still names its part")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:chart@x") == nil, "an unscoped URL has no scope")
+    #expect(InlineParts.scopedPart(fromString: "cid:a3m41/chart@x") == nil, "a cid: URL never carries a scope")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:folder/chart@x") == nil, "only the exact scope shape counts")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:a3m41/") == nil)
+    #expect(InlineParts.unscopedContentID(fromString: "ohcid:a3m41/chart@x") == "a3m41/chart@x")
+    #expect(InlineParts.isScope("a1m-5"[...]) && !InlineParts.isScope("a1m"[...]) && !InlineParts.isScope("am1"[...]))
+    let html = "<p>x</p><img src=\"ohcid:a1m7/chart@x\"><img src=\"cid:chart@x\">"
+    #expect(InlineParts.referencedContentIDs(inHTML: html) == ["chart@x"])
+}
+
+@Test func theReaderScopesEveryInlinePictureToItsOwnMessage() {
+    let key = MessageKey(account: AccountID(1), rowID: 6, gmailMessageID: GmailMessageID("m6"))
+    let html = """
+    <html><head><style>.a{background:url("cid:sheet@x")}</style></head><body background="cid:bg@x">\
+    <p class="a" style="background-image:url(cid:inline@x)">x</p>\
+    <img src="cid:image001.png@01D0"><img src="ohcid:a1m5/stolen@x"><img src="cid:part/one@x">\
+    <img src="data:image/png;base64,iVBORw0KGgo="></body></html>
+    """
+    guard case .html(let rendered) = MessageRenderer().render(MessageContent(html: html, text: nil), for: key,
+                                                               context: RenderContext()) else {
+        Issue.record("expected html"); return
+    }
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/image001.png@01D0\""))
+    #expect(rendered.html.contains("ohcid:a1m6/bg@x"), "the body background is scoped")
+    #expect(rendered.html.contains("ohcid:a1m6/sheet@x"), "a stylesheet picture is scoped")
+    #expect(rendered.html.contains("ohcid:a1m6/inline@x"), "an inline style picture is scoped")
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/a1m5%2Fstolen@x\""), "an email cannot pick another message's scope")
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/part%2Fone@x\""), "a Content-ID holding / stays one ID")
+    #expect(!rendered.html.contains("ohcid:a1m5/"))
+    #expect(rendered.html.contains("src=\"data:image/png;base64,"), "data: pictures are left alone")
+    #expect(rendered.inlineContentIDs.contains("image001.png@01D0"), "the IDs the reader collects stay unscoped")
+    #expect(rendered.inlineContentIDs.contains("a1m5/stolen@x"))
+
+    let other = MessageKey(account: AccountID(1), rowID: 7, gmailMessageID: GmailMessageID("m7"))
+    guard case .html(let second) = MessageRenderer().render(MessageContent(html: html, text: nil), for: other,
+                                                             context: RenderContext()) else {
+        Issue.record("expected html"); return
+    }
+    #expect(second.html.contains("src=\"ohcid:a1m7/image001.png@01D0\""), "the same Content-ID gets another URL")
+    guard case .html(let plain) = MessageRenderer().render(MessageContent(html: html, text: nil)) else {
+        Issue.record("expected html"); return
+    }
+    #expect(plain.html.contains("src=\"ohcid:image001.png@01D0\""), "a render for no message keeps the plain form")
+}
+
 @Test func nestingLimiterLeavesOrdinaryMailAlone() {
     for fixture in EmailFixture.all {
         let (out, changed) = NestingLimiter.limit(fixture.html, maxDepth: 200, maxTableDepth: 24)
