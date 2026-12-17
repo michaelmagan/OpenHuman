@@ -99,6 +99,13 @@ extension MailStore: AccountStoring {
             try Self.removeIfPresent(location.attachmentsDirectory.appendingPathComponent(String(id.rawValue), isDirectory: true))
         }
         for uuid in draftFolders { try deleteDraftDirectory(uuid) }
+        // Why: kept text not stored yet would otherwise stay on disk, and be stored at the next launch in whichever
+        // account is given this id next
+        if bumpsChangeFeed {
+            for name in DraftFiles.keptRecordFolders(of: id, in: location.draftsDirectory, fileManager: .default) {
+                try? deleteDraftDirectory(name)
+            }
+        }
         try write { db in
             try db.execute(sql: "DELETE FROM accounts WHERE account_id = ?", arguments: [id.rawValue])
             try db.execute(sql: "DELETE FROM settings WHERE scope = ?", arguments: ["account:\(id.rawValue)"])

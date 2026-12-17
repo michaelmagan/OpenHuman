@@ -73,6 +73,21 @@ enum DraftFiles {
         return names
     }
 
+    /// The folders holding a record of text kept as a new draft in `account` and not stored yet. Such a record sits
+    /// under its composer's id, which no draft row of the account names.
+    static func keptRecordFolders(of account: AccountID, in root: URL, fileManager fm: FileManager) -> [String] {
+        let names = (try? fm.contentsOfDirectory(atPath: root.path)) ?? []
+        return names.sorted().filter { name in
+            guard isFolderName(name[...]) else { return false }
+            let url = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent(recoveryRecordName)
+            guard let data = try? Data(contentsOf: url),
+                  let record = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let kept = record["kept"] as? [String: Any],
+                  let owner = kept["account"] as? NSNumber else { return false }
+            return owner.int64Value == account.rawValue
+        }
+    }
+
     // The newest change in the folder or anything inside it
     static func lastChange(of folder: URL, fileManager fm: FileManager) -> Date? {
         let attributes = try? fm.attributesOfItem(atPath: folder.path)

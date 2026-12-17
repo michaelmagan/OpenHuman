@@ -290,6 +290,8 @@ public final class ComposeSession: Identifiable {
         }
         if !services.canPersist { saveState = .localOnly(services.localOnlyReason) }
         services.draftFolders.claim(id.uuidString)
+        // Why: claims are known only to this process; a fresh date also keeps another Mail process's sweep away
+        services.recovery.markInUse([id.uuidString])
     }
 
     isolated deinit {
@@ -840,7 +842,7 @@ public final class ComposeSession: Identifiable {
     /// or a crash never loses it. The next launch stores it as a draft.
     private func keepKeptTextRecoverable() {
         guard draftKey == nil, keptTextPending else { return }
-        let kept = KeptDraftText(account: account.id, mode: mode, replyTo: replyTo,
+        let kept = KeptDraftText(account: account.id, accountEmail: account.email, mode: mode, replyTo: replyTo,
                                  replyToGmailMessageID: replyToGmailMessageID, fields: assembledFields())
         writeRecovery(DraftRecoveryRecord(draftID: keptTextKey.rawValue, version: 0, document: document,
                                           quotedText: quotedText, includeSignature: includesSignature, kept: kept))

@@ -47,14 +47,17 @@ public struct DraftRecoveryRecord: Codable, Hashable, Sendable {
 /// stored: everything needed to store it as a draft without the composer.
 public struct KeptDraftText: Codable, Hashable, Sendable {
     public var account: AccountID
+    // Why: account ids are reused once an account is removed. The text is stored only in an account with this address
+    public var accountEmail: String?
     public var mode: DraftMode
     public var replyTo: MessageKey?
     public var replyToGmailMessageID: GmailMessageID?
     public var fields: DraftFields
 
-    public init(account: AccountID, mode: DraftMode, replyTo: MessageKey?, replyToGmailMessageID: GmailMessageID?,
-                fields: DraftFields) {
+    public init(account: AccountID, accountEmail: String?, mode: DraftMode, replyTo: MessageKey?,
+                replyToGmailMessageID: GmailMessageID?, fields: DraftFields) {
         self.account = account
+        self.accountEmail = accountEmail
         self.mode = mode
         self.replyTo = replyTo
         self.replyToGmailMessageID = replyToGmailMessageID
@@ -66,6 +69,18 @@ public struct KeptDraftText: Codable, Hashable, Sendable {
         DraftInput(account: account, mode: mode, replyTo: replyTo, content: fields, carriesQuote: true,
                    replyToGmailMessageID: replyToGmailMessageID)
     }
+
+    // The same text outside its conversation, for when the message it answered is gone
+    public var unthreadedInput: DraftInput {
+        DraftInput(account: account, mode: .new, replyTo: nil, content: fields, carriesQuote: true,
+                   replyToGmailMessageID: nil)
+    }
+
+    /// Whether `candidate` is the account this text was written in. A record without an address never matches.
+    public func belongs(to candidate: Account) -> Bool {
+        guard candidate.id == account, let accountEmail, !accountEmail.isEmpty else { return false }
+        return candidate.email.caseInsensitiveCompare(accountEmail) == .orderedSame
+    }
 }
 
 public protocol DraftRecoveryStoring: Sendable {
@@ -74,10 +89,17 @@ public protocol DraftRecoveryStoring: Sendable {
     func remove(_ draft: DraftKey)
     /// Every record of kept text not stored as a draft yet.
     func keptRecords() -> [DraftRecoveryRecord]
+    /// Marks these draft folders as just changed, after saves and removals already started, so a sweep of unused
+    /// folders by another Mail process gives them its full grace.
+    func markInUse(_ folders: Set<String>)
+    /// Returns once every save and removal started before the call is on disk.
+    func waitForPendingWrites()
 }
 
 extension DraftRecoveryStoring {
     public func keptRecords() -> [DraftRecoveryRecord] { [] }
+    public func markInUse(_ folders: Set<String>) {}
+    public func waitForPendingWrites() {}
 }
 
 public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Sendable {
@@ -166,6 +188,18 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
                       let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data),
                       record.kept != nil, record.draftID == name else { return nil }
                 return record
+            }
+        }
+    }
+
+    public func markInUse(_ folders: Set<String>) {
+        let urls = folders.compactMap { url($0)?.deletingLastPathComponent() }
+        guard !urls.isEmpty else { return }
+        Self.queue.async {
+            let now = Date()
+            for folder in urls {
+                // A folder not made yet has nothing to protect
+                try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: folder.path)
             }
         }
     }

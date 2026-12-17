@@ -84,7 +84,11 @@ extension ComposeManager {
     static func unparkedSuffix(passed: Int, failed: Int) -> String? {
         let lost = passed + failed
         guard lost > 0 else { return nil }
-        if lost > 1 { return String(localized: "\(lost) schedules couldn't be put back, so those are drafts now.") }
+        if lost > 1 {
+            if failed == 0 { return String(localized: "Their scheduled times have passed, so those are drafts now.") }
+            if passed == 0 { return String(localized: "\(lost) schedules couldn't be put back, so those are drafts now.") }
+            return String(localized: "Some schedules couldn't be put back and others had passed, so those are drafts now.")
+        }
         return failed > 0
             ? String(localized: "Its schedule couldn't be put back, so it's a draft now.")
             : String(localized: "Its scheduled time has passed, so it's a draft now.")

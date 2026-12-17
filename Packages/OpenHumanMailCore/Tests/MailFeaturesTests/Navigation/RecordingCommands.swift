@@ -15,6 +15,7 @@ final class RecordingCommands: MailCommanding {
     private let discardFailure = Mutex<MailPortError?>(nil)
     private let sendFailures = Mutex<[DraftKey: MailPortError]>([:])
     private let createFailure = Mutex<MailPortError?>(nil)
+    private let threadedCreateFailure = Mutex<MailPortError?>(nil)
     private let scheduleFailure = Mutex<MailPortError?>(nil)
     private let applied = Mutex<[MailCommand]>([])
 
@@ -36,6 +37,8 @@ final class RecordingCommands: MailCommanding {
     func failSend(of key: DraftKey, with error: MailPortError) { sendFailures.withLock { $0[key] = error } }
     // Every draft creation fails until cleared with nil
     func failCreates(with error: MailPortError?) { createFailure.withLock { $0 = error } }
+    // Every reply and reply-all creation fails until cleared with nil, as when the message it answers is gone
+    func failThreadedCreates(with error: MailPortError?) { threadedCreateFailure.withLock { $0 = error } }
     // Every schedule fails until cleared with nil
     func failSchedules(with error: MailPortError?) { scheduleFailure.withLock { $0 = error } }
 
@@ -49,6 +52,9 @@ final class RecordingCommands: MailCommanding {
         record("createDraft")
         if let hold = createHold.withLock({ $0 }) { await hold.pass() }
         if let failure = createFailure.withLock({ $0 }) { throw failure }
+        if input.mode == .reply || input.mode == .replyAll, let failure = threadedCreateFailure.withLock({ $0 }) {
+            throw failure
+        }
         return try await store.createDraft(input)
     }
     func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {

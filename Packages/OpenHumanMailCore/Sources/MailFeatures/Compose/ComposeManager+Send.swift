@@ -852,6 +852,9 @@ extension ComposeManager {
         }
         await sendReminderUpdate?.value
         await sendDoneUpdate?.value
+        // Why: a kept record removed above is otherwise still queued when the app exits, and the next launch would
+        // store its text a second time and say it was unsent
+        recovery.waitForPendingWrites()
     }
 
     public var heldSendCount: Int { held.count + heldBatchSendCount }
