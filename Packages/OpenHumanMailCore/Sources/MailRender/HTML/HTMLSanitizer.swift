@@ -511,9 +511,11 @@ public enum HTMLSanitizer {
                 if lastBlank, !wasBlank { keptBlank = true }
             }
 
-            // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment
+            // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment.
+            // A forward's first header still uses up the hint then, so history nested in the forwarded mail folds
             var insideQuote = frame.insideQuote
-            if options.mode == .reader, !insideQuote, contentSeen, isRestFoldMarker(element, tag: tag, attrs: attrs),
+            if options.mode == .reader, !insideQuote, contentSeen || options.isForward && !forwardHeaderPassed,
+               isRestFoldMarker(element, tag: tag, attrs: attrs),
                frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true,
                !passForwardHeader() {
                 quoted = true
@@ -523,15 +525,20 @@ public enum HTMLSanitizer {
                 insideQuote = true
             }
             var wrap = false
-            if options.mode == .reader, !insideQuote, contentSeen {
-                if isQuotedHistory(tag: tag, attrs: attrs), !isForwarded(element, tag: tag) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: false)))
-                } else if isSignature(tag: tag, attrs: attrs) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: true)))
+            if options.mode == .reader, !insideQuote {
+                let history = isQuotedHistory(tag: tag, attrs: attrs)
+                // Why: a Gmail or Apple Mail forward header is quoted history, so Outlook headers inside it are older mail
+                if history { forwardHeaderPassed = true }
+                if contentSeen {
+                    if history, !isForwarded(element, tag: tag) {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: false)))
+                    } else if isSignature(tag: tag, attrs: attrs) {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: true)))
+                    }
+                    if wrap { quoted = true }
                 }
-                if wrap { quoted = true }
             }
             let index = elements.count
             if purpose == .html {

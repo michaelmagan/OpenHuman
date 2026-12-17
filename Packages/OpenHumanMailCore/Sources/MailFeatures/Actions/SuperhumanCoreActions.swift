@@ -132,7 +132,8 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
             feedback.failed("Couldn't read the message")
             return
         }
-        let text = PlainTextExtractor.extract(content).trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = PlainTextExtractor.extract(content, isForward: ForwardSubject.isForward(subject))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else {
             environment.notices.post("This message has no text to save", style: .info, duration: NoticeCenter.infoDuration)
             return
