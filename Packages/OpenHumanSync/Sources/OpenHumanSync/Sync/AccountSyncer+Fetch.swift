@@ -28,8 +28,9 @@ extension AccountSyncer {
         return stubs.filter { $0.historyId == nil || needed.contains($0.id) }.map(\.id)
     }
 
+    // `paced` charges the backfill pacer for the lookups a sweep sends, as the caller charged it for the threads
     func fetchThreadChunk(_ ids: [String], generation: Int, priority: RequestPriority, sweep: Bool,
-                          tombstone: HistoryID) async throws -> ThreadFetch {
+                          tombstone: HistoryID, paced: Bool = false) async throws -> ThreadFetch {
         var out = ThreadFetch()
         guard !ids.isEmpty else { return out }
         // Why: a run that stores a reply while this request waits must not see it deleted by this older answer
@@ -70,7 +71,8 @@ extension AccountSyncer {
             if !result.unknownLabelIDs.isEmpty { try await refreshLabels() }
         }
         if sweep {
-            for (id, thread) in out.threads {
+            var candidates: [(historyID: HistoryID, versions: [StoredMessageVersion])] = []
+            for (id, thread) in out.threads.sorted(by: { $0.key < $1.key }) {
                 let present = Set((thread.messages ?? []).map(\.id))
                 let threadHistory = thread.historyId.flatMap { UInt64($0) }.map { HistoryID($0) }
                 // Why: a row stored in this generation with history newer than the answer was written after Gmail
@@ -82,25 +84,55 @@ extension AccountSyncer {
                         && (row.generation < generation
                             || threadHistory.map { row.historyID.rawValue != 0 && row.historyID <= $0 } == true)
                 }
-                if !stale.isEmpty {
-                    out.counts.deleted += try store.deleteMessagesIfUnchanged(stale, account: account,
-                                                                              historyID: threadHistory ?? tombstone).updated
-                }
+                if !stale.isEmpty { candidates.append((threadHistory ?? tombstone, stale)) }
             }
-        }
-        // Why: a thread 404 may come from a replica that has not seen the thread yet, and there is no answer to hold
-        // the rows to, so outside a resync they are kept; a real deletion arrives through history. A resync's expired
-        // history cannot bring it, so a row from before the resync is held to the 404 as its sweep would hold it; a row
-        // stored since may be news the answering replica has not seen
-        if sweep, !out.gone.isEmpty {
-            let goneMessages = out.gone.flatMap { before[GmailThreadID($0)] ?? [] }
-                .filter { $0.generation < generation }
-            if !goneMessages.isEmpty {
-                out.counts.deleted += try store.deleteMessagesIfUnchanged(goneMessages, account: account,
-                                                                          historyID: tombstone).updated
+            // Why: a thread 404 may come from a replica that has not seen the thread yet, and there is no answer to
+            // hold the rows to, so outside a resync they are kept; a real deletion arrives through history. A resync's
+            // expired history cannot bring it, so a row from before the resync is held to the 404 as its sweep would
+            // hold it; a row stored since may be news the answering replica has not seen
+            for id in out.gone.sorted() {
+                let rows = (before[GmailThreadID(id)] ?? []).filter { $0.generation < generation }
+                if !rows.isEmpty { candidates.append((tombstone, rows)) }
             }
+            out.counts.deleted += try await deleteConfirmedGone(candidates, priority: priority, paced: paced)
         }
         return out
+    }
+
+    // Why: a message Gmail moved to another thread is missing from its old thread's answer, and its old thread may
+    // answer 404, but it is still on Gmail; deleted here with a marker, the copy the walk later reads from its new
+    // thread would be refused. Only rows a direct lookup also does not find are deleted. The rest stay: the walk
+    // stores them again under their new thread, and the resync's generation sweep removes any it never reaches.
+    private func deleteConfirmedGone(_ candidates: [(historyID: HistoryID, versions: [StoredMessageVersion])],
+                                     priority: RequestPriority, paced: Bool) async throws -> Int {
+        let ids = candidates.flatMap { $0.versions.map(\.gmailMessageID) }
+        guard !ids.isEmpty else { return 0 }
+        let notFound: Set<GmailMessageID>
+        do {
+            notFound = try await BodyFetcher.confirmNotFound(
+                ids, account: account, api: api, priority: priority, log: log,
+                pace: { method, count in
+                    if paced { try await self.pace(BackfillPacer.cost(method, count: count), calls: count) }
+                })
+        } catch let error where BodyFetcher.isRateLimit(error) {
+            // Why: the threads are already stored; the rows wait for the generation sweep or a later check
+            log.notice("account \(account.rawValue): could not confirm \(ids.count) missing message(s) "
+                       + "(\(Self.code(error))); kept")
+            return 0
+        }
+        var deleted = 0
+        for candidate in candidates {
+            let gone = candidate.versions.filter { notFound.contains($0.gmailMessageID) }
+            guard !gone.isEmpty else { continue }
+            deleted += try store.deleteMessagesIfUnchanged(gone, account: account,
+                                                           historyID: candidate.historyID).updated
+        }
+        let kept = ids.count - notFound.count
+        if kept > 0 {
+            log.info("account \(account.rawValue): resync kept \(kept) message(s) missing from their thread; not "
+                     + "proven deleted")
+        }
+        return deleted
     }
 
     // Item failures land in `outcomes` for the caller to settle; an account failure (auth, quota, network) throws.

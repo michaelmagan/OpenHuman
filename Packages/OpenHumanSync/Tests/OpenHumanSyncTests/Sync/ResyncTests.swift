@@ -249,6 +249,57 @@ import Testing
         #expect(try h.store.sweepGeneration(account: h.account, olderThan: 2, newerThan: nil) == 0)
     }
 
+    // Gmail moved an older message of an archived thread to another thread, writing no history. The walk reads the
+    // old thread first (its newest message is newer), and the old thread may also answer 404 from a lagging replica
+    @Test(arguments: [false, true])
+    func aMessageMovedToAnotherThreadIsKeptByTheResync(oldThreadAnswersNotFound: Bool) async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.fetchChunk = 1
+        let h = try SyncHarness(settings: settings)
+        let (moved, thread) = await h.gmail.deliver(subject: "Plans", labels: [])
+        let (stays, _) = await h.gmail.deliver(subject: "Re: Plans", labels: [], threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        #expect(try h.message(moved) != nil)
+        #expect(try h.message(stays) != nil)
+
+        await h.gmail.moveMessage(moved, toThread: "rethreaded")
+        if oldThreadAnswersNotFound { await h.gmail.failThread(thread, with: .notFound("threads/\(thread)")) }
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        #expect(await h.syncer.runBackfill() == .complete)
+        await h.gmail.failThread(thread, with: nil)
+
+        #expect(try h.message(moved) != nil, "stored again from its new thread")
+        let generation = try h.status().generation
+        for id in [moved, stays] {
+            let copy = try await h.gmail.getMessage(id: id, format: .metadata, metadataHeaders: [], priority: .sync)
+            let result = try h.store.upsertMessages([try GmailMapper.messageUpsert(copy, includeBody: false)],
+                                                    account: h.account, generation: generation)
+            #expect(result.skippedTombstoned == 0, "no deletion marker for a message Gmail still has")
+        }
+    }
+
+    @Test func aMessageGoneFromItsThreadAndFromGmailIsStillDeletedByTheResync() async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.fetchChunk = 1
+        let h = try SyncHarness(settings: settings)
+        let (gone, thread) = await h.gmail.deliver(subject: "Plans", labels: [])
+        let (stays, _) = await h.gmail.deliver(subject: "Re: Plans", labels: [], threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        await h.gmail.deleteMessagePermanently(gone)
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        #expect(try h.message(gone) == nil)
+        #expect(try h.message(stays) != nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+    }
+
     @Test func messagesUpsertedByTheResyncCarryTheNewGeneration() async throws {
         let h = try SyncHarness()
         await h.gmail.seedInbox(count: 2)

@@ -122,9 +122,11 @@ struct SendPipeline: Sendable {
             threadID: draft.gmailThreadID)
 
         // Why: Gmail's copy is looked at before every send. It may be gone, already sent by an earlier attempt whose
-        // answer was lost, or changed on another device since this Mac saved it.
+        // answer was lost, or changed on another device since this Mac saved it. A local copy that may lack a body
+        // part reads Gmail's whole copy, at no extra request, to tell (see `DegradedDraftBody`)
         let remote: GmailDraft
-        switch await presence(gmailDraftID, report: &report) {
+        let format: MessageFormat = DegradedDraftBody.mayBe(draft.content) ? .full : .metadata
+        switch await presence(gmailDraftID, format: format, report: &report) {
         case .gone:
             let removed = [draft.gmailMessageID].compactMap { $0 }
             if sendIssued {
@@ -186,6 +188,14 @@ struct SendPipeline: Sendable {
             // and HTML, and is sent as Gmail holds it
             let ours = Self.header("Message-ID", of: remote).map { Self.bare($0) == Self.bare(message.messageID) } ?? false
             let refresh = !strip && !sendIssued && ours && Self.dateIsStale(remote, now: now)
+            // Why: a copy read here while a body part Gmail sent by attachment ID could not be downloaded lacks that
+            // part; rebuilt from it, the send would replace Gmail's complete copy and send the empty or plain body.
+            // The send is held until a refresh has read the whole copy and the user has seen it
+            if strip, !ours, let current = remote.message,
+               DegradedDraftBody.matches(draft.content, unfilled: current) {
+                context.log.notice("draft \(draft.id.rawValue): the local copy lacks a body part; holding the send")
+                return .init(.fail(code: "remote_changed", message: MailStore.remoteChangedSendError))
+            }
             if strip || refresh {
                 var build: DrainContext.DraftBuild?
                 do {
@@ -710,10 +720,11 @@ struct SendPipeline: Sendable {
         return upsert
     }
 
-    func presence(_ id: GmailDraftID, report: inout OperationDrainer.PassReport) async -> Presence {
+    func presence(_ id: GmailDraftID, format: MessageFormat = .metadata,
+                  report: inout OperationDrainer.PassReport) async -> Presence {
         do {
             report.gmailCalls += 1
-            return .exists(try await context.api.getDraft(id: id.rawValue, format: .metadata))
+            return .exists(try await context.api.getDraft(id: id.rawValue, format: format))
         } catch GmailError.notFound {
             return .gone
         } catch {

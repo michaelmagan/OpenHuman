@@ -40,9 +40,20 @@ extension AccountSyncer {
                 }
             }
             if !gone.isEmpty {
-                // Gmail no longer has these: drop the local rows, or they would be requested on every run
-                let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
-                _ = try store.deleteMessages(gone, account: account, historyID: tombstone)
+                // Why: a 404 may come from a replica that has not seen the message yet, and a marker at the account's
+                // history would refuse every later copy. Only a message proven gone is deleted; a kept one waits like
+                // a failing part, so a message Gmail keeps answering 404 for does not cost requests on every run
+                do {
+                    let checked = try await BodyFetcher.deleteIfProvenGone(gone, account: account, store: store,
+                                                                           api: api, priority: .sync, log: log)
+                    for id in checked.kept {
+                        inviteSkipped[id] = now.addingTimeInterval(Self.inviteSkipInterval)
+                    }
+                } catch let error where BodyFetcher.isRateLimit(error) {
+                    // Why: nothing was deleted; the rows are asked again on a later run
+                    log.notice("account \(account.rawValue): invite check could not confirm \(gone.count) missing "
+                               + "message(s) (\(Self.code(error))); kept")
+                }
             }
             log.info("account \(account.rawValue): invite check stored \(stored) of \(wanted.count) bodies")
             return stored
