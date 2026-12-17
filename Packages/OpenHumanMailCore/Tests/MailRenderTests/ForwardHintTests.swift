@@ -226,6 +226,18 @@ private let innerOutlookForward = "<div><div id=\"appendonsend\"></div><hr style
     #expect(plain != renderer.cacheKey(for: key, context: RenderContext(inlineContentIDs: ["logo@example.com"])))
 }
 
+@Test func theCacheNameChangesWithTheKnownInlineParts() {
+    let renderer = MessageRenderer()
+    let key = MessageKey(account: AccountID(rawValue: 1), rowID: 1, gmailMessageID: GmailMessageID("m1"))
+    func name(_ ids: Set<String>?) -> String {
+        renderer.cacheKey(for: key, context: RenderContext(inlineContentIDs: ids)).stableName
+    }
+    let names = [name(nil), name([]), name(["logo@example.com"]), name(["logo@example.com", "chart@example.com"])]
+    #expect(Set(names).count == names.count, "each set of known parts has its own name")
+    #expect(name(["logo@example.com", "chart@example.com"]) == name(["chart@example.com", "logo@example.com"]))
+    #expect(!name(nil).contains("-cid"), "without known parts the name format is unchanged")
+}
+
 @Test func plainTextExtractionKeepsAForwardVisible() {
     let forward = PlainTextExtractor.text(fromHTML: outlookForward, isForward: true)
     #expect(forward.contains("The venue contract is signed."))

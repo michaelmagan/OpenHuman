@@ -389,7 +389,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
     }
 
     static func content(_ body: MessageBody) -> MessageContent {
-        MessageContent(html: body.html, text: body.text, textFormat: textFormat(body.textFormat))
+        MessageContent(html: body.html, text: body.text, textFormat: textFormat(body.textFormat),
+                       inlineContentIDs: Set(body.inlineParts.keys))
     }
 
     static func textFormat(_ format: BodyTextFormat) -> MessageTextFormat {

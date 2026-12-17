@@ -13,11 +13,22 @@ final class UITestSource: MailDataSource, @unchecked Sendable {
     private let details: [ThreadKey: ConversationDetail]
     private let bodies: [MessageKey: MessageContent]
     private let files: [Int64: URL]
+    private let keepsDetailsOpen: Bool
+    private let lock = NSLock()
+    private var detailWatchers: [ThreadKey: [AsyncThrowingStream<ConversationDetail?, Error>.Continuation]] = [:]
 
-    init(details: [ConversationDetail], bodies: [MessageKey: MessageContent], files: [Int64: URL] = [:]) {
+    init(details: [ConversationDetail], bodies: [MessageKey: MessageContent], files: [Int64: URL] = [:],
+         keepsDetailsOpen: Bool = false) {
         self.details = Dictionary(uniqueKeysWithValues: details.map { ($0.id, $0) })
         self.bodies = bodies
         self.files = files
+        self.keepsDetailsOpen = keepsDetailsOpen
+    }
+
+    /// Sends a newer detail to open observations; needs `keepsDetailsOpen`
+    func emit(_ detail: ConversationDetail) {
+        let watchers = lock.withLock { detailWatchers[detail.id] ?? [] }
+        for watcher in watchers { watcher.yield(detail) }
     }
 
     func accounts() -> AsyncThrowingStream<[Account], Error> {
@@ -30,7 +41,12 @@ final class UITestSource: MailDataSource, @unchecked Sendable {
 
     func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> {
         let detail = details[key]
-        return AsyncThrowingStream { $0.yield(detail); $0.finish() }
+        let keepsOpen = keepsDetailsOpen
+        return AsyncThrowingStream { continuation in
+            continuation.yield(detail)
+            guard keepsOpen else { return continuation.finish() }
+            self.lock.withLock { self.detailWatchers[key, default: []].append(continuation) }
+        }
     }
 
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> {

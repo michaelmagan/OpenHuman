@@ -10,6 +10,13 @@ struct InlinePartSource: Sendable {
     func attachment(forContentID id: String) -> AttachmentInfo? {
         attachments.first { $0.contentID.map { InlineParts.matches($0, id) } ?? false }
     }
+
+    /// The Content-IDs of `attachments` that the HTML references, normalized so order and case do not matter
+    static func servedIDs(_ attachments: [AttachmentInfo], referencedBy ids: [String]) -> Set<String> {
+        let referenced = Set(ids.map { InlineParts.normalize($0).lowercased() })
+        let listed = attachments.compactMap { $0.contentID.map { InlineParts.normalize($0).lowercased() } }
+        return Set(listed.filter(referenced.contains))
+    }
 }
 
 @MainActor

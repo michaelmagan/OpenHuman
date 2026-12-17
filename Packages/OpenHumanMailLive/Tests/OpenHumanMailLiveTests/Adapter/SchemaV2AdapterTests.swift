@@ -42,3 +42,12 @@ private func firstValue<T: Sendable>(_ stream: AsyncThrowingStream<T, Error>) as
     #expect(content(.flowed).textFormat == .flowed(delSp: false))
     #expect(content(.flowedDelSp).textFormat == .flowed(delSp: true))
 }
+
+@Test func aStoredBodyCarriesItsInlinePartIDs() {
+    let mid = MessageRowID(rawValue: 1)
+    let part = AttachmentItem(id: 7, messageRowID: mid, partID: "1.2", filename: "shot.png", mimeType: "image/png", size: 10,
+                              contentID: "shot@example.com", isInline: true)
+    let body = MessageBody(messageRowID: mid, html: "<img src=\"cid:shot@example.com\">", hasRemoteContent: false,
+                           inlineParts: ["shot@example.com": part], decodeWarnings: [])
+    #expect(MailStoreAdapter.content(body).inlineContentIDs == ["shot@example.com"])
+}
