@@ -64,7 +64,7 @@ extension ComposeManager {
         discardingDrafts.insert(key)
         pendingDraftDiscards[id] = key
         push("Discarded draft", .discardStoredDraft(batch: id),
-             expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)),
+             expiresAt: undoDeadline(after: NoticeCenter.seconds(timing.discardWindow)),
              threads: draft.thread.map { [$0] } ?? [])
         let timing = self.timing
         let task = Task { [weak self] in

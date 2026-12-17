@@ -106,7 +106,7 @@ actor AccountRuntime {
             self.drainer = drainer
             await drainer.start()
         }
-        if !schedulerKinds.isEmpty { scheduler = makeScheduler() }
+        if !schedulerKinds.isEmpty { scheduler = makeScheduler(startedAt: env.clock.now) }
         startWatchers()
         pollTask = Task { await self.pollLoop() }
     }
@@ -377,7 +377,9 @@ actor AccountRuntime {
                          gate: gate, draftEchoes: draftEchoes)
     }
 
-    private func makeScheduler() -> Scheduler {
+    // `startedAt`: set for the runtime's own scheduler, so a send-later draft already due when it starts is flagged
+    // rather than sent. A background refresh's one-off pass leaves it nil and sends due drafts as before
+    private func makeScheduler(startedAt: Date? = nil) -> Scheduler {
         let reachability = env.reachability
         let context = RunnerContext(account: account, store: env.store, syncer: syncer, api: api, clock: env.clock,
                                     jitter: env.jitter, emit: env.emit,
@@ -393,7 +395,9 @@ actor AccountRuntime {
             switch kind {
             case .reminder: runners.append(ReminderRunner(context))
             case .snooze: runners.append(SnoozeRunner(context))
-            case .sendLater: runners.append(SendLaterRunner(context, isDraftBeingEdited: { openDrafts.isOpen($0) }))
+            case .sendLater:
+                runners.append(SendLaterRunner(context, startedAt: startedAt,
+                                               isDraftBeingEdited: { openDrafts.isOpen($0) }))
             }
         }
         let store = env.store

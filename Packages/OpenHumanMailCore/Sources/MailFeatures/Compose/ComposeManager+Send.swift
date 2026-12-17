@@ -72,6 +72,8 @@ extension ComposeManager {
         }
         if warnsBeforeSending(session, .send) { return }
         if await asksSendConfirmation(session, .send) { return }
+        // Why: sending replaces the draft's schedule; an Undo then leaves a plain draft, and says so
+        let wasScheduled = session.sendAt != nil
         // Why: the forced save comes first, before any other wait, so a pending autosave is cancelled rather than run
         guard await session.save(force: true), let key = session.draftKey else {
             guard stillSending(session) else { return }
@@ -82,6 +84,7 @@ extension ComposeManager {
         let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
         undoSendSeconds = seconds
         let marksDone = await marksDoneWhenSent(session)
+        await adoptScheduledReminder(of: session, draft: key)
         // Why: Discard or Delete pressed while the save or these reads ran wins; it owns the draft from here
         guard stillSending(session) else { return }
         // Why: the stored draft may have been sent or deleted elsewhere during this save; what the save kept as a new
@@ -109,15 +112,15 @@ extension ComposeManager {
         addOutgoing(session, earlier: earlier)
         hide(session)
         returnToList(after: session)
-        let heldSend = HeldSend(session: session, token: token)
+        let heldSend = HeldSend(session: session, token: token, wasScheduled: wasScheduled)
         held[session.id] = heldSend
         if marksDone, let thread = session.thread { await archiveAfterSend(PendingSendDone(draft: key, thread: thread)) }
         let title: LocalizedStringResource = session.mode == .reply || session.mode == .replyAll
             ? "Reply sent."
             : "Sending to \(Self.recipientSummary(session.allRecipients))…"
-        let expiresAt = Date().addingTimeInterval(token.sendAfter.timeIntervalSince(timing.now()))
-        addSending(session, draft: key, state: .queued(until: expiresAt))
-        push(title, .send(session: session.id, token: token), expiresAt: expiresAt, view: session.id)
+        let window = token.sendAfter.timeIntervalSince(timing.now())
+        addSending(session, draft: key, state: .queued(until: Date().addingTimeInterval(window)))
+        push(title, .send(session: session.id, token: token), expiresAt: undoDeadline(after: window), view: session.id)
         track(watchHeldSend(heldSend, draft: key))
         // Why: the send counts as started only once its reminder intent is stored, so a crash can't lose it
         await intentWrite?.value
@@ -341,7 +344,7 @@ extension ComposeManager {
         do {
             cancelled = try await commands.cancelSend(token)
         } catch {
-            let again = HeldSend(session: heldSend.session, token: token)
+            let again = HeldSend(session: heldSend.session, token: token, wasScheduled: heldSend.wasScheduled)
             held[id] = again
             track(watchHeldSend(again, draft: token.draft))
             throw error
@@ -352,6 +355,7 @@ extension ComposeManager {
             removeSending(id)
             showPlace(of: heldSend.session)
             reopen(heldSend.session)
+            if heldSend.wasScheduled { heldSend.session.notice = Self.unscheduledByUndoNotice }
         } else {
             setOutgoing(id, .sending)
             setSending(id, .sending)
@@ -391,7 +395,11 @@ extension ComposeManager {
         removeSending(id)
         showPlace(of: going.session)
         reopen(going.session)
+        if going.wasScheduled { going.session.notice = Self.unscheduledByUndoNotice }
     }
+
+    static let unscheduledByUndoNotice = ComposeSession.Notice(
+        .info, String(localized: "Not sent. It's a draft now and no longer scheduled."))
 
     // A report that stopped when the row left `sending` during the undo starts again for what happens next. One that
     // is still running, or already told the outcome, is left alone
@@ -584,8 +592,15 @@ extension ComposeManager {
         return .started(Task { [weak self] in
             do {
                 try await commands.cancelScheduledSend(key)
-                self?.forgetSending(draft: key)
-                self?.push("Send later canceled", .reschedule(draft: key.rawValue, to: at, condition: condition))
+                guard let self else { return }
+                // The scheduler, here or on another device, may have taken it first; the store then leaves it going out
+                if await self.isOnItsWay(key) {
+                    self.environment.notices.post(Self.tooLateToCancelText, style: .info,
+                                                  duration: NoticeCenter.infoDuration)
+                    return
+                }
+                self.forgetSending(draft: key)
+                self.push("Send later canceled", .reschedule(draft: key.rawValue, to: at, condition: condition))
             } catch {
                 let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
                 session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't cancel. \(detail)"))
@@ -759,7 +774,7 @@ extension ComposeManager {
             track(Task { try? await commands.setReviewState(key, .rejected) })
         }
         let entry = push("Discarded draft", .discard(session: session.id),
-                         expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)))
+                         expiresAt: undoDeadline(after: NoticeCenter.seconds(timing.discardWindow)))
         pendingDiscards[session.id]?.undoEntry = entry
         let timing = self.timing
         let id = session.id
@@ -832,6 +847,11 @@ extension ComposeManager {
         !held.isEmpty || heldBatchSendCount > 0 || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
             || !pendingDraftDiscards.isEmpty
             || sessions.contains { $0.canPersist && $0.hasUserEdits }
+    }
+
+    // Where an undo window of `seconds` opened now ends, on the undo coordinator's clock, which decides expiry
+    func undoDeadline(after seconds: TimeInterval) -> Date {
+        environment.undo?.deadline(after: seconds) ?? Date().addingTimeInterval(seconds)
     }
 
     @discardableResult

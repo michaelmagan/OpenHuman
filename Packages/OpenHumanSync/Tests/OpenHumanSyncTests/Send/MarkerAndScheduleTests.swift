@@ -284,6 +284,30 @@ import Testing
         #expect(try h.draft(id).state == .sent)
     }
 
+    // Send from the composer on a scheduled draft, then Undo: the draft stays a plain draft here and in Gmail, so
+    // neither this scheduler nor another install's sends it on its old time
+    @Test func anUndoneAppSendOfAScheduledDraftLeavesAPlainDraftHereAndInGmail() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID != nil)
+        let sending = try h.draft(id)
+        #expect(sending.state == .sending && sending.sendAt == nil)
+        #expect(sending.extraHeaders[OHGmailLabels.sendAtHeader] == nil)
+
+        #expect(try h.store.cancelSend(receipt))
+        await drainer.drainOnce()
+        let draft = try h.draft(id)
+        #expect(draft.state == .editing && draft.sendAt == nil && !draft.isDirty)
+        let message = try #require(draft.gmailMessageID).rawValue
+        #expect(lines(try await h.rawOnGmail(message), startingWith: "x-openhuman-send-at").isEmpty)
+        #expect(!(await h.labelNames(ofMessage: message)).contains { DraftMessage.isMarkerLabel($0) })
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        let later = h.clock.now.addingTimeInterval(3 * 86_400)
+        #expect(try h.store.dueItems(account: h.account, now: later).scheduledSendsDue.isEmpty)
+    }
+
     @Test func aSendLaterDraftAnotherInstallSentFirstIsNeverSentTwice() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()

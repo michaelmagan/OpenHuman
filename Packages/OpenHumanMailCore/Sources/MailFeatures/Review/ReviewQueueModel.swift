@@ -356,7 +356,7 @@ public final class ReviewQueueModel {
         guard let undo = environment.undo,
               let payload = try? JSONEncoder().encode(ReviewUndoAction(row: id, draft: key.rawValue)) else { return }
         undo.push(UndoCoordinator.Entry(title: "Discarded draft", token: UndoToken(payload: payload),
-                                        expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)),
+                                        expiresAt: undo.deadline(after: NoticeCenter.seconds(timing.discardWindow)),
                                         undoer: undoer))
     }
 

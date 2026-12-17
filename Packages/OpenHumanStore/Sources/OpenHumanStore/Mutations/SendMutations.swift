@@ -16,7 +16,7 @@ enum SendMutations {
         guard origin == .app || origin == .scheduler else {
             throw StoreError.conflict("only the app's send action or the send-later scheduler can send (origin \(origin.rawValue))")
         }
-        let row = try DraftRow.load(id, in: db)
+        var row = try DraftRow.load(id, in: db)
         try MailStore.requireWritableAccount(AccountID(row.account), in: db)
         switch row.state {
         case .sending: throw StoreError.conflict("draft \(id.rawValue) is already being sent")
@@ -43,13 +43,20 @@ enum SendMutations {
                 }
             }
         }
+        let goneBefore = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
+        // Why: the app's send replaces the schedule. Left on the row, a cancelled send (Undo, or the launch reconcile of
+        // an interrupted one) would derive the draft back to `scheduled`, perhaps past due, and the scheduler would then
+        // send the message the person had just stopped. The upload below takes the send time off Gmail's copy too
+        if origin == .app, row.sendAt != nil || DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: row.headers) != nil {
+            _ = try DraftMutations.bump(row, sets: DraftMutations.unschedule(row), in: db)
+            row = try DraftRow.load(id, in: db)
+        }
         let now = nowMillis()
         let sendAfter = now + holdMillis(undoWindow)
         var upsert: Int64?
         if row.isDirty || row.gmailDraftID == nil {
             upsert = try DraftMutations.enqueueUpsert(row, origin: origin, in: db)
         }
-        let goneBefore = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
         let prior = try earlierSends(of: row, recreate: goneBefore, in: db)
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)

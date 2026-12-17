@@ -178,12 +178,72 @@ import Testing
     }
 
     private func runner(_ h: EngineHarness, _ syncer: AccountSyncer, editing: EditingFlag,
-                        events: EventLog = EventLog(), reachable: EditingFlag? = nil) -> SendLaterRunner {
+                        events: EventLog = EventLog(), reachable: EditingFlag? = nil,
+                        startedAt: Date? = nil) -> SendLaterRunner {
         let context = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
                                     jitter: .zero, emit: { events.append($0) }, pokeDrainer: {},
                                     isReachable: { reachable?.isOn ?? true },
                                     labelsFreshness: LabelsFreshness())
-        return SendLaterRunner(context, isDraftBeingEdited: { _ in editing.isOn })
+        return SendLaterRunner(context, startedAt: startedAt, isDraftBeingEdited: { _ in editing.isOn })
+    }
+
+    // A crash or quit inside a Discard's undo window, or while a composer held the draft, loses the claim that kept it
+    // from going out. The next runner, as after a relaunch, flags it instead of sending it with no undo
+    @Test func aDraftAlreadyDueWhenTheRunnerStartsIsFlaggedNotSent() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        let events = EventLog()
+        let before = runner(h, syncer, editing: editing, events: events)
+        try await before.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(heldOpen(events) == [id])
+        #expect(try h.store.draft(id)?.state == .scheduled)
+
+        // Relaunched a minute later with nothing holding the draft any more
+        editing.set(false)
+        let after = runner(h, syncer, editing: editing, events: events, startedAt: sendAt.addingTimeInterval(60))
+        try await after.reconcile(account: h.account, now: sendAt.addingTimeInterval(61))
+        let row = try #require(try h.store.draft(id))
+        #expect(row.state == .failed && row.lastError == "scheduled time passed while Mail was closed")
+        #expect(needsConfirmation(events) == [id])
+        try await after.reconcile(account: h.account, now: sendAt.addingTimeInterval(3_600))
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+    }
+
+    @Test func theEngineFlagsADraftThatCameDueBeforeItStarted() async throws {
+        let h = try await EngineHarness()
+        let sendAt = h.clock.now.addingTimeInterval(60)
+        let gmailDraft = try await scheduleOnServer(h, at: sendAt)
+        // Mail was not running at the send time; it starts two minutes later
+        h.clock.advance(to: sendAt.addingTimeInterval(120))
+        let engine = h.engine()
+        await engine.setTestSeams(jitter: .zero)
+        let events = EngineEvents(engine)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let id = try #require(try await engine.fetchDraft(account: h.account, gmailDraftID: GmailDraftID(gmailDraft)))
+
+        try await eventually("flagged") { try h.store.draft(id)?.state == .failed }
+        #expect(try h.store.draft(id)?.lastError == "scheduled time passed while Mail was closed")
+        try await eventually("needs-confirmation event") { events.needsConfirmation.contains(id) }
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        await engine.stop()
+    }
+
+    @Test func aDraftThatComesDueAfterTheRunnerStartedStillSends() async throws {
+        let h = try await EngineHarness()
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+        let (id, sendAt) = try await dueDraft(h, syncer)
+        let editing = EditingFlag()
+        editing.set(false)
+        let events = EventLog()
+        let runner = runner(h, syncer, editing: editing, events: events, startedAt: sendAt.addingTimeInterval(-1))
+        try await runner.reconcile(account: h.account, now: sendAt.addingTimeInterval(1))
+        #expect(try sendOps(h, id).count == 1)
+        #expect(needsConfirmation(events).isEmpty)
     }
 
     @Test func aDueDraftOpenInAComposerWaitsUntilTheComposerCloses() async throws {

@@ -466,7 +466,7 @@ public final class ThreadActionHandler: ActionHandler {
             entry = try await undo.perform("Unsubscribing from \(sender)…", threads: change?.threads ?? [],
                                            via: UnsubscribeUndoer(handler: self, id: id, port: commands),
                                            reopens: local?.reopens,
-                                           expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(window))) {
+                                           expiresAt: undo.deadline(after: NoticeCenter.seconds(window))) {
                 guard let change else { return UndoToken(payload: Data()) }
                 return try await commands.apply(change)
             }

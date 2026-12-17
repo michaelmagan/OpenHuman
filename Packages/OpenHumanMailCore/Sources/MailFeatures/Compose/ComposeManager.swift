@@ -515,6 +515,8 @@ public final class ComposeManager: ActionPresenting {
 struct HeldSend {
     let session: ComposeSession
     let token: SendToken
+    // The draft had a send time when Send was pressed; the send replaced it
+    var wasScheduled = false
     var watcher = UUID()
 }
 

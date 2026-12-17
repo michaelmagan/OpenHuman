@@ -28,7 +28,7 @@ final class ComposeFixture {
         recorder = RecordingCommands(store)
         env = AppEnvironment(data: store, commands: writePort ? recorder : nil, accounts: store,
                              settings: settings?(store) ?? store, isFake: true, featureFlags: flags, platform: platform,
-                             ai: ai, isLiveAccount: isLiveAccount)
+                             ai: ai, isLiveAccount: isLiveAccount, undoClock: { fixedNow })
         router = env.router
         compose = env.compose
         compose.staging = DirectoryAttachmentStaging(directory: stagingDirectory.url)

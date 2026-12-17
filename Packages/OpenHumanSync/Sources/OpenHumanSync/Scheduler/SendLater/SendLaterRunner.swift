@@ -16,9 +16,16 @@ struct SendLaterRunner: ScheduleRunner {
     private let log = Log(.scheduler)
     private let isDraftBeingEdited: @Sendable (DraftID) -> Bool
     private let holds = EditingHolds()
+    // Why: what kept a due draft from going out (an open composer, a Discard or Delete still in its undo window, the
+    // held-open limit) lives in memory and is gone after a crash, a quit or a rebuilt runtime. A draft that was already
+    // due when this runner started may be one of those, so it is flagged for the person instead of sent with no undo.
+    // Nil for a runner that sends due drafts whenever it started, as a background refresh's one-off pass does
+    private let startedAt: Date?
 
-    init(_ context: RunnerContext, isDraftBeingEdited: @escaping @Sendable (DraftID) -> Bool = { _ in false }) {
+    init(_ context: RunnerContext, startedAt: Date? = nil,
+         isDraftBeingEdited: @escaping @Sendable (DraftID) -> Bool = { _ in false }) {
         self.context = context
+        self.startedAt = startedAt
         self.isDraftBeingEdited = isDraftBeingEdited
     }
 
@@ -43,7 +50,7 @@ struct SendLaterRunner: ScheduleRunner {
         let due = try store.dueItems(account: account, now: cutoff).scheduledSendsDue
         holds.keep(only: Set(due.map(\.id)))
         for draft in due {
-            let local = Self.localVerdict(draft, now: now)
+            let local = Self.localVerdict(draft, now: now) ?? startVerdict(draft)
             if let reason = local ?? heldOpenVerdict(draft, now: now) {
                 holds.release(draft.id)
                 holds.forget(draft.id)
@@ -72,7 +79,8 @@ struct SendLaterRunner: ScheduleRunner {
         }
         for id in candidates {
             attempts: for _ in 0..<Self.attemptsPerDraft {
-                guard let draft = try currentDue(id), Self.localVerdict(draft, now: now) == nil else { break }
+                guard let draft = try currentDue(id), Self.localVerdict(draft, now: now) == nil,
+                      startVerdict(draft) == nil else { break }
                 switch try await guardian.confirmScheduledSend(draft) {
                 case .proceed:
                     break
@@ -156,9 +164,18 @@ struct SendLaterRunner: ScheduleRunner {
         return Self.heldOpenReason
     }
 
+    // Due before this runner started: it came due while Mail was not running here, or while its claims were lost
+    private func startVerdict(_ draft: DraftListItem) -> String? {
+        guard let startedAt, let sendAt = draft.sendAt, sendAt < startedAt else { return nil }
+        return Self.missedReason
+    }
+
+    // Stored as "scheduled time passed while Mail was closed"
+    static let missedReason = "missed"
+
     static func localVerdict(_ draft: DraftListItem, now: Date) -> String? {
         guard draft.origin == .user || draft.reviewState == .approved else { return "needs review" }
-        if let sendAt = draft.sendAt, now.timeIntervalSince(sendAt) >= missedAfter.timeInterval { return "missed" }
+        if let sendAt = draft.sendAt, now.timeIntervalSince(sendAt) >= missedAfter.timeInterval { return missedReason }
         return nil
     }
 }

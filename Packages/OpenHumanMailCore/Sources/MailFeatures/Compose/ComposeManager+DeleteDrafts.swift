@@ -34,7 +34,7 @@ extension ComposeManager {
         pendingThreadDiscards[id] = PendingThreadDiscard(threads: threads, sessions: affected, restore: restore,
                                                          holds: holds)
         let title: LocalizedStringResource = threads.count == 1 ? "Deleted draft" : "Deleted \(threads.count) drafts"
-        push(title, .deleteDrafts(batch: id), expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)),
+        push(title, .deleteDrafts(batch: id), expiresAt: undoDeadline(after: NoticeCenter.seconds(timing.discardWindow)),
              threads: threads)
         let timing = self.timing
         let task = Task { [weak self] in

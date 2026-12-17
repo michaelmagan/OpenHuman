@@ -91,6 +91,18 @@ extension ComposeManager {
         _ = follow(intent)
     }
 
+    /// A reminder chosen when the draft was scheduled waits in the stored intents for that send. Sending the draft now
+    /// replaces its schedule, so the reminder comes back to the composer: it goes with this send, and an Undo leaves it
+    /// chosen on the plain draft instead of dropping it.
+    func adoptScheduledReminder(of session: ComposeSession, draft key: DraftKey) async {
+        guard session.pendingReminder == nil, let settings = environment.settings else { return }
+        await sendReminderUpdate?.value
+        let list = (try? await settings.get(ComposeSettings.pendingSendReminders)) ?? []
+        guard session.pendingReminder == nil,
+              let intent = list.last(where: { $0.draft == key && $0.sendAt != nil }) else { return }
+        session.pendingReminder = ComposeSession.PendingReminder(dueAt: intent.dueAt, kind: intent.kind)
+    }
+
     private func scheduledTime(of key: DraftKey) -> Date? {
         for message in sending.reversed() where message.draft == key {
             if case .scheduled(let at) = message.state { return at }

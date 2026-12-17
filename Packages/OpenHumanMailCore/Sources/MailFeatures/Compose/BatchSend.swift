@@ -12,6 +12,7 @@ public enum BatchSendSkipReason: Sendable, Hashable {
     case needsReview
     case changedElsewhere
     case openInComposer
+    case beingDiscarded
     case noRecipients
     case invalidAddress(String)
     case attachmentNotReady(String)
@@ -47,7 +48,8 @@ public struct BatchSendPlan: Sendable, Equatable {
 
     /// One draft per checked row, in the list's order: the row's newest draft that isn't scheduled, preferring one
     /// that doesn't wait for review. A row whose drafts are all scheduled keeps its schedule.
-    public static func make(rows: [ThreadKey], drafts: [DraftSummary], openInComposer: Set<DraftKey> = []) -> BatchSendPlan {
+    public static func make(rows: [ThreadKey], drafts: [DraftSummary], openInComposer: Set<DraftKey> = [],
+                            beingDiscarded: Set<DraftKey> = []) -> BatchSendPlan {
         var plan = BatchSendPlan()
         var seen = Set<DraftKey>()
         for row in rows {
@@ -61,7 +63,7 @@ public struct BatchSendPlan: Sendable, Equatable {
                 continue
             }
             guard seen.insert(draft.id).inserted else { continue }
-            if let reason = skipReason(draft, openInComposer: openInComposer) {
+            if let reason = skipReason(draft, openInComposer: openInComposer, beingDiscarded: beingDiscarded) {
                 plan.skipped.append(Skipped(thread: row, draft: draft, reason: reason))
             } else {
                 plan.ready.append(Item(draft: draft, thread: row, noSubject: PreSendCheck.isBlank(draft.fields.subject)))
@@ -70,18 +72,21 @@ public struct BatchSendPlan: Sendable, Equatable {
         return plan
     }
 
-    public static func skipReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = []) -> BatchSendSkipReason? {
+    public static func skipReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = [],
+                                  beingDiscarded: Set<DraftKey> = []) -> BatchSendSkipReason? {
         switch draft.status {
         case .scheduled: return draft.sendAt.map(BatchSendSkipReason.scheduled) ?? .noDraft
         case .sending: return .alreadySending
         case .sent, .discarded: return .noDraft
         case .editing, .failed: break
         }
-        return contentReason(draft, openInComposer: openInComposer)
+        return contentReason(draft, openInComposer: openInComposer, beingDiscarded: beingDiscarded)
     }
 
     /// Why the draft itself can't go yet, whatever its send status.
-    static func contentReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = []) -> BatchSendSkipReason? {
+    static func contentReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = [],
+                              beingDiscarded: Set<DraftKey> = []) -> BatchSendSkipReason? {
+        if beingDiscarded.contains(draft.id) { return .beingDiscarded }
         if !draft.canBeScheduled { return .needsReview }
         if draft.hasRemoteConflict { return .changedElsewhere }
         if openInComposer.contains(draft.id) { return .openInComposer }
@@ -242,6 +247,7 @@ public final class BatchSendModel {
         case .needsReview: String(localized: "An agent wrote it: review it first")
         case .changedElsewhere: String(localized: "Changed on another device: open it to pick a version")
         case .openInComposer: String(localized: "Open in a composer: send it from there")
+        case .beingDiscarded: String(localized: "Being discarded: undo that to send it")
         case .noRecipients: String(localized: "No recipients")
         case .invalidAddress(let address): String(localized: "“\(address)” is not a valid address")
         case .attachmentNotReady(let name): String(localized: "“\(name)” hasn't finished attaching")
