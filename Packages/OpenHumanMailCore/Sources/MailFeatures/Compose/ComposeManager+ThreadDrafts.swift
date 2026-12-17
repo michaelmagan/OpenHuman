@@ -82,7 +82,15 @@ extension ComposeManager {
         // Why: opened in a composer meanwhile (from Drafts or a link); what is open there is not thrown away
         guard !draftKeysInUse.contains(key), let commands = environment.commands else {
             discardingDrafts.remove(key)
-            _ = await restoreParked(parked)
+            let (passed, failed) = await restoreParked(parked)
+            // A schedule that could not go back is said where the draft is open, or in the window
+            if let notice = Self.unparkedNotice(passed: passed, failed: failed, deleted: false) {
+                if let session = sessions.first(where: { $0.draftKey == key }) {
+                    session.notice = notice
+                } else {
+                    postUnparkedNotice(passed: passed, failed: failed, deleted: false)
+                }
+            }
             return
         }
         discardedHere.insert(key)
@@ -93,9 +101,10 @@ extension ComposeManager {
         } catch {
             discardedHere.remove(key)
             discardingDrafts.remove(key)
-            _ = await restoreParked(parked)
+            let (passed, failed) = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
-            environment.notices.post(String(localized: "Couldn't discard the draft. \(detail)"), style: .error)
+            environment.notices.post(Self.failureText(String(localized: "Couldn't discard the draft. \(detail)"),
+                                                      passed: passed, failed: failed), style: .error)
             return
         }
         // Why: kept hidden until the conversation's next update drops the draft, so it doesn't flash back

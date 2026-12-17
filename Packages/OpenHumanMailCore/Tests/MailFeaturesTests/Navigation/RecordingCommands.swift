@@ -14,6 +14,9 @@ final class RecordingCommands: MailCommanding {
     private let cancelSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
     private let discardFailure = Mutex<MailPortError?>(nil)
     private let sendFailures = Mutex<[DraftKey: MailPortError]>([:])
+    private let createFailure = Mutex<MailPortError?>(nil)
+    private let threadedCreateFailure = Mutex<MailPortError?>(nil)
+    private let scheduleFailure = Mutex<MailPortError?>(nil)
     private let applied = Mutex<[MailCommand]>([])
 
     init(_ store: FakeMailStore) { self.store = store }
@@ -32,6 +35,12 @@ final class RecordingCommands: MailCommanding {
     func beforeCancellingSends(_ body: @escaping @Sendable (SendToken) async -> Void) { cancelSendHook.withLock { $0 = body } }
     func failDiscards(with error: MailPortError) { discardFailure.withLock { $0 = error } }
     func failSend(of key: DraftKey, with error: MailPortError) { sendFailures.withLock { $0[key] = error } }
+    // Every draft creation fails until cleared with nil
+    func failCreates(with error: MailPortError?) { createFailure.withLock { $0 = error } }
+    // Every reply and reply-all creation fails until cleared with nil, as when the message it answers is gone
+    func failThreadedCreates(with error: MailPortError?) { threadedCreateFailure.withLock { $0 = error } }
+    // Every schedule fails until cleared with nil
+    func failSchedules(with error: MailPortError?) { scheduleFailure.withLock { $0 = error } }
 
     func apply(_ command: MailCommand) async throws -> UndoToken {
         record("apply")
@@ -42,6 +51,10 @@ final class RecordingCommands: MailCommanding {
     func createDraft(_ input: DraftInput) async throws -> (key: DraftKey, version: Int) {
         record("createDraft")
         if let hold = createHold.withLock({ $0 }) { await hold.pass() }
+        if let failure = createFailure.withLock({ $0 }) { throw failure }
+        if input.mode == .reply || input.mode == .replyAll, let failure = threadedCreateFailure.withLock({ $0 }) {
+            throw failure
+        }
         return try await store.createDraft(input)
     }
     func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {
@@ -80,10 +93,13 @@ final class RecordingCommands: MailCommanding {
     func scheduleSend(_ key: DraftKey, at: Date) async throws {
         record("scheduleSend")
         if let hold = scheduleHold.withLock({ $0 }) { await hold.pass() }
+        if let failure = scheduleFailure.withLock({ $0 }) { throw failure }
         try await store.scheduleSend(key, at: at)
     }
     func scheduleSend(_ key: DraftKey, at: Date, condition: SendLaterCondition) async throws {
-        record("scheduleSend:\(condition.rawValue)"); try await store.scheduleSend(key, at: at, condition: condition)
+        record("scheduleSend:\(condition.rawValue)")
+        if let failure = scheduleFailure.withLock({ $0 }) { throw failure }
+        try await store.scheduleSend(key, at: at, condition: condition)
     }
     func cancelScheduledSend(_ key: DraftKey) async throws {
         record("cancelScheduledSend")

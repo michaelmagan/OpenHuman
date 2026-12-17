@@ -260,9 +260,10 @@ public final class ComposeSession: Identifiable {
     // still had right after the drop; a file of that name attached since counts as attached again
     @ObservationIgnored private var unacknowledgedDrops: [String] = []
     @ObservationIgnored private var dropBaseline: [String: Int] = [:]
-    // Why: the gone draft's recovery record holds this window's text until the kept draft is first stored; a kept draft
-    // that can't be created would otherwise leave the text nowhere but on screen
-    @ObservationIgnored private var keptRecovery: (key: DraftKey, version: Int)?
+    // Why: text kept as a new draft has no draft row until that draft is first stored. Until then it is held in a
+    // record of its own under this window's id, with everything needed to store it without this window; the
+    // manager stores what a crash, a quit or a failed close left behind at the next launch
+    @ObservationIgnored private var keptTextPending = false
 
     init(account: Account, mode: DraftMode, thread: ThreadKey?, placement: Placement, from: (FromIdentity, FromReason),
          services: ComposeServices) {
@@ -288,10 +289,14 @@ public final class ComposeSession: Identifiable {
             field.onChange = { [weak self] _ in self?.recipientsChanged() }
         }
         if !services.canPersist { saveState = .localOnly(services.localOnlyReason) }
+        services.draftFolders.claim(id.uuidString)
+        // Why: claims are known only to this process; a fresh date also keeps another Mail process's sweep away
+        services.recovery.markInUse([id.uuidString])
     }
 
     isolated deinit {
         if let claimedDraft { services.openDrafts.closed(claimedDraft) }
+        services.draftFolders.release(id.uuidString)
         remoteFetch?.cancel()
         let unused = Set(fileCopies.values).union(remoteCopies.values.flatMap(\.values)).subtracting(adoptedCopies)
         Self.removeCopies(unused, staging: services.staging)
@@ -792,9 +797,10 @@ public final class ComposeSession: Identifiable {
                 draftKey = created.key
                 version = created.version
                 savedFields = fields
-                if let kept = keptRecovery {
-                    keptRecovery = nil
-                    services.recovery.remove(kept.key)
+                // The kept text is in a draft row now, so its own record can go
+                if keptTextPending {
+                    keptTextPending = false
+                    services.recovery.remove(keptTextKey)
                 }
                 services.draftOpened(created.key)
                 startObserving(created.key)
@@ -832,12 +838,25 @@ public final class ComposeSession: Identifiable {
         }
     }
 
-    /// A kept draft that could not be stored yet: its text goes into the gone draft's recovery record, so closing the
-    /// window or quitting never loses it.
+    /// A kept draft that is not stored yet: its text goes into a record of its own, so closing the window, quitting
+    /// or a crash never loses it. The next launch stores it as a draft.
     private func keepKeptTextRecoverable() {
-        guard draftKey == nil, let kept = keptRecovery else { return }
-        writeRecovery(DraftRecoveryRecord(draftID: kept.key.rawValue, version: kept.version, document: document,
-                                          quotedText: quotedText, includeSignature: includesSignature))
+        guard draftKey == nil, keptTextPending else { return }
+        let kept = KeptDraftText(account: account.id, accountEmail: account.email, mode: mode, replyTo: replyTo,
+                                 replyToGmailMessageID: replyToGmailMessageID, fields: assembledFields())
+        writeRecovery(DraftRecoveryRecord(draftID: keptTextKey.rawValue, version: 0, document: document,
+                                          quotedText: quotedText, includeSignature: includesSignature, kept: kept))
+    }
+
+    // Where this window's kept text waits for its draft: its own id, which no draft row has
+    var keptTextKey: DraftKey { DraftKey(id.uuidString) }
+
+    /// Discarded before the kept text was stored: its record goes too, so discarded text is not stored later.
+    func dropKeptText() {
+        guard keptTextPending else { return }
+        keptTextPending = false
+        lastRecoveryRecord = nil
+        services.recovery.remove(keptTextKey)
     }
 
     // Why: the stored draft moved on while this window had unsaved changes. What is typed here is never replaced by the
@@ -889,9 +908,8 @@ public final class ComposeSession: Identifiable {
         goneDuringSave = false
         observeTask?.cancel()
         observeTask = nil
-        // The gone draft's record is removed once the kept draft is stored, not before
-        if let previous = keptRecovery, previous.key != gone { services.recovery.remove(previous.key) }
-        keptRecovery = (gone, version ?? 0)
+        // The kept text's own record is removed once the kept draft is stored, not before
+        keptTextPending = true
         lastRecoveryRecord = nil
         draftKey = nil
         version = nil
@@ -916,6 +934,9 @@ public final class ComposeSession: Identifiable {
             ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
             : String(localized: "This draft was sent or deleted somewhere else. Your changes are kept here as a new draft."))
         if !keptMissing.isEmpty { notice = Self.missingFilesNotice(keptMissing) }
+        // Written before the gone draft's record goes, on the same queue, so the text is always in one of them
+        keepKeptTextRecoverable()
+        services.recovery.remove(gone)
     }
 
     /// Names the attachments a kept draft lost that no send has stopped for yet, once: the send that gets this notice
@@ -1460,6 +1481,8 @@ struct ComposeServices {
     let recordSnippetUse: @MainActor (String) -> Void
     let draftOpened: @MainActor (DraftKey) -> Void
     var openDrafts: OpenDraftRegistry = .shared
+    // Where composers mark their own folder in use, so the sweep of unused draft folders leaves it alone
+    var draftFolders: DraftFolderClaims = .shared
 
     var canPersist: Bool { commands != nil }
 

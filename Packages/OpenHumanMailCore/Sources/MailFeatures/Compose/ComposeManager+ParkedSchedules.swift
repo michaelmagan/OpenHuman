@@ -79,6 +79,29 @@ extension ComposeManager {
             : String(localized: "Not discarded. Its scheduled time has passed, so it's a draft now."))
     }
 
+    /// Added to what a Discard or Delete that did not go through says, for schedules it took off and could not put
+    /// back: those drafts stay, without a send time.
+    static func unparkedSuffix(passed: Int, failed: Int) -> String? {
+        let lost = passed + failed
+        guard lost > 0 else { return nil }
+        if lost > 1 {
+            if failed == 0 { return String(localized: "Their scheduled times have passed, so those are drafts now.") }
+            if passed == 0 { return String(localized: "\(lost) schedules couldn't be put back, so those are drafts now.") }
+            return String(localized: "Some schedules couldn't be put back and others had passed, so those are drafts now.")
+        }
+        return failed > 0
+            ? String(localized: "Its schedule couldn't be put back, so it's a draft now.")
+            : String(localized: "Its scheduled time has passed, so it's a draft now.")
+    }
+
+    // A failure's text with what became of the schedules it took off
+    static func failureText(_ text: String, passed: Int, failed: Int) -> String {
+        guard let suffix = unparkedSuffix(passed: passed, failed: failed) else { return text }
+        // An error's detail may end without a full stop
+        let sentence = text.hasSuffix(".") ? text : text + "."
+        return sentence + " " + suffix
+    }
+
     // Undo of a Discard or Delete with no composer to show it: the notice goes to the window
     func postUnparkedNotice(passed: Int, failed: Int, deleted: Bool) {
         guard let notice = Self.unparkedNotice(passed: passed, failed: failed, deleted: deleted) else { return }

@@ -795,6 +795,8 @@ extension ComposeManager {
         let parked = await pending.parking?.value ?? []
         await session.settle()
         session.expectsDraftGone = true
+        // Text kept as a new draft that was never stored goes with the discard
+        session.dropKeptText()
         guard session.canPersist, let key = session.draftKey, let commands = environment.commands else { return }
         discardedHere.insert(key)
         do {
@@ -804,9 +806,10 @@ extension ComposeManager {
         } catch {
             discardedHere.remove(key)
             if pending.wasPendingReview { try? await commands.setReviewState(key, .pending) }
-            _ = await restoreParked(parked)
+            let (passed, failed) = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
-            bringBack(session, String(localized: "Couldn't discard the draft. \(detail)"))
+            bringBack(session, Self.failureText(String(localized: "Couldn't discard the draft. \(detail)"),
+                                                passed: passed, failed: failed))
             return
         }
         recovery.remove(key)
@@ -849,6 +852,9 @@ extension ComposeManager {
         }
         await sendReminderUpdate?.value
         await sendDoneUpdate?.value
+        // Why: a kept record removed above is otherwise still queued when the app exits, and the next launch would
+        // store its text a second time and say it was unsent
+        recovery.waitForPendingWrites()
     }
 
     public var heldSendCount: Int { held.count + heldBatchSendCount }

@@ -117,6 +117,49 @@ import Testing
         #expect(!registry.isOpen(draft.id))
     }
 
+    // The discard did not go through and the schedule it took off for the window could not go back on: the draft
+    // stays without a send time, and the person is told instead of finding a plain draft later
+    @Test func aFailedDiscardWhoseScheduleCantGoBackSaysItIsADraftNow() async throws {
+        let (f, _) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        f.recorder.failDiscards(with: .unavailable("offline"))
+        f.recorder.failSchedules(with: .unavailable("offline"))
+
+        let discarding = try #require(f.compose.discardDraft(draft))
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
+        f.discardGate.release()
+        await discarding.value
+        await f.settled()
+
+        await f.posted("Couldn't discard the draft.")
+        let text = try #require(f.postedToasts.first { $0.hasPrefix("Couldn't discard the draft.") })
+        #expect(text.contains("Its schedule couldn't be put back, so it's a draft now."))
+        #expect(f.recorder.calls.contains("scheduleSend"), "putting it back was tried")
+        let row = await f.draftRow(draft.id)
+        #expect(row != nil && row?.sendAt == nil, "the draft stays, without its send time")
+    }
+
+    @Test func aFailedDeleteWhoseScheduleCantGoBackSaysItIsADraftNow() async throws {
+        let (f, _) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+        f.recorder.failDiscards(with: .unavailable("offline"))
+        f.recorder.failSchedules(with: .unavailable("offline"))
+
+        let deleting = f.compose.deleteDrafts(in: [thread], applyLocally: { {} })
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
+        f.discardGate.release()
+        await deleting.value
+        await f.settled()
+
+        await f.posted("Couldn't delete the draft.")
+        let text = try #require(f.postedToasts.first { $0.hasPrefix("Couldn't delete the draft.") })
+        #expect(text.contains("schedule"))
+        #expect(text.contains("draft now") || text.contains("drafts now"))
+    }
+
     @Test func reschedulingFromTheComposerKeepsTheDraftClaimedUntilTheNewTimeIsStored() async throws {
         let (f, registry) = fixture()
         await f.loaded()
