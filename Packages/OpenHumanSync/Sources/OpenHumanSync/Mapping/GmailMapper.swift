@@ -245,7 +245,8 @@ enum GmailMapper {
         let html = plainTextOnly ? "" : (parsed.htmlBody ?? textAsHTML(text ?? ""))
         let attachments = draftFiles(parsed).map {
             DraftAttachment(filename: $0.filename, mimeType: $0.mimeType, size: $0.size, contentID: $0.contentID,
-                            isInline: $0.isInline)
+                            isInline: $0.isInline, remotePartID: $0.partID.isEmpty ? nil : $0.partID,
+                            remoteMessageID: $0.partID.isEmpty ? nil : m.id)
         }
         let content = DraftContent(from: parsed.from, to: parsed.to, cc: parsed.cc, bcc: parsed.bcc,
                                    subject: parsed.subject, bodyHTML: html, bodyText: text,

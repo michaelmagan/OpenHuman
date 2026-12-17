@@ -46,6 +46,7 @@ public actor FakeGmail: GmailAPI {
     var batchModifyRejectsMissingIDs = false
     var sendKeepsMessageID = false
     var sendReplacesMessageIDHeader = false
+    var keepsUploadedAttachments = false
     var messageFaults: [String: GmailError] = [:]
     var threadFaults: [String: GmailError] = [:]
     var omittedFields: [String: Set<FakeMessageField>] = [:]
@@ -110,6 +111,10 @@ public actor FakeGmail: GmailAPI {
     // Message-ID header of its own instead of the draft's
     public func setSendKeepsMessageID(_ on: Bool) { sendKeepsMessageID = on }
     public func setSendReplacesMessageIDHeader(_ on: Bool) { sendReplacesMessageIDHeader = on }
+
+    // Whether a draft or message written from raw bytes keeps its attachments, as Gmail does. Off by default: those
+    // messages hold only their text
+    public func setKeepsUploadedAttachments(_ on: Bool) { keepsUploadedAttachments = on }
 
     public var callLog: [GmailMethod] { calls }
     public func callCount(_ method: GmailMethod) -> Int { calls.filter { $0 == method }.count }

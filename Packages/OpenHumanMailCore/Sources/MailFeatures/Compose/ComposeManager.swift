@@ -54,6 +54,12 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored var sendDoneUpdate: Task<Void, Never>?
     @ObservationIgnored var sendReminderDrafts: Set<DraftKey> = []
     @ObservationIgnored var sendReminderUpdate: Task<Void, Never>?
+    // Drafts deleted on this device. The store marks a draft discarded also when it left Gmail elsewhere, where it may
+    // have been sent, so only these count as never sent
+    @ObservationIgnored var discardedHere: Set<DraftKey> = []
+    // Followers of scheduled sends that have ended. A follower can wait for days, so settling does not wait for it;
+    // tests read this instead
+    @ObservationIgnored var endedSendReminderFollowers = 0
     @ObservationIgnored var sendingUndoEntries: [UUID: UndoCoordinator.Entry.ID] = [:]
     @ObservationIgnored var batches: [UUID: BatchSend] = [:]
     @ObservationIgnored private var defaultFrom: [AccountID: String?] = [:]

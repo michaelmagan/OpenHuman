@@ -24,9 +24,13 @@ public struct DraftAttachmentInfo: Sendable, Hashable, Codable {
     public var size: Int
     public var contentID: String?
     public var isInline: Bool
+    // Which part of which Gmail message an attachment that came with a draft written elsewhere is; carried unchanged
+    public var remotePartID: String?
+    public var remoteMessageID: String?
 
     public init(localPath: String? = nil, sourceAttachmentID: Int64? = nil, filename: String, mimeType: String,
-                size: Int, contentID: String? = nil, isInline: Bool = false) {
+                size: Int, contentID: String? = nil, isInline: Bool = false, remotePartID: String? = nil,
+                remoteMessageID: String? = nil) {
         self.localPath = localPath
         self.sourceAttachmentID = sourceAttachmentID
         self.filename = filename
@@ -34,6 +38,8 @@ public struct DraftAttachmentInfo: Sendable, Hashable, Codable {
         self.size = size
         self.contentID = contentID
         self.isInline = isInline
+        self.remotePartID = remotePartID
+        self.remoteMessageID = remoteMessageID
     }
 }
 
