@@ -178,8 +178,10 @@ import Testing
             let h = try await EngineHarness()
             let thread = h.threads[0]
             let due = h.clock.now.addingTimeInterval(600)
-            _ = await h.snoozeOnServer(thread, until: due, kind: .reminder, condition: .ifNoReply)
             let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+            // Why: the first sync lists only the Inbox, so the thread is stored before the reminder takes it out
+            try await syncer.sync(reason: "launch")
+            _ = await h.snoozeOnServer(thread, until: due, kind: .reminder, condition: .ifNoReply)
             try await syncer.sync(reason: "test")
             #expect(try snoozeCache(h, thread) != nil, "cached (\(variant))")
             let from = variant == "other" ? "Alice Example <alice@example.com>" : "Me <me@example.com>"
@@ -251,10 +253,12 @@ import Testing
             let h = try await EngineHarness()
             let thread = h.threads[0]
             let due = h.clock.now.addingTimeInterval(600)
-            let stamp = await h.snoozeOnServer(thread, until: due, kind: .reminder)
-            try await AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock).sync(reason: "test")
-            let events = EventLog()
             let syncer = AccountSyncer(account: h.account, store: h.store, api: h.gmail, clock: h.clock)
+            // Why: the first sync lists only the Inbox, so the thread is stored before the reminder takes it out
+            try await syncer.sync(reason: "launch")
+            let stamp = await h.snoozeOnServer(thread, until: due, kind: .reminder)
+            try await syncer.sync(reason: "test")
+            let events = EventLog()
             let offline = RunnerContext(account: h.account, store: h.store, syncer: syncer, api: h.gmail, clock: h.clock,
                                         jitter: .zero, emit: { events.append($0) }, pokeDrainer: {}, isReachable: { false },
                                         labelsFreshness: LabelsFreshness())

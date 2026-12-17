@@ -220,17 +220,18 @@ private let no = #"{"needsFollowUp":false,"reason":"Only says thanks","suggested
         let provider = ScriptedProvider { _, _ in .text(yes) }
         let f = try await fixture(provider, scope: .off)
         let thread = try await send(f, to: ["someone@else.example"], "Could you send the budget numbers?")
-        _ = try await f.store.apply(.snooze([thread], until: fixedNow.addingTimeInterval(2 * 86_400)))
+        let personDue = ScheduleStamp.floorToMinute(fixedNow.addingTimeInterval(2 * 86_400))
+        _ = try await f.store.apply(.snooze([thread], until: personDue))
         let personSet = await f.env.followUps.hasPersonSetReminder(thread)
         #expect(personSet, "reminders are held in Gmail labels, which read as a snooze")
 
         try await f.store.set(AppSettings.autoRemindExternal, true)
         try await f.store.set(AppSettings.autoRemindAIDetected, true)
-        let result = try await f.env.followUps.catchUp()
-        #expect(result.remindersSet == 0)
+        // Why: the catch-up also checks the fixture's other sent threads, so only this thread's state is asserted
+        _ = try await f.env.followUps.catchUp()
         #expect(await reminder(f, thread) == nil)
         let detail = await AIThreadLoader.first(f.store.threadDetail(thread)) ?? nil
-        #expect(detail?.snooze != nil, "the person's reminder stays")
+        #expect(detail?.snooze?.wakeAt == personDue, "the person's reminder stays, at the person's time")
     }
 
     @Test func aFollowUpMayReplaceItsOwnReminder() async throws {
