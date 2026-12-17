@@ -321,6 +321,78 @@ import Testing
         #expect(session.notice?.text.contains("from-gmail.pdf") == true)
     }
 
+    // Kept as a new draft, but the new draft can't be stored: its text waits on disk under the window's own id
+    private func keptButNotStored(_ f: ComposeFixture) async throws -> ComposeSession {
+        let (session, old) = try await reply(f)
+        session.updateBody(doc("First words"))
+        await session.settle()
+
+        f.recorder.failCreates(with: .unavailable("offline"))
+        try await goneElsewhere(f, session, old)
+        session.updateBody(doc("Second thoughts"))
+        await soon { if case .failed = session.saveState { true } else { false } }
+        await session.settle()
+        #expect(session.draftKey == nil)
+        return session
+    }
+
+    @Test func keptTextThatWasNeverStoredIsADraftAfterACrash() async throws {
+        let dir = TemporaryDirectory("oh-kept-text-crash", isDirectory: true)
+        let f = ComposeFixture()
+        f.compose.recovery = FileDraftRecovery(directory: dir.url)
+        let session = try await keptButNotStored(f)
+        let disk = FileDraftRecovery(directory: dir.url)
+        let records = disk.keptRecords()
+        #expect(records.count == 1)
+        #expect(records.first?.draftID == session.id.uuidString)
+        #expect(records.first?.document == doc("Second thoughts"))
+        #expect(DraftFolderClaims.shared.claimed.contains(session.id.uuidString), "the sweep leaves the window's folder alone")
+
+        // The app is killed here: the window never closes. The next launch has the same store and drafts folder
+        let env2 = AppEnvironment(data: f.store, commands: f.store, accounts: f.store, settings: f.store, isFake: true)
+        env2.router.start()
+        await eventually(timeout: .seconds(15)) { env2.router.active != nil }
+        env2.compose.recovery = FileDraftRecovery(directory: dir.url)
+        let claims = DraftFolderClaims()
+        env2.compose.draftFolders = claims
+        // What `restoreOpenDrafts` starts at launch
+        let recovering = try #require(env2.compose.recoverKeptText())
+        await recovering.value
+
+        var rows: [DraftSummary] = []
+        for try await list in f.store.drafts(ComposeFixture.work, review: false) {
+            rows = list.filter { $0.fields.bodyHTML.contains("Second thoughts") }
+            break
+        }
+        #expect(rows.count == 1)
+        let row = try #require(rows.first)
+        #expect(row.mode == .reply && row.status == .editing)
+        #expect(QuoteSplit.quoteBlockCount(row.fields.bodyHTML) == 1, "the quote it already held is not added again")
+        disk.waitForPendingWrites()
+        #expect(disk.keptRecords().isEmpty, "the record goes once its text is in a draft")
+        #expect(claims.claimed.contains(session.id.uuidString), "its folder stays out of the sweep")
+        let told = env2.notices.toasts.filter { $0.message.hasPrefix("Unsent text from last time was saved as a draft") }
+        #expect(told.count == 1)
+        let opened = try #require(await env2.compose.openDraft(row.id).value)
+        #expect(opened.document == doc("Second thoughts"), "it opens as it was typed")
+        #expect(env2.compose.recoverKeptText() == nil, "nothing is left to store or announce again")
+    }
+
+    @Test func discardingKeptTextThatWasNeverStoredRemovesItsRecord() async throws {
+        let dir = TemporaryDirectory("oh-kept-text-discard", isDirectory: true)
+        let f = ComposeFixture()
+        f.compose.recovery = FileDraftRecovery(directory: dir.url)
+        let session = try await keptButNotStored(f)
+        let disk = FileDraftRecovery(directory: dir.url)
+        #expect(disk.keptRecords().count == 1)
+
+        #expect(await f.run(.discardDraft, in: session))
+        f.discardGate.release()
+        await f.settled()
+        #expect(disk.keptRecords().isEmpty, "discarded text is not stored as a draft at the next launch")
+        #expect(!f.recorder.calls.contains("discardDraft"), "there was no stored draft to discard")
+    }
+
     @Test func aKeepWhileTheWindowClosesKeepsTheMissingFilesSoTheSendFailsLoudly() async throws {
         let f = ComposeFixture()
         let (session, old) = try await reply(f)

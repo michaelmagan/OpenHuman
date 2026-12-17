@@ -33,6 +33,8 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored public var batchPacing = BatchSendPacing()
     // Where composers mark their drafts open; the send-later scheduler reads the same registry
     @ObservationIgnored var openDrafts: OpenDraftRegistry = .shared
+    // Where composers and recovered kept text mark the draft folders they use; the sweep of unused folders reads it
+    @ObservationIgnored var draftFolders: DraftFolderClaims = .shared
 
     @ObservationIgnored unowned let environment: AppEnvironment
     @ObservationIgnored let handler: ComposeActionHandler
@@ -324,6 +326,7 @@ public final class ComposeManager: ActionPresenting {
         restored = true
         resumePendingSendDone()
         resumePendingSendReminders()
+        recoverKeptText()
         guard let last = router.openDraftIDs.last else { return }
         openDraft(DraftKey(last))
     }
@@ -457,7 +460,7 @@ public final class ComposeManager: ActionPresenting {
                 Task { try? await commands.recordSnippetUse(id) }
             },
             draftOpened: { [weak self] _ in self?.updateOpenDrafts() },
-            openDrafts: openDrafts)
+            openDrafts: openDrafts, draftFolders: draftFolders)
     }
 
     private func rememberFrom(_ email: String, thread: ThreadKey, settings: (any SettingsPort)?) {

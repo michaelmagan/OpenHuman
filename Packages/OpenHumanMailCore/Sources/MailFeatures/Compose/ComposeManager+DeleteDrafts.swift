@@ -106,12 +106,15 @@ extension ComposeManager {
             discardedHere.subtract(deleting)
             pending.restore()
             for session in pending.sessions { reopen(session) }
-            _ = await restoreParked(parked)
+            let (passed, failed) = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
-            environment.notices.post(String(localized: "Couldn't delete the draft. \(detail)"), style: .error)
+            environment.notices.post(Self.failureText(String(localized: "Couldn't delete the draft. \(detail)"),
+                                                      passed: passed, failed: failed), style: .error)
             return
         }
         for key in pending.sessions.compactMap(\.draftKey) { recovery.remove(key) }
+        // Text kept as a new draft that was never stored goes with the delete
+        for session in pending.sessions { session.dropKeptText() }
         await reportDraftsAlreadyGoing(Set(pending.scheduledDrafts + pending.holds))
     }
 

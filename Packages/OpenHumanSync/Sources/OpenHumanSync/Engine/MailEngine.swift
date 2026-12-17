@@ -246,9 +246,13 @@ public actor MailEngine {
     }
 
     @discardableResult
-    nonisolated static func maintenancePass(_ store: MailStore, now: Date = Date()) -> MaintenanceReport? {
+    nonisolated static func maintenancePass(_ store: MailStore, now: Date = Date(),
+                                            draftFolders: DraftFolderClaims = .shared) -> MaintenanceReport? {
         try? store.garbageCollectOperations(now: now)
-        return try? store.runIdleMaintenance(now: now)
+        let report = try? store.runIdleMaintenance(now: now)
+        // Files staged for drafts that were sent or discarded, which no composer of this app still uses
+        store.sweepDraftFiles(claims: draftFolders, now: now)
+        return report
     }
 
     private func startBackgroundTasks() {

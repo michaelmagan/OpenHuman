@@ -29,13 +29,42 @@ public struct DraftRecoveryRecord: Codable, Hashable, Sendable {
     public var document: RichTextDocument
     public var quotedText: String
     public var includeSignature: Bool
+    // Set for text kept as a new draft that is not stored yet; `draftID` is then the composer's own id
+    public var kept: KeptDraftText?
 
-    public init(draftID: String, version: Int, document: RichTextDocument, quotedText: String, includeSignature: Bool) {
+    public init(draftID: String, version: Int, document: RichTextDocument, quotedText: String, includeSignature: Bool,
+                kept: KeptDraftText? = nil) {
         self.draftID = draftID
         self.version = version
         self.document = document
         self.quotedText = quotedText
         self.includeSignature = includeSignature
+        self.kept = kept
+    }
+}
+
+/// Text a composer kept as a new draft after its stored draft was sent or deleted, held until that new draft is
+/// stored: everything needed to store it as a draft without the composer.
+public struct KeptDraftText: Codable, Hashable, Sendable {
+    public var account: AccountID
+    public var mode: DraftMode
+    public var replyTo: MessageKey?
+    public var replyToGmailMessageID: GmailMessageID?
+    public var fields: DraftFields
+
+    public init(account: AccountID, mode: DraftMode, replyTo: MessageKey?, replyToGmailMessageID: GmailMessageID?,
+                fields: DraftFields) {
+        self.account = account
+        self.mode = mode
+        self.replyTo = replyTo
+        self.replyToGmailMessageID = replyToGmailMessageID
+        self.fields = fields
+    }
+
+    // Stored as a whole message: it already holds its quote and forwarded files
+    public var input: DraftInput {
+        DraftInput(account: account, mode: mode, replyTo: replyTo, content: fields, carriesQuote: true,
+                   replyToGmailMessageID: replyToGmailMessageID)
     }
 }
 
@@ -43,6 +72,12 @@ public protocol DraftRecoveryStoring: Sendable {
     func save(_ record: DraftRecoveryRecord)
     func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord?
     func remove(_ draft: DraftKey)
+    /// Every record of kept text not stored as a draft yet.
+    func keptRecords() -> [DraftRecoveryRecord]
+}
+
+extension DraftRecoveryStoring {
+    public func keptRecords() -> [DraftRecoveryRecord] { [] }
 }
 
 public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Sendable {
@@ -68,6 +103,10 @@ public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Senda
 
     public func remove(_ draft: DraftKey) {
         lock.withLock { records[draft.rawValue] = nil }
+    }
+
+    public func keptRecords() -> [DraftRecoveryRecord] {
+        lock.withLock { records.values.filter { $0.kept != nil }.sorted { $0.draftID < $1.draftID } }
     }
 }
 
@@ -114,6 +153,20 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
             // Why: the Store deletes the folder on its own thread when a draft is sent or discarded, and a save still
             // on this queue then creates it again. rmdir only removes an empty folder, so staged attachments stay
             _ = rmdir(url.deletingLastPathComponent().path)
+        }
+    }
+
+    /// Waits for saves and removals already started.
+    public func keptRecords() -> [DraftRecoveryRecord] {
+        Self.queue.sync {
+            let fm = FileManager.default
+            let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+            return names.sorted().compactMap { name -> DraftRecoveryRecord? in
+                guard let url = url(name), let data = try? Data(contentsOf: url),
+                      let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data),
+                      record.kept != nil, record.draftID == name else { return nil }
+                return record
+            }
         }
     }
 
