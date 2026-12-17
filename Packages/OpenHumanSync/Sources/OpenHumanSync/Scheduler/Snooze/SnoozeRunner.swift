@@ -104,7 +104,7 @@ struct SnoozeRunner: ScheduleRunner {
             guard !receipt.operationIDs.isEmpty else { continue }
             queued = true
             log.info("account \(account.rawValue): reminder returned thread \(row.ref.rowID.rawValue) while offline")
-            context.emit(.snoozeWoke(row.ref, overdueBy: .elapsed(from: stamp.due, to: now)))
+            context.emit(Self.returned(row.ref, stamp: stamp, now: now))
         }
         return queued
     }
@@ -132,13 +132,15 @@ struct SnoozeRunner: ScheduleRunner {
     private func allChecked(_ messages: [RemindDecision.Message], stamp: ScheduleLabel) -> Bool {
         guard let anchor = RemindDecision.anchor(for: stamp.name, in: messages) else { return true }
         return messages.allSatisfy { m in
-            !m.isVisible || m.isFromMe == true || m.automated || !RemindDecision.isNewer(m, than: anchor)
+            !m.isVisible || m.isMine || m.automated || !RemindDecision.isNewer(m, than: anchor)
                 || automated.value(m.id) != nil
         }
     }
 
     /// Live messages with what this device knows about them. Only messages newer than the anchor that are not the
-    /// user's own are checked for automated headers; a failed check counts the message as a reply.
+    /// user's own are checked for automated headers; a failed check counts the message as a reply. A message this
+    /// device has not synced yet is the user's own when Gmail files it as sent or its sender is one of the account's
+    /// addresses.
     private func classify(_ live: [ScheduleGuard.LiveMessage], ref: ThreadRef,
                           stamp: ScheduleLabel) async throws -> [RemindDecision.Message] {
         let known = try context.store.reminderMessageFacts(ref)
@@ -148,9 +150,10 @@ struct SnoozeRunner: ScheduleRunner {
                                    isFromMe: facts[m.id]?.isFromMe)
         }
         guard let anchor = RemindDecision.anchor(for: stamp.name, in: messages) else { return messages }
+        var mine: Set<String>?
         for i in messages.indices {
             let m = messages[i]
-            guard m.isVisible, m.isFromMe != true, RemindDecision.isNewer(m, than: anchor) else { continue }
+            guard m.isVisible, !m.isMine, RemindDecision.isNewer(m, than: anchor) else { continue }
             if facts[m.id]?.hasCalendarInvite == true {
                 messages[i].automated = true
                 continue
@@ -166,6 +169,14 @@ struct SnoozeRunner: ScheduleRunner {
             do {
                 let head = try await context.api.getMessage(id: m.id, format: .metadata,
                                                             metadataHeaders: ReplyClassifier.headers, priority: .sync)
+                if facts[m.id] == nil, let from = ReplyClassifier.header("From", in: head.payload?.headers ?? []),
+                   let address = ReplyClassifier.address(in: from) {
+                    if mine == nil { mine = try context.store.ownAddresses(account: ref.accountID) }
+                    if mine?.contains(address) == true {
+                        messages[i].isFromMe = true
+                        continue
+                    }
+                }
                 var verdict = ReplyClassifier.isAutomated(head)
                 if !verdict, ReplyClassifier.mayHideCalendarPart(head) {
                     // Why: metadata has no MIME parts, and a calendar response hides its part inside a multipart body
@@ -195,11 +206,11 @@ struct SnoozeRunner: ScheduleRunner {
             let receipt = try store.fireReminderLabels(ref, removeNames: remove, messageIDs: ids(messageIDs), now: now)
             guard !receipt.operationIDs.isEmpty else { return false }
             log.info("account \(ref.accountID.rawValue): reminder returned thread \(thread)")
-            context.emit(.snoozeWoke(ref, overdueBy: .elapsed(from: stamp.due, to: now)))
+            context.emit(Self.returned(ref, stamp: stamp, now: now))
             return true
-        case let .cancel(remove, messageIDs, addInbox):
+        case let .cancel(remove, messageIDs):
             let receipt = try store.cancelReminderLabels(ref, removeNames: remove, messageIDs: ids(messageIDs),
-                                                         addInbox: addInbox)
+                                                         addInbox: false)
             if !receipt.operationIDs.isEmpty { log.info("thread \(thread): reminder ended by a reply") }
             return !receipt.operationIDs.isEmpty
         case let .rehide(messageIDs):
@@ -217,6 +228,13 @@ struct SnoozeRunner: ScheduleRunner {
             let receipt = try store.normalizeSnooze(ref, keep: keep, remove: remove, messageIDs: ids(messageIDs))
             return !receipt.operationIDs.isEmpty
         }
+    }
+
+    /// The event for a returned thread. Reminder stamps are notified like reminders always were (pre-scheduled by the
+    /// notification mirror, with a missed-reminder notice when late); older snooze stamps keep the "returned" notice.
+    static func returned(_ ref: ThreadRef, stamp: ScheduleLabel, now: Date) -> EngineEvent {
+        let late = Duration.elapsed(from: stamp.due, to: now)
+        return stamp.kind == .reminder ? .reminderFired(ref, overdueBy: late) : .snoozeWoke(ref, overdueBy: late)
     }
 
     static func hasWork(_ due: DueItems) -> Bool {

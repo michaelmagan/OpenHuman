@@ -292,6 +292,52 @@ import Testing
         #expect(try f.reminders("t1").map { $0["state"] as String } == ["cancelled"] && f.ops().isEmpty)
     }
 
+    private func reminderStream(_ f: MutationFixture) throws -> [ReminderSummary] {
+        try f.store.read { db in try MailStore.reminderSummaries(account: f.account, limit: 50, in: db) }
+    }
+
+    @Test func theRemindersStreamHoldsLabelRemindersSoTheyAreNotifiedOnTime() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(4)
+        try f.labels([("L_old", legacySnooze9), ("L_oldmark", OHGmailLabels.snoozed)])
+        try f.upsert([.fixture("m9", thread: "t9", minutes: 9, labels: ["L_old", "L_oldmark"])])
+        _ = try f.store.apply(.setReminder(refs[0], dueAt: ten, condition: .ifNoReply), origin: .app)
+        _ = try f.store.apply(.snooze([refs[1]], until: nine), origin: .app)
+        _ = try f.store.apply(.snooze([refs[2]], until: ScheduleLabel.somedayDue), origin: .app)
+        _ = try f.localReminder(refs[3], dueAt: ten.addingTimeInterval(60), condition: .always)
+        let list = try reminderStream(f)
+        #expect(list.map(\.ref.gmailThreadID.rawValue) == ["t2", "t1", "t4", "t3"], "older snooze stamps are left out")
+        #expect(list.map(\.reminder.dueAt) == [nine, ten, ten.addingTimeInterval(60), ScheduleLabel.somedayDue])
+        #expect(list.map(\.reminder.condition) == [.always, .ifNoReply, .always, .always])
+        #expect(list.map { $0.reminder.id.hasPrefix("label.") } == [true, true, false, true])
+        #expect(list[0].reminder.id == MailStore.labelReminderID(refs[1], labelName: snooze9))
+    }
+
+    @Test func aLabelReminderLeavesTheStreamWhenItEndsOrChanges() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(2)
+        _ = try f.store.apply(.snooze([refs[0]], until: nine), origin: .app)
+        _ = try f.store.apply(.snooze([refs[1]], until: nine), origin: .app)
+        let before = try reminderStream(f).map(\.reminder.id)
+        _ = try f.store.apply(.snooze([refs[0]], until: ten), origin: .app)
+        _ = try f.store.apply(.unsnooze([refs[1]]), origin: .app)
+        let after = try reminderStream(f)
+        #expect(after.map(\.ref.gmailThreadID.rawValue) == ["t1"])
+        #expect(after.first?.reminder.dueAt == ten)
+        #expect(after.first.map { !before.contains($0.reminder.id) } == true, "a new time is a new notification")
+    }
+
+    @Test func aThreadWithALocalReminderNotYetMovedShowsItOnce() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        _ = try f.store.apply(.snooze([refs[0]], until: ten), origin: .app)
+        _ = try f.localReminder(refs[0], dueAt: nine, condition: .always)
+        let list = try reminderStream(f)
+        #expect(list.count == 1)
+        #expect(list.first?.reminder.dueAt == nine)
+        #expect(list.first.map { !$0.reminder.id.hasPrefix("label.") } == true)
+    }
+
     @Test func aLocalFireBeforeConfirmationCancelsTheQueuedMove() throws {
         let f = try MutationFixture()
         let refs = try f.seed(1)

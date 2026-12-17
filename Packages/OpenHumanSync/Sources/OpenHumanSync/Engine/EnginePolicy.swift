@@ -32,12 +32,12 @@ enum EnginePolicy {
         runsDrainer(account: account) ? configured : []
     }
 
-    /// The switches that must all be on for a runner to act. Snoozes and reminders are one feature now: its runner
-    /// stops when either older switch is turned off, so neither switch silently stops working.
+    /// The switches that must all be on for a runner to act. Reminders and snoozes always come back when due: a
+    /// switch must never leave mail outside the Inbox, and neither switch may stop the other feature's returns. Their
+    /// switches only govern setting new ones.
     static func settingKeys(_ kind: ScheduleKind) -> [SettingKey<Bool>] {
         switch kind {
-        case .reminder: return [.schedulerRemindersEnabled]
-        case .snooze: return [.schedulerSnoozeEnabled, .schedulerRemindersEnabled]
+        case .reminder, .snooze: return []
         case .sendLater: return [.schedulerSendLaterEnabled]
         }
     }

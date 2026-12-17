@@ -89,6 +89,11 @@ extension MailStore {
         }
     }
 
+    /// The account's address and its send-as aliases, lowercased.
+    public func ownAddresses(account: AccountID) throws -> Set<String> {
+        try read { db in try ThreadAggregator.myAddresses(account: account.rawValue, in: db) }
+    }
+
     public func reminderMessageFacts(_ ref: ThreadRef) throws -> [ReminderMessageFacts] {
         try read { db in
             try Row.fetchAll(db, sql: """

@@ -10,11 +10,14 @@ enum RemindDecision {
         var mid: Int64?
         /// Label names (system labels by their id, which is their name).
         var labels: Set<String>
-        /// nil when the message is not known here: it then counts as someone else's.
+        /// nil when the message is not known here: it then counts as someone else's unless Gmail files it as sent.
         var isFromMe: Bool?
         var automated: Bool = false
 
         var isDraft: Bool { labels.contains("DRAFT") }
+        /// The user's own message: known here as theirs, or carrying Gmail's SENT label (a reply sent from another
+        /// device that has not synced here yet).
+        var isMine: Bool { isFromMe == true || labels.contains("SENT") }
         var isVisible: Bool { !isDraft && !labels.contains("TRASH") && !labels.contains("SPAM") }
     }
 
@@ -23,8 +26,9 @@ enum RemindDecision {
         /// Plain reminder, someone replied before the time: Gmail already brought it back; the reminder stays.
         case returnedEarly
         case fire(remove: [String], messageIDs: [String])
-        /// The reminder ends without the "Reminder" marker; `addInbox` when a reply should be in the Inbox.
-        case cancel(remove: [String], messageIDs: [String], addInbox: Bool)
+        /// "Only if no one replies" got a reply: the reminder ends without the "Reminder" marker. INBOX is never added:
+        /// Gmail already put the reply in the Inbox, and if it is not there now the user (or a filter) moved it.
+        case cancel(remove: [String], messageIDs: [String])
         /// Gmail put only automated (or the user's own) newer messages in the Inbox: take them out again.
         case rehide(messageIDs: [String])
         /// Moved to the Inbox outside OpenHuman: the reminder ends, nothing else changes.
@@ -73,12 +77,11 @@ enum RemindDecision {
         let stamps = stampNames(in: messages)
         let carriers = visible.filter { !$0.labels.isDisjoint(with: stamps) }.map(\.id)
         let newer = visible.filter { isNewer($0, than: anchor) }
-        let replies = newer.filter { $0.isFromMe != true && !$0.automated }
-        let replyIDs = replies.map(\.id)
+        let replies = newer.filter { !$0.isMine && !$0.automated }
         let due = !stamp.isSomeday && stamp.due <= now
 
         if !replies.isEmpty, stamp.condition == .ifNoReply {
-            return .cancel(remove: stamps, messageIDs: unique(carriers + replyIDs), addInbox: true)
+            return .cancel(remove: stamps, messageIDs: carriers)
         }
         if due {
             return .fire(remove: stamps, messageIDs: visible.map(\.id))
@@ -94,10 +97,5 @@ enum RemindDecision {
         let others = stamps.filter { $0 != name }
         if !others.isEmpty { return .normalize(keep: name, remove: others, messageIDs: carriers) }
         return .nothing
-    }
-
-    private static func unique(_ ids: [String]) -> [String] {
-        var seen = Set<String>()
-        return ids.filter { seen.insert($0).inserted }
     }
 }

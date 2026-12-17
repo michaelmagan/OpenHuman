@@ -31,11 +31,12 @@ import Testing
         #expect(RemindDecision.decide(stamp: stamp, messages: [held(stamp)], now: before) == .nothing)
     }
 
-    @Test func aReplyEndsAnOnlyIfNoReplyReminderAndBringsTheReplyIn() {
+    @Test func aReplyEndsAnOnlyIfNoReplyReminderAndLeavesTheInboxAlone() {
         let stamp = noReply
+        // The reply was read and archived elsewhere: it stays archived, and nothing adds INBOX back
         let reply = message("r", 2, ["UNREAD"])
         let action = RemindDecision.decide(stamp: stamp, messages: [held(stamp), reply], now: before)
-        #expect(action == .cancel(remove: [stamp.name], messageIDs: ["a", "r"], addInbox: true))
+        #expect(action == .cancel(remove: [stamp.name], messageIDs: ["a"]))
         let late = RemindDecision.decide(stamp: stamp, messages: [held(stamp), reply], now: due)
         #expect(late == action, "a reply wins over the due time")
     }
@@ -56,7 +57,15 @@ import Testing
         #expect(RemindDecision.decide(stamp: stamp, messages: [held(stamp), auto], now: before) == .rehide(messageIDs: ["o"]))
         let unknown = message("u", 3, ["INBOX"], mine: nil)
         #expect(RemindDecision.decide(stamp: stamp, messages: [held(stamp), unknown], now: before)
-            == .cancel(remove: [stamp.name], messageIDs: ["a", "u"], addInbox: true), "a message not known here counts as a reply")
+            == .cancel(remove: [stamp.name], messageIDs: ["a"]), "a message not known here counts as a reply")
+    }
+
+    @Test func aSentMessageNotSyncedHereIsTheUsersOwnNotAReply() {
+        let stamp = noReply
+        let sentElsewhere = message("s", 2, ["SENT"], mine: nil)
+        #expect(RemindDecision.decide(stamp: stamp, messages: [held(stamp), sentElsewhere], now: before) == .nothing)
+        #expect(RemindDecision.decide(stamp: stamp, messages: [held(stamp), sentElsewhere], now: due)
+            == .fire(remove: [stamp.name], messageIDs: ["a", "s"]))
     }
 
     @Test func movedToTheInboxOutsideOpenHumanEndsTheReminder() {
@@ -90,7 +99,7 @@ import Testing
         #expect(RemindDecision.anchor(for: stamp.name, in: [second, first])?.id == "b")
         let sameMinuteReply = message("r", 1, ["INBOX"], mid: 3)
         #expect(RemindDecision.decide(stamp: stamp, messages: [first, second, sameMinuteReply], now: before)
-            == .cancel(remove: [stamp.name], messageIDs: ["a", "b", "r"], addInbox: true))
+            == .cancel(remove: [stamp.name], messageIDs: ["a", "b"]))
         let olderReply = message("o", 1, ["INBOX"], mid: 0)
         #expect(RemindDecision.decide(stamp: stamp, messages: [first, second, olderReply], now: before)
             == .cancelledElsewhere(remove: [stamp.name], messageIDs: ["a", "b"]))

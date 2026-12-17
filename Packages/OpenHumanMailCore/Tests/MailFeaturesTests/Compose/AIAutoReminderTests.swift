@@ -216,6 +216,32 @@ private let no = #"{"needsFollowUp":false,"reason":"Only says thanks","suggested
         #expect(provider.requests.count == asked)
     }
 
+    @Test func aFollowUpNeverReplacesAReminderThePersonSet() async throws {
+        let provider = ScriptedProvider { _, _ in .text(yes) }
+        let f = try await fixture(provider, scope: .off)
+        let thread = try await send(f, to: ["someone@else.example"], "Could you send the budget numbers?")
+        _ = try await f.store.apply(.snooze([thread], until: fixedNow.addingTimeInterval(2 * 86_400)))
+        let personSet = await f.env.followUps.hasPersonSetReminder(thread)
+        #expect(personSet, "reminders are held in Gmail labels, which read as a snooze")
+
+        try await f.store.set(AppSettings.autoRemindExternal, true)
+        try await f.store.set(AppSettings.autoRemindAIDetected, true)
+        let result = try await f.env.followUps.catchUp()
+        #expect(result.remindersSet == 0)
+        #expect(await reminder(f, thread) == nil)
+        let detail = await AIThreadLoader.first(f.store.threadDetail(thread)) ?? nil
+        #expect(detail?.snooze != nil, "the person's reminder stays")
+    }
+
+    @Test func aFollowUpMayReplaceItsOwnReminder() async throws {
+        let f = try await fixture(ScriptedProvider(responses: [.text(yes)]))
+        let thread = try await send(f, to: ["someone@else.example"], "Could you send the budget numbers?")
+        await f.posted("Sent.", "Reminder set for")
+        #expect(await reminder(f, thread) != nil)
+        let personSet = await f.env.followUps.hasPersonSetReminder(thread)
+        #expect(!personSet)
+    }
+
     @Test func theCatchUpLeavesAMessageSentInABatchWithRemindersOffAlone() async throws {
         let provider = ScriptedProvider { _, _ in .text(yes) }
         let f = try await fixture(provider, scope: .off)
