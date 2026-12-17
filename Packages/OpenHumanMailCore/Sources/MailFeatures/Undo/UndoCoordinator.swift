@@ -57,6 +57,10 @@ public final class UndoCoordinator {
         self.now = now
     }
 
+    /// When an undo window of `seconds` opened now ends, on this coordinator's clock. Entries with a window take their
+    /// `expiresAt` from here, so a test clock decides when they expire.
+    public func deadline(after seconds: TimeInterval) -> Date { now().addingTimeInterval(seconds) }
+
     public var canUndo: Bool { !isWorking && stack.contains { isLive($0) } }
     public var canRedo: Bool { !isWorking && !redoStack.isEmpty }
 

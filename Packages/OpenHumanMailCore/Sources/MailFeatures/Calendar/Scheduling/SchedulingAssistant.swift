@@ -587,7 +587,7 @@ public final class SchedulingAssistant {
         guard let undoer = undoerStorage else { return }
         undo.push(UndoCoordinator.Entry(title: LocalizedStringResource(stringLiteral: title),
                                         token: UndoToken(payload: Data(id.uuidString.utf8)),
-                                        expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(holdWindow)),
+                                        expiresAt: undo.deadline(after: NoticeCenter.seconds(holdWindow)),
                                         threads: threads, undoer: undoer))
     }
 

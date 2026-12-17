@@ -65,11 +65,13 @@ enum SendMutations {
                            sendOperationID: OperationID(rawValue: send), sendAfter: MailStore.storeDate(millis: sendAfter))
     }
 
-    // Cancelling the scheduler's own send also drops the schedule, so the next aggregation cannot schedule it again
+    // Cancelling a send also drops any schedule the draft had, whoever started the send (the scheduler, or the app's
+    // Send on a scheduled draft). Left on the row, an Undo or the launch reconcile of an interrupted send would derive
+    // the draft back to `scheduled`, perhaps past due, and the scheduler would send what the person had just stopped.
+    // The send itself leaves the schedule alone, so its own checks for a Gmail draft gone or changed elsewhere still run
     static func cancelSend(_ receipt: SendReceipt, in db: Database) throws -> Bool {
-        let op = try Row.fetchOne(db, sql: "SELECT origin, claimed_at, not_before FROM pending_operations WHERE op_id = ?",
+        let op = try Row.fetchOne(db, sql: "SELECT claimed_at, not_before FROM pending_operations WHERE op_id = ?",
                                   arguments: [receipt.sendOperationID.rawValue])
-        let origin: String? = op?["origin"]
         let interrupted = (op?["claimed_at"] as Int64?) == nil && (op?["not_before"] as Int64? ?? .max) < nowMillis() - 3_600_000
         try db.execute(sql: """
             UPDATE pending_operations SET status = 'cancelled', claimed_by = NULL, updated_at = ?
@@ -78,13 +80,14 @@ enum SendMutations {
         guard db.changesCount == 1 else { return false }
         let row = try DraftRow.load(receipt.draftID, in: db)
         guard row.state == .sending else { return true }
-        if origin == OperationOrigin.scheduler.rawValue,
-           DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: row.headers) != nil {
-            _ = try DraftMutations.bump(row, sets: DraftMutations.unschedule(row), in: db)
+        let error: DatabaseValue = interrupted ? "send was interrupted".databaseValue : .null
+        if row.sendAt != nil || DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: row.headers) != nil {
+            let sets = DraftMutations.unschedule(row).filter { $0.0 != "last_error" } + [("last_error", error)]
+            _ = try DraftMutations.bump(row, sets: sets, in: db)
             _ = try DraftMutations.enqueueUpsert(try DraftRow.load(receipt.draftID, in: db), origin: .app, in: db)
         } else {
             try db.execute(sql: "UPDATE drafts SET state = 'editing', last_error = ?, updated_at = ? WHERE draft_uuid = ?",
-                           arguments: [interrupted ? "send was interrupted" : nil, nowMillis(), row.uuid])
+                           arguments: [error, nowMillis(), row.uuid])
             if let tid = row.tid { try ThreadAggregator.refresh(tids: [tid], in: db) }
         }
         return true

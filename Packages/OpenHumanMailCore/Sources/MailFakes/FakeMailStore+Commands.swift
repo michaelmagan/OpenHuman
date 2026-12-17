@@ -171,7 +171,6 @@ extension FakeMailStore {
                 throw MailPortError.conflict("the draft has no recipients")
             }
             draft.status = .sending
-            draft.sendStamp = nil
             draft.updatedAt = now
             s.drafts[key] = draft
             let held = HeldSend(id: s.nextHeld, draft: key, sendAfter: now.addingTimeInterval(undoWindow.seconds))
@@ -197,6 +196,12 @@ extension FakeMailStore {
         let now = self.now
         return mutate { s in
             guard s.held.removeValue(forKey: held.id) != nil, var draft = s.drafts[held.draft] else { return false }
+            // As the store does: a cancelled send leaves a plain draft, whatever schedule it had
+            if draft.sendStamp != nil {
+                draft.sendStamp = nil
+                draft.sendCondition = .always
+                draft.version += 1
+            }
             draft.status = .editing
             draft.updatedAt = now
             s.drafts[held.draft] = draft

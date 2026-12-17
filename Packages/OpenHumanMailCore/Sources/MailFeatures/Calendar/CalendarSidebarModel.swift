@@ -1296,7 +1296,7 @@ public final class CalendarSidebarModel {
         let title: LocalizedStringResource = "Creating event…"
         if let undo = environment.undo {
             undo.push(UndoCoordinator.Entry(title: title, token: UndoToken(payload: Data(id.uuidString.utf8)),
-                                            expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(window)),
+                                            expiresAt: undo.deadline(after: NoticeCenter.seconds(window)),
                                             threads: heldThread.map { [$0] } ?? [], undoer: undoer))
         } else {
             environment.notices.post(String(localized: title), duration: window)
@@ -1385,7 +1385,7 @@ public final class CalendarSidebarModel {
         let id = UUID()
         createdEvents[id] = (event: event, calendar: target)
         undo.push(UndoCoordinator.Entry(title: "Event created.", token: UndoToken(payload: Data(id.uuidString.utf8)),
-                                        expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(createWindow)),
+                                        expiresAt: undo.deadline(after: NoticeCenter.seconds(createWindow)),
                                         threads: thread.map { [$0] } ?? [], undoer: undoer))
     }
 

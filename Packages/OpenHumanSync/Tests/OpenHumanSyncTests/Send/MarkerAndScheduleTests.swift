@@ -284,6 +284,77 @@ import Testing
         #expect(try h.draft(id).state == .sent)
     }
 
+    // Send from the composer on a scheduled draft, then Undo: the draft stays a plain draft here and in Gmail, so
+    // neither this scheduler nor another install's sends it on its old time
+    @Test func anUndoneAppSendOfAScheduledDraftLeavesAPlainDraftHereAndInGmail() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil, "the send uploads nothing; its own checks look at Gmail's copy")
+
+        #expect(try h.store.cancelSend(receipt))
+        await drainer.drainOnce()
+        let draft = try h.draft(id)
+        #expect(draft.state == .editing && draft.sendAt == nil && !draft.isDirty)
+        let message = try #require(draft.gmailMessageID).rawValue
+        #expect(lines(try await h.rawOnGmail(message), startingWith: "x-openhuman-send-at").isEmpty)
+        let labels = await h.labelNames(ofMessage: message)
+        #expect(!labels.contains { DraftMessage.isMarkerLabel($0) })
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        let later = h.clock.now.addingTimeInterval(3 * 86_400)
+        #expect(try h.store.dueItems(account: h.account, now: later).scheduledSendsDue.isEmpty)
+    }
+
+    // The app's send of a scheduled draft whose Gmail copy was sent or deleted elsewhere fails as gone. It does not
+    // create the draft again and send it
+    @Test func anAppSendOfAScheduledDraftWhoseGmailCopyIsGoneFailsAsGone() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraft = try #require(try h.draft(id).gmailDraftID).rawValue
+        try await h.gmail.deleteDraft(id: gmailDraft)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+
+        #expect(await h.gmail.callCount(.createDraft) == 0)
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try await h.sentOnGmail().isEmpty)
+        let failed = try h.draft(id)
+        #expect(failed.state == .failed && failed.lastError == MailStore.gmailDraftGoneSendError)
+        #expect(events.sendFailures.map(\.0) == [id])
+    }
+
+    // The app's send of a scheduled draft edited elsewhere is held, and Gmail keeps the other version
+    @Test func anAppSendOfAScheduledDraftEditedElsewhereIsHeldNotOverwritten() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraftID = try #require(try h.draft(id).gmailDraftID).rawValue
+        _ = try await h.gmail.updateDraft(id: gmailDraftID,
+                                          rawRFC822: rawDraft(subject: "Fixed a typo", to: "bob@example.com",
+                                                              body: "Synthetic edit from the phone", headers: [:]),
+                                          threadID: nil)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "remote_changed")
+        let onGmail = try await h.gmail.getDraft(id: gmailDraftID, format: .metadata)
+        #expect(SendPipeline.header("Subject", of: onGmail) == "Fixed a typo")
+        #expect(try await h.sentOnGmail().isEmpty)
+    }
+
     @Test func aSendLaterDraftAnotherInstallSentFirstIsNeverSentTwice() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()

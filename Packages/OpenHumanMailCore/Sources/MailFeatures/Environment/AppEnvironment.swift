@@ -49,7 +49,7 @@ public final class AppEnvironment {
                 autoLabelStore: (any AutoLabelStoring)? = nil,
                 calendarCache: (any CalendarCachePersisting)? = nil,
                 learnedBehaviourStore: (any LearnedBehaviourStoring)? = nil,
-                waiting: (any WaitingPort)? = nil) {
+                waiting: (any WaitingPort)? = nil, undoClock: @escaping @Sendable () -> Date = { Date() }) {
         self.data = data
         self.calendarCache = calendarCache
         self.learnedBehaviourStore = learnedBehaviourStore
@@ -79,7 +79,7 @@ public final class AppEnvironment {
         let notices = notices ?? NoticeCenter()
         notices.timing = ToastTiming(theme: theme)
         self.notices = notices
-        self.undo = commands.map { UndoCoordinator(commands: $0, notices: notices) }
+        self.undo = commands.map { UndoCoordinator(commands: $0, notices: notices, now: undoClock) }
         self.navigationStore = navigationStore ?? InMemoryNavigationStore()
         self.importance = importance
         self.waiting = waiting

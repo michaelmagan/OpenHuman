@@ -128,7 +128,8 @@ extension ComposeManager {
             drafts += await Self.first(environment.data.drafts(account, review: false)) ?? []
         }
         let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
-        let plan = BatchSendPlan.make(rows: threads, drafts: drafts, openInComposer: open)
+        let plan = BatchSendPlan.make(rows: threads, drafts: drafts, openInComposer: open,
+                                      beingDiscarded: draftKeysBeingDiscarded(among: drafts))
         let rule = await SentMailReminderRule.load(from: environment.settings)
         let undoSeconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
         let state = environment.router.active
@@ -147,7 +148,8 @@ extension ComposeManager {
             var batchRule = rule
             batchRule.enabled = true
             let reminders = remindersOn ? batchRule : nil
-            let drafts = plan.ready.map(\.draft)
+            let drafts = self.stillSendable(plan.ready.map(\.draft))
+            guard !drafts.isEmpty else { return nil }
             let task = Task { [weak self] in _ = await self?.sendBatch(drafts, reminders: reminders) }
             self.track(task)
             return task
@@ -164,7 +166,8 @@ extension ComposeManager {
     }
 
     @discardableResult
-    func startBatch(_ drafts: [DraftSummary], reminders: SentMailReminderRule?, kind: BatchSend.Kind) async -> BatchSendStart {
+    func startBatch(_ drafts: [DraftSummary], reminders: SentMailReminderRule?, kind: BatchSend.Kind,
+                    keeping reminder: PendingSendReminder? = nil) async -> BatchSendStart {
         var start = BatchSendStart(batch: nil, queued: [], failed: [])
         guard canSend, let commands = environment.commands, !drafts.isEmpty else { return start }
         let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
@@ -176,7 +179,11 @@ extension ComposeManager {
                 let hold = Duration.seconds(seconds) + batchPacing.extraHold(at: batch.items.count, of: ordered.count)
                 let token = try await commands.send(draft.id, undoWindow: hold)
                 var item = BatchSend.Item(id: UUID(), draft: draft, token: token)
-                if let reminders { item.reminder = rememberBatchReminder(draft, rule: reminders) }
+                if let reminders {
+                    item.reminder = rememberBatchReminder(draft, rule: reminders)
+                } else if let reminder, reminder.draft == draft.id {
+                    item.reminder = rememberReminderForSendNow(reminder)
+                }
                 let until = Date().addingTimeInterval(token.sendAfter.timeIntervalSince(timing.now()))
                 addSending(sendingMessage(item, state: .queued(until: until)))
                 batch.items.append(item)
@@ -195,7 +202,7 @@ extension ComposeManager {
         batches[id] = batch
         let count = batch.items.count
         let earliest = batch.items.map(\.token.sendAfter).min() ?? timing.now()
-        let expiresAt = Date().addingTimeInterval(earliest.timeIntervalSince(timing.now()))
+        let expiresAt = undoDeadline(after: earliest.timeIntervalSince(timing.now()))
         let title: LocalizedStringResource
         if case .scheduledNow = kind, let only = batch.items.first {
             let fields = only.draft.fields
@@ -232,12 +239,7 @@ extension ComposeManager {
             nothingScheduled()
             return nil
         }
-        let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
-        if let reason = BatchSendPlan.contentReason(row, openInComposer: open) {
-            let text = BatchSendModel.text(for: reason) { [weak self] in self?.formatSendAt($0) ?? $0.formatted() }
-            environment.notices.post(String(localized: "Not sent: \(text)."), style: .info, duration: NoticeCenter.infoDuration)
-            return nil
-        }
+        if refusesSendNow(row) { return nil }
         let condition = row.sendCondition
         let fields = row.fields
         let when = formatSendAt(at) + (condition == .ifNoReply ? Self.ifNoReplySuffix : "")
@@ -251,6 +253,10 @@ extension ComposeManager {
             nothingScheduled()
             return nil
         }
+        // A composer opened, or a Discard or Delete started, while the question was up
+        if refusesSendNow(current) { return nil }
+        // Why: a reminder chosen with the schedule goes with this send instead of being dropped with the schedule
+        let reminder = await scheduledReminder(of: row.id)
         do {
             try await commands.cancelScheduledSend(row.id)
         } catch {
@@ -261,7 +267,7 @@ extension ComposeManager {
         forgetSending(draft: row.id)
         let unscheduled = await Self.first(environment.data.draft(row.id)) ?? nil
         let start = await startBatch([unscheduled ?? current], reminders: nil,
-                                     kind: .scheduledNow(at: at, condition: condition))
+                                     kind: .scheduledNow(at: at, condition: condition), keeping: reminder)
         guard start.batch == nil else { return start }
         guard at.timeIntervalSince(timing.now()) >= Self.restoreLead else {
             environment.notices.post(String(localized: "Couldn't send it now. Its scheduled time has passed, so it's back in Drafts."),
@@ -270,6 +276,7 @@ extension ComposeManager {
         }
         do {
             try await restoreSchedule(draft: row.id, at: at, condition: condition)
+            if let reminder { restoreScheduledReminder(reminder, sendAt: at) }
             environment.notices.post(String(localized: "Couldn't send it now, so it stays scheduled for \(when)."),
                                      style: .error)
         } catch {
@@ -277,6 +284,52 @@ extension ComposeManager {
                                      style: .error)
         }
         return start
+    }
+
+    // Why: a composer opened, or a Discard or Delete started, while the confirmation was up. Sending those would
+    // contradict what the person is doing with them there; they are left out and the notice says how many
+    private func stillSendable(_ drafts: [DraftSummary]) -> [DraftSummary] {
+        let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
+        let discarding = draftKeysBeingDiscarded(among: drafts)
+        let kept = drafts.filter { !open.contains($0.id) && !discarding.contains($0.id) }
+        let left = drafts.count - kept.count
+        if left > 0 {
+            let text = left == 1
+                ? String(localized: "1 draft wasn't sent: it's open in a composer or being discarded.")
+                : String(localized: "\(left) drafts weren't sent: they're open in a composer or being discarded.")
+            environment.notices.post(text, style: .info, duration: NoticeCenter.infoDuration)
+        }
+        return kept
+    }
+
+    // Why: Send now on a draft open in a composer, or one whose Discard or Delete is still in its undo window, would
+    // contradict what the person is doing with it there
+    private func refusesSendNow(_ row: DraftSummary) -> Bool {
+        let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
+        guard let reason = BatchSendPlan.contentReason(row, openInComposer: open,
+                                                       beingDiscarded: draftKeysBeingDiscarded(among: [row])) else {
+            return false
+        }
+        let text = BatchSendModel.text(for: reason) { [weak self] in self?.formatSendAt($0) ?? $0.formatted() }
+        environment.notices.post(String(localized: "Not sent: \(text)."), style: .info, duration: NoticeCenter.infoDuration)
+        return true
+    }
+
+    /// Drafts whose Discard (in a composer or in Drafts) or Delete is still in its undo window, among `drafts` and
+    /// those this manager holds for it.
+    func draftKeysBeingDiscarded(among drafts: [DraftSummary]) -> Set<DraftKey> {
+        var keys = Set(pendingDiscards.values.compactMap(\.session.draftKey))
+        keys.formUnion(pendingDraftDiscards.values)
+        for pending in pendingThreadDiscards.values {
+            keys.formUnion(pending.holds)
+            keys.formUnion(pending.sessions.compactMap(\.draftKey))
+            for draft in drafts {
+                guard let filed = draft.thread,
+                      pending.threads.contains(where: { Self.sameConversation(filed, $0) }) else { continue }
+                keys.insert(draft.id)
+            }
+        }
+        return keys
     }
 
     static func byAccount(_ drafts: [DraftSummary]) -> [DraftSummary] {
@@ -348,6 +401,11 @@ extension ComposeManager {
         let rule = batches[batch]?.reminders
         let kind = batches[batch]?.kind
         finishBatchItem(batch, item, .sent)
+        // A reminder chosen with a schedule that was sent now instead
+        if rule == nil, let intent = item.reminder {
+            await applySendReminder(intent)
+            return
+        }
         guard let rule else {
             if kind == .checked { await noteNoReminderWanted(item) }
             return
@@ -492,7 +550,10 @@ extension ComposeManager {
             rows.append(row)
         }
         let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
-        let ready = rows.filter { failed.contains($0.id) && BatchSendPlan.skipReason($0, openInComposer: open) == nil }
+        let discarding = draftKeysBeingDiscarded(among: rows)
+        let ready = rows.filter {
+            failed.contains($0.id) && BatchSendPlan.skipReason($0, openInComposer: open, beingDiscarded: discarding) == nil
+        }
         let left = keys.count - ready.count
         if left > 0 {
             let text = left == 1 ? String(localized: "1 draft can't be sent as it is. Open it in Drafts to fix it.")
@@ -527,7 +588,7 @@ extension ComposeManager {
         }
         if let failure, batches[id]?.items.contains(where: { $0.state == .held }) == true { throw failure }
         if case .scheduledNow(let at, let condition) = batch.kind, cancelled > 0 {
-            await putScheduleBack(batch.items[0].draft.id, at: at, condition: condition)
+            await putScheduleBack(batch.items[0].draft.id, at: at, condition: condition, reminder: batch.items[0].reminder)
             return
         }
         if late > 0 {
@@ -541,7 +602,8 @@ extension ComposeManager {
         }
     }
 
-    private func putScheduleBack(_ draft: DraftKey, at date: Date, condition: SendLaterCondition) async {
+    private func putScheduleBack(_ draft: DraftKey, at date: Date, condition: SendLaterCondition,
+                                 reminder: PendingSendReminder?) async {
         guard date.timeIntervalSince(timing.now()) >= Self.restoreLead else {
             environment.notices.post(String(localized: "Not sent. Its scheduled time has passed, so it's back in Drafts."),
                                      style: .info, duration: NoticeCenter.infoDuration)
@@ -555,6 +617,7 @@ extension ComposeManager {
                                      style: .error)
             return
         }
+        if let reminder { restoreScheduledReminder(reminder, sendAt: date) }
         let when = formatSendAt(date) + (condition == .ifNoReply ? Self.ifNoReplySuffix : "")
         environment.notices.post(String(localized: "Not sent. It's scheduled for \(when) again."), style: .info,
                                  duration: NoticeCenter.infoDuration)

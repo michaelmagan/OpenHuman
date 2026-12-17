@@ -105,7 +105,8 @@ import Testing
         await f.toast("Deleted draft")
         #expect(await f.run(.undo))
         #expect(!registry.isOpen(draft.id), "undo lets it go again")
-        #expect(await f.draftRow(draft.id)?.status == .scheduled)
+        await eventuallyAsync { await f.draftRow(draft.id)?.status == .scheduled }
+        #expect(await f.draftRow(draft.id)?.sendAt == draft.sendAt, "the schedule taken off for the window is back")
 
         f.compose.deleteDrafts(in: [thread], applyLocally: { {} })
         await soon { registry.isOpen(draft.id) }
