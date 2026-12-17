@@ -168,7 +168,7 @@ public struct MailAskRetriever: AskRetrieving {
             for message in ranked.prefix(min(Self.maxPerConversation, max(room, 0))) { picked.append((detail, message)) }
         }
         let readable = min(fetchLimit ?? picked.count, picked.count)
-        let texts = await bodies(picked.prefix(readable).map { $0.message.id })
+        let texts = await bodies(picked.prefix(readable).map(\.message))
         for (index, pick) in picked.enumerated() {
             let account = accounts.first { $0.id == pick.message.id.account }
             let key = AIThreadLoader.messageKey(pick.message.id)
@@ -184,14 +184,15 @@ public struct MailAskRetriever: AskRetrieving {
         return assembled
     }
 
-    func bodies(_ messages: [MessageKey]) async -> [Int: String] {
+    func bodies(_ messages: [MessageSummary]) async -> [Int: String] {
         guard !messages.isEmpty else { return [:] }
         let data = self.data
         let clock = self.clock
         let budget = bodyBudget
         return await withTaskGroup(of: (Int, String?).self) { group in
-            for (index, key) in messages.enumerated() {
-                group.addTask { (index, await Self.text(of: key, data: data)) }
+            for (index, message) in messages.enumerated() {
+                let isForward = ForwardSubject.isForward(message.subject, from: message.from?.email)
+                group.addTask { (index, await Self.text(of: message.id, isForward: isForward, data: data)) }
             }
             group.addTask {
                 try? await clock.sleep(for: budget)
@@ -210,13 +211,14 @@ public struct MailAskRetriever: AskRetrieving {
         }
     }
 
-    static func text(of key: MessageKey, data: any MailDataSource) async -> String? {
+    static func text(of key: MessageKey, isForward: Bool, data: any MailDataSource) async -> String? {
         do {
             for try await state in data.body(key) {
                 switch state {
                 case .available(let content):
                     let text = PlainTextExtractor.extract(content, format: AIThreadLoader.format(content.textFormat),
-                                                          maxCharacters: AIThreadLoader.maxBodyCharacters)
+                                                          maxCharacters: AIThreadLoader.maxBodyCharacters,
+                                                          isForward: isForward)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     return text.isEmpty ? nil : text
                 case .failed:

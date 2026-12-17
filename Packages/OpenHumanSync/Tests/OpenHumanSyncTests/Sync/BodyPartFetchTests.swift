@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import Synchronization
 import Testing
 @testable import OpenHumanSync
 
@@ -133,6 +134,115 @@ enum AttachmentBodyFixture {
         let message = try #require(try h.message(id))
         #expect(message.bodyState == .stored && message.attachments.isEmpty)
         #expect(recorder.calls(.getAttachment).map(\.priority) == [.backfill])
+    }
+
+    @Test func aBodyDeferredWhileABackfillRunsIsFetchedByTheNextOne() async throws {
+        let policy = Mutex(BodyDownloadPolicy(enabled: false))
+        let clock = InstantClock(now: testNow)
+        let settings = SyncSettings(prefetchFullBodies: 0, bodyHorizon: .seconds(86_400), inviteChecksPerRun: 0,
+                                    bodyRepairsPerRun: 0)
+        let h = try SyncHarness(settings: settings, clock: clock, recording: true)
+        let recorder = try #require(h.recorder)
+        _ = await h.gmail.seedMailbox(count: 60, end: testNow.addingTimeInterval(-3 * 86_400))
+        try await h.syncer.sync(reason: "launch")
+        let syncer = AccountSyncer(account: h.account, store: h.store, api: recorder, clock: clock, settings: settings,
+                                   bodyPolicy: { policy.withLock { $0 } })
+        #expect(await syncer.runBackfill() == .complete)
+        let (id, _) = await h.gmail.deliver(payload: AttachmentBodyFixture.htmlOnly(),
+                                            date: testNow.addingTimeInterval(-3_600),
+                                            attachments: AttachmentBodyFixture.served)
+
+        // While the deep pass waits on its first page, a poll defers the new message's body and the deep pass is
+        // then switched off, so the pass ends without querying again
+        let gmail = h.gmail
+        let fired = Mutex(false)
+        recorder.setHook { call, _ in
+            guard call.method == .getMessage, call.priority == .backfill else { return }
+            let first = fired.withLock { done in
+                let was = done
+                done = true
+                return !was
+            }
+            guard first else { return }
+            await gmail.failNext(.getAttachment, with: .transport(.timedOut))
+            _ = try? await syncer.sync(reason: "poll")
+            policy.withLock { $0 = BodyDownloadPolicy(enabled: false) }
+        }
+        policy.withLock { $0 = BodyDownloadPolicy() }
+        await syncer.bodySettingsChanged()
+        #expect(await syncer.runBackfill() == .complete)
+        #expect(fired.withLock { $0 }, "the poll ran inside the deep pass")
+        #expect(try h.message(id)?.bodyState != .stored, "deferred by the poll")
+
+        recorder.setHook(nil)
+        recorder.reset()
+        #expect(await syncer.runBackfill() == .complete, "the deferral leaves the backfill unfinished")
+        let stored = try #require(try body(h, id))
+        #expect(stored.html == AttachmentBodyFixture.html)
+        #expect(try h.message(id)?.bodyState == .stored)
+        #expect(recorder.calls(.getAttachment).map(\.priority) == [.backfill])
+    }
+
+    @Test func aDraftWhoseBodyPartMayDownloadLaterKeepsItsLocalCopy() async throws {
+        let h = try SyncHarness()
+        await h.gmail.seedInbox(count: 2)
+        let remote = await h.gmail.seedDraft(subject: "Itinerary", body: "First version.")
+        try await h.syncer.sync(reason: "launch")
+        try await h.syncer.refreshDrafts()
+        let before = try #require(try h.store.drafts(account: h.account, states: [.editing], limit: 10).first)
+        #expect(before.gmailDraftID?.rawValue == remote.draftID)
+
+        await h.gmail.replaceDraft(id: remote.draftID, payload: AttachmentBodyFixture.alternative(),
+                                   attachments: AttachmentBodyFixture.served)
+        await h.gmail.failNext(.getAttachment, with: .server(status: 503, message: nil))
+        try await h.syncer.refreshDrafts()
+        let kept = try #require(try h.store.draft(before.id))
+        #expect(kept.state == .editing, "a draft that could not be read whole is not discarded")
+        #expect(kept.gmailMessageID == before.gmailMessageID && kept.localVersion == before.localVersion,
+                "the local copy is not replaced by one without the HTML version")
+        #expect(kept.content.bodyText == before.content.bodyText && kept.content.bodyHTML == before.content.bodyHTML)
+
+        try await h.syncer.refreshDrafts()
+        let after = try #require(try h.store.draft(before.id))
+        #expect(after.state == .editing && after.gmailMessageID != before.gmailMessageID)
+        #expect(after.content.bodyHTML.contains("every stop"), "the next refresh reads the whole draft")
+        #expect(after.content.attachments.isEmpty)
+    }
+
+    @Test func aDraftSkippedForABodyPartIsReadByALaterPollWithoutDraftHistory() async throws {
+        let h = try SyncHarness(recording: true)
+        let recorder = try #require(h.recorder)
+        await h.gmail.seedInbox(count: 2)
+        let remote = await h.gmail.seedDraft(subject: "Itinerary", body: "First version.")
+        try await h.syncer.sync(reason: "launch")
+        try await h.syncer.refreshDrafts()
+        let before = try #require(try h.store.drafts(account: h.account, states: [.editing], limit: 10).first)
+
+        // Every body part read for sync fails while `failing` is set
+        let gmail = h.gmail
+        let failing = Mutex(true)
+        recorder.setHook { call, _ in
+            guard call.method == .getAttachment, call.priority == .sync, failing.withLock({ $0 }) else { return }
+            await gmail.failNext(.getAttachment, with: .server(status: 503, message: nil))
+        }
+        await h.gmail.replaceDraft(id: remote.draftID, payload: AttachmentBodyFixture.alternative(),
+                                   attachments: AttachmentBodyFixture.served)
+        // This poll reads the draft history, and the draft refresh it starts leaves the new version out
+        try await h.syncer.sync(reason: "poll")
+        let kept = try #require(try h.store.draft(before.id))
+        #expect(kept.gmailMessageID == before.gmailMessageID, "the local copy stays while the part fails")
+        let deferred = await h.syncer.draftsDeferred
+        #expect(deferred)
+
+        failing.withLock { $0 = false }
+        try await h.syncer.sync(reason: "poll")
+        let after = try #require(try h.store.draft(before.id))
+        #expect(after.state == .editing && after.gmailMessageID != before.gmailMessageID,
+                "a plain poll refreshes drafts while one is deferred")
+        #expect(after.content.bodyHTML.contains("every stop"))
+        let cleared = await h.syncer.draftsDeferred
+        #expect(!cleared, "a refresh that reads every draft clears the flag")
+        recorder.setHook(nil)
     }
 
     @Test func aDraftDoesNotSendABodyPartGmailSentAsAnAttachment() throws {

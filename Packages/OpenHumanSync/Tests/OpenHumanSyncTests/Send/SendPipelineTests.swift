@@ -54,6 +54,53 @@ import Testing
         #expect(try await h.sentOnGmail().count == 1)
     }
 
+    // Sends one draft whose sent copy Gmail gives with its HTML part by attachment ID, and returns the stored copy
+    private func sendWithHTMLByAttachmentID(_ h: WriteHarness, served: String,
+                                            partFailure: GmailError?) async throws -> MessageItem {
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft(html: "<p>Our own copy</p>")
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        await drainer.drainOnce()
+        await h.gmail.setSentHTMLByAttachmentID(served)
+        if let partFailure { await h.gmail.failNext(.getAttachment, with: partFailure) }
+        h.advancePast(receipt)
+        let report = await drainer.drainOnce()
+        #expect(report.succeeded == 1 && report.failed == 0)
+        #expect(try h.draft(id).state == .sent)
+        let sent = try await h.sentOnGmail()
+        let first = try #require(sent.first)
+        let stored = try #require(try h.store.message(account: h.account, gmailMessageID: GmailMessageID(first)))
+        return stored
+    }
+
+    @Test func aSentCopyWhoseHTMLPartIsServedStoresGmailsCopy() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let stored = try await sendWithHTMLByAttachmentID(h, served: "<p>Served by Gmail</p>", partFailure: nil)
+        #expect(await h.gmail.callCount(.getAttachment) == 1)
+        #expect(stored.attachments.isEmpty, "the HTML part is the body, not a file")
+        let body = try #require(try h.store.body(stored.id))
+        #expect(body.html?.contains("Served by Gmail") == true)
+    }
+
+    @Test func aSentCopyWhoseHTMLPartMayDownloadLaterStoresOurOwnCopy() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let stored = try await sendWithHTMLByAttachmentID(h, served: "<p>Served by Gmail</p>",
+                                                          partFailure: .server(status: 503, message: nil))
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(stored.attachments.isEmpty)
+        let body = try #require(try h.store.body(stored.id))
+        #expect(body.html?.contains("Our own copy") == true)
+    }
+
+    @Test func aSentCopyWhoseHTMLPartGmailRefusesStoresOurOwnCopy() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let stored = try await sendWithHTMLByAttachmentID(h, served: "<p>Served by Gmail</p>",
+                                                          partFailure: .notFound("attachment"))
+        #expect(stored.attachments.isEmpty, "the HTML version is not listed as a file")
+        let body = try #require(try h.store.body(stored.id))
+        #expect(body.html?.contains("Our own copy") == true)
+    }
+
     @Test func offlineAtTheWindowEndCommitsButTheSendStaysCancellable() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let drainer = h.drainer(api: h.gmail)

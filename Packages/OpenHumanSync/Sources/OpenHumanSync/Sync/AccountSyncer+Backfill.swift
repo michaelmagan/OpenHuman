@@ -64,10 +64,12 @@ extension AccountSyncer {
 
     private func backfillLoop(id: UInt64) async -> BackfillOutcome {
         broadcaster.update { $0.isRunning = true }
+        let deferrals = bodyDeferrals
         let outcome = await backfillAttempts()
         guard backfillTaskID == id else { return outcome }
         backfillTask = nil
-        if outcome == .complete { backfillFinished = true }
+        // Why: a body deferred while this pass ran may sit behind its last query; the next start picks it up
+        if outcome == .complete, bodyDeferrals == deferrals { backfillFinished = true }
         refreshInboxProgress()
         broadcaster.update {
             $0.isRunning = false
@@ -111,6 +113,12 @@ extension AccountSyncer {
     }
 
     func noteBackfillProgress() { rateLimitStreak = 0 }
+
+    // An incremental run stored a message without its body; the next backfill's body pass fetches it
+    func noteBodiesDeferred() {
+        bodyDeferrals &+= 1
+        backfillFinished = false
+    }
 
     func rateLimitPause(_ error: Error) -> Duration? {
         switch error {

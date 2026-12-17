@@ -25,6 +25,7 @@ extension AccountSyncer {
         var cache: [String: RemoteDraftUpsert] = [:]
         var messages: [MessageUpsert] = []
         var complete = true
+        var deferred = false
         let horizon = clock.now.addingTimeInterval(-settings.bodyHorizon.timeInterval)
         for stub in listed {
             guard let messageID = stub.message?.id else { complete = false; continue }
@@ -53,7 +54,6 @@ extension AccountSyncer {
                 continue
             }
             var draft = full
-            var partial = false
             if let message = full.message {
                 let parts = BodyPartFetcher.requestable(message).count
                 calls += parts
@@ -62,15 +62,19 @@ extension AccountSyncer {
                     draft.message = try await BodyPartFetcher.fill(message, api: api, priority: .sync, log: log,
                                                                    account: account)
                 } catch let error as GmailError where !error.abortsFanOut {
-                    // Why: the draft keeps its text this time, and is read again on the next refresh
-                    partial = true
+                    // Why: a copy without that part would replace the local draft and could be sent as it is; the
+                    // local copy stays, the listing counts as partial so the draft is not discarded, and the next
+                    // incremental run refreshes drafts again
+                    complete = false
+                    deferred = true
                     log.notice("account \(account.rawValue): body of draft \(stub.id) deferred (\(Self.code(error)))")
+                    continue
                 }
             }
             do {
                 let upsert = try GmailMapper.remoteDraft(draft)
                 drafts.append(upsert)
-                if !partial { cache[stub.id] = upsert }
+                cache[stub.id] = upsert
                 if let message = draft.message {
                     let inHorizon = (message.internalDateValue ?? .distantPast) >= horizon
                     messages.append(try GmailMapper.messageUpsert(message, includeBody: inHorizon))
@@ -95,6 +99,7 @@ extension AccountSyncer {
         }
         try store.reconcileRemoteDrafts(drafts, account: account, complete: complete)
         draftCache = cache
+        draftsDeferred = deferred
         let finished = clock.now
         try store.updateSyncState(account: account) { $0.draftsRefreshedAt = finished }
         appendLog("drafts", started, finished, outcome: "ok",

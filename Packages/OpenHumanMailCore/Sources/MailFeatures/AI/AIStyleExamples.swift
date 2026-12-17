@@ -31,6 +31,7 @@ enum AIStyleExamples {
             return nil
         }
         guard let content else { return nil }
+        // Why: no forward hint here; a style example is the user's own words, not the mail they forwarded
         let text = PlainTextExtractor.extract(content, format: AIThreadLoader.format(content.textFormat),
                                               maxCharacters: readCharacters)
             .trimmingCharacters(in: .whitespacesAndNewlines)
