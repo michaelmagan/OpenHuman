@@ -141,7 +141,7 @@ public enum ReplyComposer {
             let text = escape(plain ?? "").replacingOccurrences(of: "\n", with: "<br>\n")
             return ("<div>\(text)</div>", plain ?? "")
         }
-        let html = HTMLQuote.clean(source, mode: mode)
+        let html = HTMLQuote.clean(source, mode: mode, inlineContentIDs: o.inlineContentIDs)
         return (html, plain ?? HTMLText.extract(html, maxBytes: 1024 * 1024).replacingOccurrences(of: "\r\n", with: "\n"))
     }
 

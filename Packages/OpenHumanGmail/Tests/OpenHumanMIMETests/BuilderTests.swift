@@ -196,6 +196,28 @@ private func counter() -> () -> String {
             .contains { $0.hasPrefix("Subject: =?UTF-8?B?") }, "a leading space still needs an encoded word")
     }
 
+    @Test func aSubjectWithAnUnbrokenRunLongerThanALineStillBuilds() throws {
+        for run in [77, 998, 1200] {
+            let subject = "Re: Long" + String(repeating: "a", count: run)
+            let data = try MIMEBuilder.build(message { $0.subject = subject }, bcc: .strip)
+            let all = lines(data)
+            let start = try #require(all.firstIndex { $0.hasPrefix("Subject:") })
+            #expect(all[start].hasPrefix("Subject: =?UTF-8?B?"), "\(run): \(all[start])")
+            var end = start + 1
+            while end < all.count, all[end].hasPrefix(" ") { end += 1 }
+            for line in all[start..<end] { #expect(line.utf8.count <= 78, "\(run): \(line)") }
+            let parsed = try MIMEParser.parse(rfc822: data)
+            #expect(parsed.subject == subject, "\(run)")
+        }
+        let fits = "Re: " + String(repeating: "b", count: HeaderEncoding.longestPlainSubjectWord)
+        #expect(lines(try MIMEBuilder.build(message { $0.subject = fits }, bcc: .strip)).contains("Subject: " + fits),
+                "a run that fits on a line stays plain")
+        let id = "<" + String(repeating: "c", count: 90) + "@example.com>"
+        let threaded = try MIMEBuilder.build(message { $0.extraHeaders = [MIMEHeaderField(name: "X-Thread", value: id)] },
+                                             bcc: .strip)
+        #expect(lines(threaded).contains { $0.hasSuffix(id) }, "only the subject switches to encoded words")
+    }
+
     @Test func aNonASCIISubjectStartsOnTheSubjectLine() throws {
         let repeated = String(repeating: "Überraschung für die Familie ", count: 6).dropLast()
         for subject in ["Überraschung", String(repeated), "日本語のメール" + String(repeating: "あ", count: 40)] {

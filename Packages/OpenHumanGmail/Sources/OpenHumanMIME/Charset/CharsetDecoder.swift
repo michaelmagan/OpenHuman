@@ -12,7 +12,7 @@ public enum CharsetDecoder {
             guard data.contains(where: { $0 >= 0x80 }) else { return (windows1252(data), nil) }
             return utf8OrWindows1252(data, reason: "charset:us-ascii with 8-bit bytes")
         }
-        if westernSingleByte.contains(name), let text = mislabeledUTF8(data) {
+        if isSingleByte(name), let text = mislabeledUTF8(data) {
             return (text, "charset:\(name) with utf-8 bytes; used utf-8")
         }
         if name == "windows-1252" { return (windows1252(data), nil) }
@@ -28,8 +28,11 @@ public enum CharsetDecoder {
         return (r.text, r.warning ?? "charset:unknown \(name); used utf-8")
     }
 
-    // Why: bytes under these labels always decode to something, so UTF-8 sent under them became "â€™", not an error
-    static let westernSingleByte: Set<String> = ["windows-1252", "iso-8859-15"]
+    // Why: bytes under a single-byte label (nearly) always decode to something, so UTF-8 sent under one became "â€™"
+    // or "ZaĹźĂłĹ", not an error. Natural single-byte text is essentially never valid multi-byte UTF-8 throughout.
+    static func isSingleByte(_ name: String) -> Bool {
+        ["iso-8859-", "iso8859-", "iso_8859-", "windows-125", "cp125", "koi8-"].contains { name.hasPrefix($0) }
+    }
 
     private static let quoteTrimSet = CharacterSet(charactersIn: "\"'")
 

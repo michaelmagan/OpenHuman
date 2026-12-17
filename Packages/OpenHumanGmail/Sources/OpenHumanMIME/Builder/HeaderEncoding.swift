@@ -12,9 +12,16 @@ enum HeaderEncoding {
 
     static let encodedWordBytes = 45
 
+    // Why: a subject word longer than a header line cannot be folded; one over 998 bytes made the message (often a
+    // reply to such a subject) impossible to build. Encoded words split it into short pieces.
+    static let longestPlainSubjectWord = 76
+
     static func unstructured(_ s: String, field: String? = nil) -> String {
         let plain = isPlainASCII(s) && !s.contains("=?") && s.first != " " && s.last != " "
-        if plain { return s }
+        let subject = field?.caseInsensitiveCompare("Subject") == .orderedSame
+        if plain, !subject || !s.split(separator: " ").contains(where: { $0.utf8.count > longestPlainSubjectWord }) {
+            return s
+        }
         return encodedWords(s, firstWordBytes: field.map { firstWordBytes(after: $0.utf8.count + 2) } ?? encodedWordBytes)
     }
 

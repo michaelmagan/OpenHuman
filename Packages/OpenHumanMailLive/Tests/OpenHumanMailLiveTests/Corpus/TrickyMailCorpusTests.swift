@@ -339,18 +339,19 @@ enum TrickyPipeline {
 
     // The draft path the engine takes: skeleton, forwarded attachments, merge, DraftMessage, MIMEBuilder; then parse it
     static func compose(_ parsed: ParsedMessage, mode: ComposeMode) async throws -> TrickyComposed {
-        let context = ReplyContext(messageID: parsed.messageID, references: parsed.references, inReplyTo: parsed.inReplyTo,
-                                   subject: parsed.subject, from: parsed.from, to: parsed.to, cc: parsed.cc,
-                                   replyTo: parsed.replyTo, date: parsed.date ?? fixedDate, htmlBody: parsed.htmlBody,
-                                   textBody: logicalText(parsed), gmailThreadID: "")
-        let skeleton = ReplyComposer.skeleton(for: context, mode: mode == .forward ? .forward : .reply,
-                                              myAddresses: [me.email], locale: Locale(identifier: "en_US_POSIX"),
-                                              timeZone: TimeZone(identifier: "UTC") ?? .current)
         let items = parsed.attachments.enumerated().map { index, part in
             AttachmentItem(id: Int64(index + 1), messageRowID: MessageRowID(rawValue: 1), partID: part.partID,
                            filename: part.filename, mimeType: part.mimeType, size: part.size, contentID: part.contentID,
                            isInline: part.isInline)
         }
+        let context = ReplyContext(messageID: parsed.messageID, references: parsed.references, inReplyTo: parsed.inReplyTo,
+                                   subject: parsed.subject, from: parsed.from, to: parsed.to, cc: parsed.cc,
+                                   replyTo: parsed.replyTo, date: parsed.date ?? fixedDate, htmlBody: parsed.htmlBody,
+                                   textBody: logicalText(parsed), gmailThreadID: "",
+                                   inlineContentIDs: mode == .forward ? DraftSkeleton.carriedContentIDs(items) : nil)
+        let skeleton = ReplyComposer.skeleton(for: context, mode: mode == .forward ? .forward : .reply,
+                                              myAddresses: [me.email], locale: Locale(identifier: "en_US_POSIX"),
+                                              timeZone: TimeZone(identifier: "UTC") ?? .current)
         let forwarded = mode == .forward ? DraftSkeleton.forwardedAttachments(items, html: skeleton.quotedHTML) : []
         var draftContent = ComposeSupport.merge(nil, skeleton, forwarded: forwarded)
         draftContent.from = me

@@ -6,13 +6,9 @@ enum TrickyInvariant: String, CaseIterable, Sendable {
     case parses, bounded, safe, remote, text, search, encoding, inline, stable, headers, markup, reply, forward
 }
 
-// Known failures of the current code. Each one is a finding; remove the entry when the code is fixed.
-enum TrickyKnownIssue {
-    static let latin1 = "iso-8859-1 is decoded as strict Latin-1, so windows-1252 punctuation becomes C1 control characters"
-    static let quotedInlineImages = "replies and forwards keep cid: references in the quoted HTML but carry no image parts for them"
-    static let longSubject = "a subject with an unbroken run longer than a header line makes the reply impossible to serialize"
-    static let quotedActiveContent = "quoted HTML in replies and forwards keeps forms, SVG, data: links and obfuscated script URLs"
-}
+// Known failures of the current code, as reasons for `TrickyMail.known`. Each one is a finding; remove the entry when
+// the code is fixed.
+enum TrickyKnownIssue {}
 
 struct TrickyMail: Sendable, CustomTestStringConvertible {
     let name: String
@@ -88,8 +84,7 @@ extension TrickyMail {
                    subject: "Pr\u{E4}sentation"),
         TrickyMail(name: "19-html-only", snippets: ["Welcome aboard", "Your account is ready to use."]),
         TrickyMail(name: "20-cid-inline-image", snippets: ["Here is the chart."], attachments: ["chart.png"]),
-        TrickyMail(name: "21-cid-missing", snippets: ["Logo below."], attachments: ["other.png"],
-                   known: [.forward: K.quotedInlineImages]),
+        TrickyMail(name: "21-cid-missing", snippets: ["Logo below."], attachments: ["other.png"]),
         TrickyMail(name: "22-cid-case-mismatch", snippets: ["Signature logo test."], attachments: ["image001.png"]),
         TrickyMail(name: "23-bad-boundary", snippets: ["The body text survives a wrong boundary."]),
         TrickyMail(name: "24-missing-final-boundary", snippets: ["The closing boundary never arrives."]),
@@ -100,11 +95,10 @@ extension TrickyMail {
         TrickyMail(name: "28-raw-utf8-headers", snippets: ["Unencoded header bytes should still read correctly."],
                    subject: "Caf\u{E9} menu \u{2013} na\u{EF}ve r\u{E9}sum\u{E9}", fromName: "Zo\u{EB} Example"),
         TrickyMail(name: "29-raw-cp1252-header", snippets: ["Windows-1252 bytes in a header."],
-                   subject: "\u{201C}Quoted\u{201D} subject \u{2013} test", known: [.headers: K.latin1, .encoding: K.latin1]),
+                   subject: "\u{201C}Quoted\u{201D} subject \u{2013} test"),
         TrickyMail(name: "30-utf8-one-bad-byte",
                    snippets: ["Gr\u{FC}\u{DF}e aus M\u{FC}nchen \u{2013} the quarterly plan is attached."], validSource: false),
-        TrickyMail(name: "31-long-lines", snippets: ["Long lines follow."],
-                   known: [.reply: K.longSubject, .forward: K.longSubject]),
+        TrickyMail(name: "31-long-lines", snippets: ["Long lines follow."]),
         TrickyMail(name: "32-rtl-and-emoji",
                    snippets: ["مرحبا بالعالم", "שלום עולם", "\u{1F469}\u{200D}\u{1F4BB}", "The meeting moved to room \u{0663}."],
                    subject: "مرحبا \u{1F44B}"),
@@ -114,10 +108,8 @@ extension TrickyMail {
                    snippets: ["This paragraph was wrapped by the sender and should be joined back into one line by the reader."],
                    folded: ["A quoted line that was also wrapped by the sender."]),
         TrickyMail(name: "35-format-flowed-delsp", snippets: ["Supercalifragilisticexpialidocious is one word."]),
-        TrickyMail(name: "36-xss-kitchen-sink", snippets: ["Hello from the security test.", "Goodbye from the security test."],
-                   known: [.reply: K.quotedActiveContent, .forward: K.quotedActiveContent]),
-        TrickyMail(name: "37-xss-obfuscated", snippets: ["Obfuscation test start.", "Obfuscation test end."],
-                   known: [.reply: K.quotedActiveContent, .forward: K.quotedActiveContent]),
+        TrickyMail(name: "36-xss-kitchen-sink", snippets: ["Hello from the security test.", "Goodbye from the security test."]),
+        TrickyMail(name: "37-xss-obfuscated", snippets: ["Obfuscation test start.", "Obfuscation test end."]),
         TrickyMail(name: "38-remote-images-and-trackers", snippets: ["Spring catalog is here.", "Shop now"],
                    remoteImages: true, trackers: ["pixel.example.net", "mailtrack.io"]),
         TrickyMail(name: "39-gmail-reply-quote", snippets: ["Sounds good, see you then."],

@@ -346,6 +346,17 @@ public enum DraftSkeleton {
         }
     }
 
+    // The Content-IDs of the parts a forward can carry inline: pictures and inline parts whose Content-ID the MIME
+    // builder accepts. The forward's quote keeps a cid: picture only when its part is one of these, and
+    // `forwardedAttachments` then attaches that part inline
+    public static func carriedContentIDs(_ attachments: [AttachmentItem]) -> Set<String> {
+        Set(attachments.compactMap { item in
+            guard item.mimeType.lowercased().hasPrefix("image/") || item.isInline,
+                  let cid = item.contentID.map(bareContentID), isSendableContentID(cid) else { return nil }
+            return cid.lowercased()
+        })
+    }
+
     static func bareContentID(_ cid: String) -> String {
         cid.trimmingCharacters(in: CharacterSet(charactersIn: "<> \t\r\n"))
     }
@@ -390,7 +401,8 @@ public enum DraftSkeleton {
                                    inReplyTo: message.inReplyTo, subject: message.subject, from: message.from,
                                    to: message.to, cc: message.cc, replyTo: message.replyTo,
                                    date: message.headerDate ?? message.date, htmlBody: body?.html,
-                                   textBody: body.flatMap(logicalText), gmailThreadID: "")
+                                   textBody: body.flatMap(logicalText), gmailThreadID: "",
+                                   inlineContentIDs: mode == .forward ? carriedContentIDs(message.attachments) : nil)
         let replyMode: ReplyMode = mode == .forward ? .forward : (mode == .replyAll ? .replyAll : .reply)
         return ReplyComposer.skeleton(for: context, mode: replyMode,
                                       myAddresses: [item.email] + item.sendAs.map(\.email),

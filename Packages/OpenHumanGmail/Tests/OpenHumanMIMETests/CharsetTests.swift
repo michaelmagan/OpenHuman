@@ -68,6 +68,24 @@ import Testing
         #expect(CharsetDecoder.decode(withMark, declaredCharset: "windows-1252").text == "it\u{2019}s")
     }
 
+    @Test func utf8UnderANonWesternSingleByteLabelDecodesAsUTF8() throws {
+        let polish = "Za\u{17C}\u{F3}\u{142}\u{107} g\u{119}\u{15B}l\u{105} ja\u{17A}\u{144}"
+        for label in ["iso-8859-2", "ISO-8859-2", "windows-1250", "windows-1251", "koi8-r"] {
+            let r = CharsetDecoder.decode(Data(polish.utf8), declaredCharset: label)
+            #expect(r.text == polish, "\(label): \(r)")
+            #expect(r.warning?.hasSuffix("with utf-8 bytes; used utf-8") == true, "\(label): \(r)")
+        }
+        let latin2Bytes = try #require(polish.data(using: .isoLatin2))
+        let latin2 = CharsetDecoder.decode(latin2Bytes, declaredCharset: "iso-8859-2")
+        #expect(latin2.text == polish && latin2.warning == nil, "genuine iso-8859-2 bytes keep their label: \(latin2)")
+        let russian = "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43C}\u{438}\u{440}"
+        let cp1251Bytes = try #require(russian.data(using: .windowsCP1251))
+        let cp1251 = CharsetDecoder.decode(cp1251Bytes, declaredCharset: "windows-1251")
+        #expect(cp1251.text == russian && cp1251.warning == nil, "\(cp1251)")
+        let sjis = CharsetDecoder.decode(Data("\u{65E5}\u{672C}".utf8), declaredCharset: "shift_jis")
+        #expect(sjis.warning?.contains("with utf-8 bytes") != true, "a multi-byte label is not second-guessed")
+    }
+
     @Test func genuineWesternBytesKeepTheirLabel() throws {
         let samples = ["It\u{2019}s \u{201C}done\u{201D} \u{2013} caf\u{E9}", "Gr\u{FC}\u{DF}e aus Z\u{FC}rich",
                        "se\u{F1}or \u{BF}qu\u{E9}?", "\u{A3}20 or \u{20AC}5", "\u{A9}2026 \u{BD} price",

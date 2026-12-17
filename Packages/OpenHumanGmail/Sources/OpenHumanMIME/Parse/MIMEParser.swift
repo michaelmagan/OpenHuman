@@ -195,6 +195,7 @@ struct BodyCollector {
             case "multipart/signed": return part.childParts.first.map { collect($0, inRelated: inRelated) } ?? Display()
             case "multipart/encrypted":
                 addWarning("encrypted message")
+                encrypted(part, contentType: resolvedContentType())
                 return Display()
             default: return mixed(part)
             }
@@ -252,6 +253,21 @@ struct BodyCollector {
             addAttachment(part, inRelated: inRelated, dispositionHeader: dispositionHeader,
                           dispositionLower: dispositionLower, contentType: resolvedContentType)
             return Display()
+        }
+    }
+
+    // RFC 1847: the first part is control information named by `protocol` (for PGP/MIME, "Version: 1"); the
+    // others hold the encrypted data. They are listed as files so the user can save `encrypted.asc` and decrypt it
+    // elsewhere; nothing of them is shown as the body.
+    private mutating func encrypted<Node: PayloadPartNode>(_ part: Node,
+                                                           contentType ct: (type: String, params: [String: String])?) {
+        let control = (ct?.params["protocol"] ?? "application/pgp-encrypted").trimmingCharacters(in: .whitespaces).lowercased()
+        for child in part.childParts where child.childParts.isEmpty {
+            let type = (child.mimeTypeValue ?? Self.contentType(child)?.type ?? "application/octet-stream").lowercased()
+            guard type != control else { continue }
+            let disposition = Self.header(child, "Content-Disposition")
+            addAttachment(child, inRelated: false, defaultName: "encrypted.asc", dispositionHeader: disposition,
+                          dispositionLower: "", contentType: { Self.contentType(child) })
         }
     }
 
@@ -407,6 +423,9 @@ struct BodyCollector {
         }
         if bodies.count == 2, let pair = Self.siblingAlternative(bodies[0], bodies[1]) { return pair }
         guard var result = bodies.first else { return Display() }
+        // The text bodies so far as the reader shows them (flowed text joined back into lines), for when an HTML part
+        // after them turns the body into HTML
+        var shownText = result.text.map { Self.logicalText($0, result.textFormat) }
         var lastWasHTML = result.html != nil
         // The text is kept only when every part gave text; otherwise readers of `text` take it from the joined HTML
         var textComplete = result.text != nil
@@ -415,13 +434,15 @@ struct BodyCollector {
                 // HTML split around an inline attachment (Apple Mail) joins without a rule; a separate part such as
                 // a list footer keeps it
                 let separator = lastWasHTML && afterInlineFile[index] ? "" : "<hr>"
-                result.html = (result.html ?? result.text.map(Self.htmlBlock) ?? "") + separator + h
+                result.html = (result.html ?? shownText.map(Self.htmlBlock) ?? "") + separator + h
             }
             if let t = d.text {
                 if result.text != nil, result.textFormat != d.textFormat { result.textFormat = .fixed }
                 if result.text == nil { result.textFormat = d.textFormat }
                 result.text = result.text.map { $0 + "\n\n" + t } ?? t
-                if d.html == nil, let existing = result.html { result.html = existing + "<hr>" + Self.htmlBlock(t) }
+                let shown = Self.logicalText(t, d.textFormat)
+                shownText = shownText.map { $0 + "\n\n" + shown } ?? shown
+                if d.html == nil, let existing = result.html { result.html = existing + "<hr>" + Self.htmlBlock(shown) }
             } else {
                 textComplete = false
             }
@@ -508,13 +529,21 @@ struct BodyCollector {
            let subject = Self.embeddedSubject(part), !subject.isEmpty {
             name = Self.safeFileName(subject) + ".eml"
         }
-        if name.isEmpty { name = defaultName ?? "" }
+        if name.isEmpty { name = defaultName ?? Self.reportFileNames[mime] ?? "" }
         let data = decodeAttachmentData ? part.decodeBodyData().data : nil
         let size = part.declaredSize ?? (decodeAttachmentData ? data?.count : part.decodedBodyByteCount()) ?? 0
         attachments.append(ParsedAttachment(partID: part.partIDValue ?? "", filename: name, mimeType: mime,
                                             size: size, contentID: cid, isInline: inline,
                                             gmailAttachmentID: part.attachmentIDValue, inlineData: data))
     }
+
+    // Why: the machine-readable sections of a delivery report have no name of their own and showed as a nameless file
+    private static let reportFileNames: [String: String] = [
+        "message/delivery-status": "delivery-status.txt", "message/global-delivery-status": "delivery-status.txt",
+        "text/rfc822-headers": "headers.txt", "message/global-headers": "headers.txt",
+        "message/disposition-notification": "disposition-notification.txt",
+        "message/global-disposition-notification": "disposition-notification.txt",
+    ]
 
     private mutating func decodeText<Node: PayloadPartNode>(
         _ part: Node,
@@ -646,6 +675,13 @@ struct BodyCollector {
 
     private static func contentType<Node: PayloadPartNode>(_ part: Node) -> (type: String, params: [String: String])? {
         header(part, "Content-Type").map(ContentType.parse)
+    }
+
+    static func logicalText(_ text: String, _ format: TextPartFormat) -> String {
+        switch format {
+        case .fixed: text
+        case .flowed(let delSp): FlowedText.decode(text, delSp: delSp)
+        }
     }
 
     // A text part joined to an HTML body keeps its line breaks
