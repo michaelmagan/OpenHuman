@@ -54,6 +54,12 @@ extension ComposeManager {
         updatePendingSendReminders { list in list.filter { $0.draft != draft } }
     }
 
+    // A draft deleted here was never sent: the reminder waiting for its send goes with it. Checked against the store,
+    // since a discard can land on a draft the scheduler has already sent
+    func forgetSendReminderIfDiscarded(_ draft: DraftKey) async {
+        if await wasDiscarded(draft) { forgetSendReminder(draft) }
+    }
+
     func resumePendingSendReminders() {
         guard canSend else { return }
         updatePendingSendReminders { [weak self] list in
@@ -96,12 +102,18 @@ extension ComposeManager {
         let stream = environment.data.draft(intent.draft)
         let waitsForSchedule = intent.sendAt != nil
         return Task { [weak self] in
+            defer { self?.endedSendReminderFollowers += 1 }
             var sendAt = intent.sendAt
             do {
                 for try await row in stream {
                     guard let self else { return }
                     switch row?.status {
                     case nil, .sent?:
+                        // Why: a draft deleted here also leaves the stream; it was never sent, so it gets no reminder
+                        if row == nil, await self.wasDiscarded(intent.draft) {
+                            self.forgetSendReminder(intent.draft)
+                            return
+                        }
                         if waitsForSchedule {
                             // Why: a later schedule of the same draft replaces this intent and follows it itself
                             guard await self.isPending(intent) else { return }
@@ -138,6 +150,14 @@ extension ComposeManager {
         }
         let earliest = max(timing.now(), intent.sendAt ?? .distantPast).addingTimeInterval(60)
         await actions.remind(thread, at: max(intent.dueAt, earliest), kind: intent.kind, host: environment.router)?.value
+    }
+
+    // Why: a draft that left Gmail elsewhere is stored as discarded even when another device or Gmail sent it, so
+    // only a delete made here counts. Unknown counts as sent, so a store that can't tell keeps the reminder
+    func wasDiscarded(_ draft: DraftKey) async -> Bool {
+        guard discardedHere.contains(draft) else { return false }
+        let outcome = try? await environment.data.draftOutcome(draft)
+        return outcome == .discarded
     }
 
     private func isPending(_ intent: PendingSendReminder) async -> Bool {

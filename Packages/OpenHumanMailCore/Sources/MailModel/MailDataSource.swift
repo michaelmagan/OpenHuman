@@ -18,6 +18,9 @@ public protocol MailDataSource: Sendable {
     func draft(_ key: DraftKey) -> AsyncThrowingStream<DraftSummary?, Error>
     func draftSkeleton(_ input: DraftInput) async throws -> DraftFields?
     func sentConversation(_ draft: DraftKey) async throws -> ThreadKey?
+    /// What became of a draft that may have left the drafts list: its status, `.sent` or `.discarded`. Nil when
+    /// nothing is known of it.
+    func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus?
     func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error>
     func connectivity() -> AsyncStream<[AccountID: ConnectivityState]>
     func syncProgress() -> AsyncStream<[AccountID: String]>
@@ -82,6 +85,9 @@ extension MailDataSource {
     }
     public func sentConversation(_ draft: DraftKey) async throws -> ThreadKey? {
         throw MailPortError.unsupported("sentConversation")
+    }
+    public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
+        throw MailPortError.unsupported("draftOutcome")
     }
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {
         unsupportedStream("reviewQueue")

@@ -336,6 +336,8 @@ struct State: Sendable {
     var failNextCommand: MailPortError?
     var failingDeliveries: [DraftKey: String] = [:]
     var remoteDraftAttachments: [DraftKey: [RemoteDraftAttachment]] = [:]
+    // Drafts removed by a discard, as the live store keeps their rows marked discarded
+    var discardedDrafts: Set<DraftKey> = []
     var signInOutcomes: [FakeSignInOutcome] = []
     var unsubscribeRequests: [MessageKey] = []
     var searchIncomplete: [AccountID: [SearchIncompleteness]] = [:]

@@ -89,9 +89,20 @@ struct DrainContext: Sendable {
     }
 
     static func remoteKey(_ attachment: DraftAttachment, of draft: DraftListItem, index: Int) -> DraftRemoteCache.Key {
+        if let part = remotePart(attachment) {
+            return DraftRemoteCache.Key(filename: attachment.filename, mimeType: attachment.mimeType,
+                                        contentID: attachment.contentID, isInline: attachment.isInline, position: 0,
+                                        part: part)
+        }
         let position = draft.content.attachments.prefix(index - 1).filter { sameIdentity($0, attachment) }.count
         return DraftRemoteCache.Key(filename: attachment.filename, mimeType: attachment.mimeType,
                                     contentID: attachment.contentID, isInline: attachment.isInline, position: position)
+    }
+
+    static func remotePart(_ attachment: DraftAttachment) -> String? {
+        guard let part = attachment.remotePartID, !part.isEmpty, let message = attachment.remoteMessageID,
+              !message.isEmpty else { return nil }
+        return "\(message)/\(part)"
     }
 
     static func remoteKeys(of draft: DraftListItem) -> Set<DraftRemoteCache.Key> {
@@ -103,6 +114,49 @@ struct DrainContext: Sendable {
     static func sameIdentity(_ a: DraftAttachment, _ b: DraftAttachment) -> Bool {
         a.filename == b.filename && a.mimeType.lowercased() == b.mimeType.lowercased()
             && a.contentID == b.contentID && a.isInline == b.isInline
+    }
+
+    static func sameIdentity(_ a: DraftAttachment, _ part: ParsedAttachment) -> Bool {
+        a.filename == part.filename && a.mimeType.lowercased() == part.mimeType.lowercased()
+            && a.contentID == part.contentID && a.isInline == part.isInline
+    }
+
+    // Why: two files can share a name. Counting same-named files in the draft's list picks the wrong part of Gmail's
+    // copy once one before it is removed here, so an attachment from the Gmail message that still names its part is
+    // matched by that part. Otherwise Gmail's copy is one uploaded from this list since (or the draft predates part
+    // ids): equal names are told apart by size, then by order
+    static func matchingPart(_ attachment: DraftAttachment, of draft: DraftListItem, index: Int,
+                             in remote: GmailDraftParts) -> ParsedAttachment? {
+        let sameKind = remote.attachments.filter { sameIdentity(attachment, $0) }
+        let knowsItsPart = attachment.remotePartID?.isEmpty == false
+        if let partID = attachment.remotePartID, knowsItsPart, attachment.remoteMessageID == remote.messageID {
+            return sameKind.first { $0.partID == partID }
+        }
+        let listed = draft.content.attachments.filter { sameIdentity($0, attachment) }
+        let earlier = draft.content.attachments.prefix(index - 1).filter { sameIdentity($0, attachment) }
+        let sameSize = sameKind.filter { $0.size == attachment.size }
+        if !sameSize.isEmpty {
+            let listedSameSize = listed.filter { $0.size == attachment.size }
+            if knowsItsPart, !orderHolds(draft, in: remote, listed: listedSameSize, candidates: sameSize.count) {
+                return nil
+            }
+            let position = earlier.filter { $0.size == attachment.size }.count
+            return position < sameSize.count ? sameSize[position] : nil
+        }
+        if knowsItsPart, !orderHolds(draft, in: remote, listed: listed, candidates: sameKind.count) { return nil }
+        return earlier.count < sameKind.count ? sameKind[earlier.count] : nil
+    }
+
+    // Why: order can only stand in for the part when Gmail still holds the copy this device uploaded last and nothing
+    // changed it elsewhere, and when no file added here or forwarded shares the name and size. Then the only change
+    // since the upload can be removals of Gmail files, so equal counts prove the order. Anything else sends nothing
+    // rather than another file's bytes
+    private static func orderHolds(_ draft: DraftListItem, in remote: GmailDraftParts, listed: [DraftAttachment],
+                                   candidates: Int) -> Bool {
+        guard !draft.hasRemoteConflict, let recorded = draft.gmailMessageID?.rawValue, !recorded.isEmpty,
+              recorded == remote.messageID else { return false }
+        guard listed.allSatisfy(isRemote) else { return false }
+        return listed.count == candidates
     }
 
     // An attachment that arrived with a draft written elsewhere has no local copy; its bytes are in the Gmail draft
@@ -150,14 +204,10 @@ struct DrainContext: Sendable {
                              index: Int) async throws -> Data {
         let key = Self.remoteKey(attachment, of: draft, index: index)
         if let cached = source.cached[key] { return cached }
-        let matches = source.parts?.attachments.filter {
-            $0.filename == attachment.filename && $0.mimeType.lowercased() == attachment.mimeType.lowercased()
-                && $0.contentID == attachment.contentID && $0.isInline == attachment.isInline
-        } ?? []
-        guard let remote = source.parts, key.position < matches.count else {
+        guard let remote = source.parts,
+              let part = Self.matchingPart(attachment, of: draft, index: index, in: remote) else {
             throw DraftMessage.Failure.attachmentMissing("attachment \(index): no source")
         }
-        let part = matches[key.position]
         let data: Data
         if let aid = part.gmailAttachmentID {
             if part.size > AttachmentFetcher.maxBytes { throw AttachmentFetcher.Failure.tooLarge(part.size) }

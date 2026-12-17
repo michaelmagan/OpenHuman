@@ -14,13 +14,18 @@ struct DraftRemoteCache: Sendable {
         var contentID: String?
         var isInline: Bool
         var position: Int
+        // "<Gmail message id>/<part id>" when the attachment knows its Gmail part; the position is then 0, so the key
+        // stays the same when an attachment before it is removed
+        var part: String?
 
-        init(filename: String, mimeType: String, contentID: String?, isInline: Bool, position: Int) {
+        init(filename: String, mimeType: String, contentID: String?, isInline: Bool, position: Int,
+             part: String? = nil) {
             self.filename = filename
             self.mimeType = mimeType.lowercased()
             self.contentID = contentID
             self.isInline = isInline
             self.position = position
+            self.part = part
         }
     }
 

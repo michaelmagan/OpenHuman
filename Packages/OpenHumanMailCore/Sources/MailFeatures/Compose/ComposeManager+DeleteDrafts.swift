@@ -84,11 +84,15 @@ extension ComposeManager {
             session.expectsDraftGone = true
         }
         guard let commands = environment.commands else { return }
+        let deleting = Set(pending.scheduledDrafts + pending.holds + pending.sessions.compactMap(\.draftKey))
+            .subtracting(discardedHere)
+        discardedHere.formUnion(deleting)
         do {
             try await commands.discardDrafts(in: pending.threads)
         } catch MailPortError.notFound(_) {
             // Deleted elsewhere already: nothing to bring back
         } catch {
+            discardedHere.subtract(deleting)
             pending.restore()
             for session in pending.sessions { reopen(session) }
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
@@ -99,11 +103,12 @@ extension ComposeManager {
         await reportDraftsAlreadyGoing(Set(pending.scheduledDrafts + pending.holds))
     }
 
-    // Why: the store leaves a draft that is already going out alone, so "Deleted draft" was not true for it
+    // Why: the store leaves a draft that is already going out alone, so "Deleted draft" was not true for it. The
+    // others were deleted, so a reminder waiting for their send goes with them
     private func reportDraftsAlreadyGoing(_ keys: Set<DraftKey>) async {
         var going = 0
         for key in keys {
-            if await isOnItsWay(key) { going += 1 }
+            if await isOnItsWay(key) { going += 1 } else { await forgetSendReminderIfDiscarded(key) }
         }
         guard going > 0 else { return }
         let text = going == 1
