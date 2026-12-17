@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import SQLite3
 import Testing
 @testable import OpenHumanSync
 
@@ -370,6 +371,59 @@ import Testing
         #expect(again.state == .editing && !again.isDirty && again.gmailDraftID == gmailDraft)
         #expect(await h.gmail.callCount(.createDraft) == 2)
         #expect(events.sendFailures.count == 1)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+    }
+
+    // Read from a second connection: the store does not expose the digest it keeps for a gone draft
+    private func syncedDigest(_ h: WriteHarness, _ id: DraftID) throws -> String? {
+        let path = StoreLocation(directory: try #require(h.temporary).url).databaseURL.path
+        var handle: OpaquePointer?
+        defer { sqlite3_close_v2(handle) }
+        #expect(sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        sqlite3_busy_timeout(handle, 5_000)
+        var statement: OpaquePointer?
+        defer { sqlite3_finalize(statement) }
+        let sql = "SELECT synced_digest FROM drafts WHERE draft_uuid = '\(id.rawValue)'"
+        #expect(sqlite3_prepare_v2(handle, sql, -1, &statement, nil) == SQLITE_OK)
+        #expect(sqlite3_step(statement) == SQLITE_ROW)
+        return sqlite3_column_text(statement, 0).map { String(cString: $0) }
+    }
+
+    @Test func aKeptDraftRescheduledWhileItsNewCopyIsCreatedIsNeverCreatedAgainWithItsSchedule() async throws {
+        let h = try await WriteHarness(clock: sendClock(), onDisk: true)
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        let drainer = h.drainer(api: probe, events: events)
+        let (id, due, _) = try await keptAfterSentElsewhere(h, drainer)
+        #expect(events.sendFailures.count == 1)
+
+        // The kept draft is scheduled again and its new copy is created; it is rescheduled before Gmail answers
+        try h.store.scheduleSend(id, at: due.addingTimeInterval(3_600))
+        let gate = probe.holdAnswer(.createDraft)
+        let pass = Task { await drainer.drainOnce(limit: 1) }
+        try await eventually("create held before Gmail answers") { gate.reached }
+        try h.store.scheduleSend(id, at: due.addingTimeInterval(7_200))
+        gate.open()
+        await pass.value
+
+        let partial = try h.draft(id)
+        #expect(partial.state == .scheduled && partial.isDirty, "the reschedule is not uploaded yet")
+        let created = try #require(partial.gmailDraftID)
+        #expect(try syncedDigest(h, id) == nil, "the upload that landed used up the acknowledgement")
+
+        // That copy is sent or deleted elsewhere before the reschedule is uploaded
+        try await h.gmail.deleteDraft(id: created.rawValue)
+        await drainer.drainOnce()
+
+        let after = try h.draft(id)
+        #expect(after.state == .editing && after.sendAt == nil && !after.isDirty)
+        #expect(after.lastError == MailStore.goneDraftUnscheduledError)
+        let message = try #require(after.gmailMessageID).rawValue
+        let raw = try await h.rawOnGmail(message)
+        #expect(lines(raw, startingWith: "x-openhuman-send-at").isEmpty, "the new copy carries no schedule")
+        #expect(events.sendFailures.map(\.1) == [MailStore.gmailDraftGoneSendError, MailStore.goneDraftUnscheduledError],
+                "one notice for this copy")
+        #expect(throws: StoreError.self) { _ = try h.store.send(id, undoWindow: .zero, origin: .scheduler) }
         #expect(await h.gmail.callCount(.sendDraft) == 1)
     }
 }

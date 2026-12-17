@@ -129,4 +129,54 @@ import Testing
         let row = try f.draftRow(id)
         #expect(row["state"] as String == "editing" && row["last_error"] as String? == nil)
     }
+
+    private func keptAfterScheduleOnlyChange(_ f: MutationFixture) throws -> DraftID {
+        let id = try f.syncedDraft()
+        try f.store.scheduleSend(id, at: due)
+        try f.drain()
+        try f.store.cancelScheduledSend(id)
+        try f.store.scheduleSend(id, at: due)
+        #expect(try f.store.settleGoneGmailDraft(id) == .kept(stoppedASend: true))
+        return id
+    }
+
+    @Test func anUploadThatLandsWhileTheDraftChangedAgainEndsTheGoneAcknowledgement() throws {
+        let f = try MutationFixture()
+        let id = try keptAfterScheduleOnlyChange(f)
+        try f.store.scheduleSend(id, at: due.addingTimeInterval(3_600))
+        #expect(try f.draftRow(id)["synced_digest"] as String? == DraftRow.goneAcknowledgedDigest)
+        let claimed = try f.claim()
+        let first = try #require(claimed.first { op in
+            if case .upsertDraft = op.payload { return true }
+            return false
+        })
+        for op in claimed where op.id != first.id { try f.store.complete(op.id, outcome: try f.outcome(for: op)) }
+
+        try f.store.scheduleSend(id, at: due.addingTimeInterval(7_200))
+        try f.store.complete(first.id, outcome: try f.outcome(for: first))
+        let row = try f.draftRow(id)
+        #expect((row["local_version"] as Int) > (row["synced_version"] as Int), "the later reschedule is not synced yet")
+        #expect(row["synced_digest"] as String? == nil)
+        #expect(try f.store.settleGoneGmailDraft(id) == .recreate(unscheduled: true),
+                "a copy gone after an upload landed is never created again with its schedule")
+        let after = try f.draftRow(id)
+        #expect(after["state"] as String == "editing" && after["send_at"] as Int64? == nil)
+        #expect(after["last_error"] as String? == MailStore.goneDraftUnscheduledError)
+    }
+
+    @Test func sendingAKeptDraftSavedAgainStillLooksForTheCopySentElsewhere() throws {
+        let f = try MutationFixture()
+        let id = try keptAfterScheduleOnlyChange(f)
+        let dead = try #require(try f.draftRow(id)["gmail_message_id"] as String?)
+        let content = try #require(try f.store.draft(id)).content
+        _ = try f.store.updateDraft(id, content: content, expectedVersion: nil)
+        let saved = try f.draftRow(id)
+        #expect(saved["last_error"] as String? == nil)
+        #expect(saved["synced_digest"] as String? == DraftRow.goneAcknowledgedDigest)
+
+        let receipt = try f.store.send(id, undoWindow: .seconds(10), origin: .app)
+        let progress = try f.store.sendProgress(receipt.sendOperationID)
+        #expect(progress.recreateGoneDraft)
+        #expect(progress.priorGmailMessageIDs.contains(dead), "the dead copy's message is looked for among sent mail")
+    }
 }

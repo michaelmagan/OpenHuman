@@ -377,12 +377,16 @@ extension MailStore {
         try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL WHERE account_id = ? AND gmail_draft_id = ? AND draft_uuid <> ?",
                        arguments: [row.account, gmailDraftID.rawValue, row.uuid])
         let dropConflict = row.conflict?.gmailMessageID == gmailMessageID.rawValue
+        // Why: the gone acknowledgement covers only the copy the user was told was gone. Once an upload has landed, a
+        // later gone answer is about a new copy that may have been sent elsewhere since, so it must not be created
+        // again with its schedule. With no digest the next gone answer clears the schedule and says so
         try db.execute(sql: """
             UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, synced_version = MAX(synced_version, ?),
-                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END, updated_at = ?
+                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END,
+                synced_digest = CASE WHEN synced_digest = ? THEN NULL ELSE synced_digest END, updated_at = ?
             WHERE draft_uuid = ?
             """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, min(version, row.localVersion), dropConflict,
-                             nowMillis(), row.uuid])
+                             DraftRow.goneAcknowledgedDigest, nowMillis(), row.uuid])
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)

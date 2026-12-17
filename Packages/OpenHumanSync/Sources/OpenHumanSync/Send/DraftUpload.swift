@@ -76,6 +76,11 @@ struct DraftUpload: Sendable {
                         guard [.editing, .scheduled, .sending, .failed].contains(row.state) else {
                             return .init(.cancel(code: "target_gone", message: "the draft was sent or discarded meanwhile"))
                         }
+                        // Why: the drafts sweep may have kept the row meanwhile (its text back to what was synced), and
+                        // a kept draft is not created in Gmail again
+                        guard row.isDirty else {
+                            return .init(.cancel(code: "target_gone", message: "the draft was kept unchanged meanwhile"))
+                        }
                         draft = row
                         build = try await context.build(draft)
                         raw = try build.message.raw(forSend: false)

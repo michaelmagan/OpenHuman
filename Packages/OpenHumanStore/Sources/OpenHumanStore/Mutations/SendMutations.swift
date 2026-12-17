@@ -49,7 +49,9 @@ enum SendMutations {
         if row.isDirty || row.gmailDraftID == nil {
             upsert = try DraftMutations.enqueueUpsert(row, origin: origin, in: db)
         }
-        let goneBefore = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
+        // Why: saving or scheduling a draft already reported as gone clears its error but records the acknowledgement;
+        // a send after that must still look for the copy that may have been sent elsewhere
+        let goneBefore = (row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)) || row.goneAcknowledged
         let prior = try earlierSends(of: row, recreate: goneBefore, in: db)
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)
