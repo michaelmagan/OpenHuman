@@ -142,7 +142,7 @@ private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self
 
 enum OutboxOperation: String { case save, delete }
 enum OutboxState: String { case ready, waiting, blocked }
-enum ParkReason: String { case key, format, type, apply }
+enum ParkReason: String { case key, format, type, apply, unreadable }
 
 struct OutboxRow: Hashable {
     var id: CloudRecordID
@@ -168,6 +168,12 @@ struct ParkedRow {
     var id: CloudRecordID
     var reason: ParkReason
     var record: CloudRecord?
+    /// Fetch passes that ended with the record still parked for this reason
+    var attempts: Int = 0
+    /// The stored document still has to reach the local side, though the record is parked for another reason
+    var pendingApply = false
+
+    var owesApply: Bool { reason == .apply || pendingApply }
 }
 
 struct StoredDocument: Hashable {
@@ -176,7 +182,7 @@ struct StoredDocument: Hashable {
 }
 
 final class CloudSyncSidecar {
-    static let schemaVersion: Int64 = 1
+    static let schemaVersion: Int64 = 2
 
     private let db: SQLiteConnection
     private let decoder = JSONDecoder()
@@ -206,10 +212,18 @@ final class CloudSyncSidecar {
     private func migrate() throws {
         let version = try db.rows("PRAGMA user_version").first?.first?.int ?? 0
         if version > Self.schemaVersion { throw CloudSidecarError.newerSchema(version) }
-        guard version < 1 else { return }
-        try transaction {
-            try db.execute(Self.schemaV1)
-            try db.execute("PRAGMA user_version = 1")
+        if version < 1 {
+            try transaction {
+                try db.execute(Self.schemaV1)
+                try db.execute("PRAGMA user_version = 1")
+            }
+        }
+        if version < 2 {
+            try transaction {
+                try db.execute("ALTER TABLE parked ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0")
+                try db.execute("ALTER TABLE parked ADD COLUMN pending_apply INTEGER NOT NULL DEFAULT 0")
+                try db.execute("PRAGMA user_version = 2")
+            }
         }
     }
 
@@ -269,6 +283,14 @@ final class CloudSyncSidecar {
         } else {
             try db.run("DELETE FROM meta WHERE key = ?", [.text(key)])
         }
+    }
+
+    func clearMeta(prefix: String) throws {
+        try db.run("DELETE FROM meta WHERE substr(key, 1, ?) = ?", [.int(Int64(prefix.utf8.count)), .text(prefix)])
+    }
+
+    func deleteAllDocuments() throws {
+        try db.run("DELETE FROM records")
     }
 
     func zoneState(_ zone: CloudZoneID) throws -> CloudZoneState? {
@@ -441,17 +463,37 @@ final class CloudSyncSidecar {
                          forceAsset: force != 0)
     }
 
+    // Why: a pending apply is never dropped by parking the record for another reason; the row keeps that reason (and
+    // its record, so it is still retried) and notes the apply in `pending_apply`
     func putParked(_ row: ParkedRow) throws {
         let record = try row.record.map { try encoder.encode($0) }
+        let keepOld = "(excluded.reason = 'apply' AND parked.reason <> 'apply')"
         try db.run("""
             INSERT INTO parked(zone, name, reason, record) VALUES(?, ?, ?, ?)
-            ON CONFLICT(zone, name) DO UPDATE SET reason = excluded.reason, record = excluded.record
+            ON CONFLICT(zone, name) DO UPDATE SET
+                reason = CASE WHEN \(keepOld) THEN parked.reason ELSE excluded.reason END,
+                record = CASE WHEN \(keepOld) THEN parked.record ELSE excluded.record END,
+                attempts = CASE WHEN \(keepOld) OR parked.reason = excluded.reason THEN parked.attempts ELSE 0 END,
+                pending_apply = CASE WHEN \(keepOld) THEN 1 WHEN excluded.reason = 'apply' THEN 0
+                    WHEN parked.reason = 'apply' OR parked.pending_apply <> 0 THEN 1 ELSE 0 END
             """, key(row.id) + [.text(row.reason.rawValue), SQLValue(record)])
     }
 
+    /// Clears the pending apply of a record: drops an `.apply` row, keeps a row parked for another reason
+    func clearParkedApply(_ id: CloudRecordID) throws {
+        try transaction {
+            try db.run("DELETE FROM parked WHERE zone = ? AND name = ? AND reason = 'apply'", key(id))
+            try db.run("UPDATE parked SET pending_apply = 0 WHERE zone = ? AND name = ?", key(id))
+        }
+    }
+
+    func countParkedAttempt(_ id: CloudRecordID) throws {
+        try db.run("UPDATE parked SET attempts = attempts + 1 WHERE zone = ? AND name = ?", key(id))
+    }
+
     func parked(_ id: CloudRecordID) throws -> ParkedRow? {
-        try db.rows("SELECT zone, name, reason, record FROM parked WHERE zone = ? AND name = ?", key(id))
-            .first.flatMap(parkedRow)
+        try db.rows("SELECT zone, name, reason, record, attempts, pending_apply FROM parked WHERE zone = ? AND name = ?",
+                    key(id)).first.flatMap(parkedRow)
     }
 
     func parkedReason(_ id: CloudRecordID) throws -> ParkReason? {
@@ -468,22 +510,32 @@ final class CloudSyncSidecar {
     }
 
     func parkedRows() throws -> [ParkedRow] {
-        try db.rows("SELECT zone, name, reason, record FROM parked ORDER BY zone, name").compactMap(parkedRow)
+        try db.rows("SELECT zone, name, reason, record, attempts, pending_apply FROM parked ORDER BY zone, name")
+            .compactMap(parkedRow)
     }
 
     private func parkedRow(_ row: [SQLValue]) -> ParkedRow? {
         guard let zone = row[0].text, let name = row[1].text,
               let reason = row[2].text.flatMap(ParkReason.init(rawValue:)) else { return nil }
         let record = row[3].blob.flatMap { try? decoder.decode(CloudRecord.self, from: $0) }
-        return ParkedRow(id: CloudRecordID(zone: CloudZoneID(zone), name: name), reason: reason, record: record)
+        return ParkedRow(id: CloudRecordID(zone: CloudZoneID(zone), name: name), reason: reason, record: record,
+                         attempts: Int(row[4].int ?? 0), pendingApply: (row[5].int ?? 0) != 0)
     }
 
-    func clearSyncState(zone: CloudZoneID?) throws {
+    /// `keepingApplies` keeps the records whose local apply failed, so the documents they name still reach the local side
+    func clearSyncState(zone: CloudZoneID?, keepingApplies: Bool = false) throws {
+        if keepingApplies {
+            // A record parked for another reason with an apply pending stays as a plain apply
+            let update = "UPDATE parked SET reason = 'apply', record = NULL, attempts = 0, pending_apply = 0 "
+                + "WHERE pending_apply <> 0"
+            if let zone { try db.run(update + " AND zone = ?", [.text(zone.name)]) } else { try db.run(update) }
+        }
         for table in ["outbox", "mirror", "parked"] {
+            let keep = table == "parked" && keepingApplies ? " reason <> '\(ParkReason.apply.rawValue)'" : ""
             if let zone {
-                try db.run("DELETE FROM \(table) WHERE zone = ?", [.text(zone.name)])
+                try db.run("DELETE FROM \(table) WHERE zone = ?" + (keep.isEmpty ? "" : " AND" + keep), [.text(zone.name)])
             } else {
-                try db.run("DELETE FROM \(table)")
+                try db.run("DELETE FROM \(table)" + (keep.isEmpty ? "" : " WHERE" + keep))
             }
         }
     }

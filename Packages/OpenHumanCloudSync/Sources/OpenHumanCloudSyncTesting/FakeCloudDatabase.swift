@@ -169,7 +169,7 @@ public actor FakeCloudDatabase: CloudDatabase {
             engine.zoneTokens[zone.name] = zoneChanges.token
             if !zoneChanges.modified.isEmpty || !zoneChanges.deleted.isEmpty {
                 await delegate?.handle(.recordsFetched(modified: zoneChanges.modified, deleted: zoneChanges.deleted,
-                                                       unreadable: 0))
+                                                       unreadable: []))
             }
         }
         guard !cancelled else { return }
@@ -198,6 +198,13 @@ public actor FakeCloudDatabase: CloudDatabase {
         }
         guard !cancelled else { return }
         await emitState()
+    }
+
+    public func fetchRecords(_ ids: [CloudRecordID]) async throws {
+        let account = try currentAccount()
+        let found = ids.sorted().compactMap { account.record($0) }
+        guard !found.isEmpty, !cancelled else { return }
+        await delegate?.handle(.recordsFetched(modified: found, deleted: [], unreadable: []))
     }
 
     func accountDidChange(_ change: CloudAccountChange) async {

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MailFakes
 import MailFeatures
@@ -6,6 +7,7 @@ import MailSystem
 import MailUI
 import MailUIMac
 import OpenHumanCore
+import OpenHumanCloudSyncAdapters
 import OpenHumanCloudSyncApple
 import OpenHumanGmail
 import OpenHumanGmailApple
@@ -78,6 +80,7 @@ extension CompositionRoot {
             let store = try MailStore.open(StoreOptions(location: location, processKind: .app, observeExternalChanges: true,
                                                         appVersion: appVersion,
                                                         pollOnly: BuildFlavor.storePollOnly(environment)))
+            startCloudSync(store: store, directory: location.directory, environment: environment)
             let userAgent = "OpenHumanMail/\(appVersion)"
             let tokenTransport = URLSessionTransport(userAgent: userAgent)
             let signInBroker = SignInBroker(platform: .system, memory: UserDefaultsSignInBrowserMemory(defaults: .standard))
@@ -103,6 +106,31 @@ extension CompositionRoot {
         } catch {
             return AppModel(screen: .notice(storeProblem(error)))
         }
+    }
+
+    /// The iCloud sync service. Without the iCloud entitlement, or without an iCloud account, it is a no-op that reports
+    /// why, so builds with empty entitlements behave as before. Settings pages read `cloudSync?.status`.
+    static var cloudSync: CloudSyncHandle?
+    private static var cloudSyncObservers: [any NSObjectProtocol] = []
+
+    // Why: a developer test home, and the app hosting unit tests, hold made-up data; it must never reach the iCloud
+    // account of the person running them
+    static func startCloudSync(store: MailStore, directory: URL, environment: [String: String]) {
+        guard cloudSync == nil, environment["XCTestConfigurationFilePath"] == nil,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              BuildFlavor.home(environment) == nil else { return }
+        let handle = CloudSyncBootstrap.start(CloudSyncSetup(store: store, directory: directory,
+                                                             userDefaults: [nil: SettingsStore(defaults: .standard)]))
+        cloudSync = handle
+        let center = NotificationCenter.default
+        cloudSyncObservers = [
+            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+                Task { await handle.appDidBecomeActive() }
+            },
+            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in
+                Task { await handle.appDidEnterBackground() }
+            },
+        ]
     }
 
     // Why: a test home gets its own service so its sign-in can never replace or sign out the real install's token

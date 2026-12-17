@@ -111,8 +111,15 @@ enum LocalDataMutations {
     }
 
     static func deleteSplit(_ id: SplitID, in db: Database) throws {
-        guard let row = try Row.fetchOne(db, sql: "SELECT account_id, label_rid FROM splits WHERE split_id = ?",
-                                         arguments: [id.rawValue]) else { return }
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT s.account_id, s.label_rid, s.sync_id, a.email FROM splits s
+            LEFT JOIN accounts a ON a.account_id = s.account_id WHERE s.split_id = ?
+            """, arguments: [id.rawValue]) else { return }
+        // Why: a default split the user deleted must not come back from the copy another device seeded
+        if let syncID = row["sync_id"] as String?, let email = row["email"] as String?,
+           DefaultSplits.kind(ofSyncID: syncID, accountEmail: email) != nil {
+            try db.execute(sql: "INSERT OR IGNORE INTO removed_default_splits (sync_id) VALUES (?)", arguments: [syncID])
+        }
         try db.execute(sql: "DELETE FROM labels WHERE label_rid = ?", arguments: [row["label_rid"] as Int64])
         try ThreadAggregator.reevaluateSplits(account: row["account_id"], in: db)
     }

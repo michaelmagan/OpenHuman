@@ -97,7 +97,9 @@ private func indexNames(_ db: Database) throws -> [String] {
                 try db.execute(sql: "DROP INDEX IF EXISTS \(index)")
             }
             for table in ["splits", "snippets", "importance_rules"] { try db.execute(sql: "ALTER TABLE \(table) DROP COLUMN sync_id") }
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v3', 'v4', 'v5')")
+            // Schema v6 added two tables
+            for table in ["sync_id_renames", "removed_default_splits"] { try db.execute(sql: "DROP TABLE IF EXISTS \(table)") }
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v3', 'v4', 'v5', 'v6')")
             for name in v3Indexes { try db.execute(sql: "DROP INDEX IF EXISTS \(name)") }
         }
         #expect(try file.read(indexNames).isEmpty, "the file is now a v2 store")
@@ -109,7 +111,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.read(indexNames) == v3Indexes)
         #expect(try again.read(facts) == before)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4", "v5"])
+        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4", "v5", "v6"])
         #expect(try again.accounts().map(\.email).sorted() == ["user0@example.com", "user1@example.com"])
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")

@@ -286,6 +286,9 @@ CREATE TABLE reminders (
                       CHECK (state IN ('active','fired','satisfied','cancelled'))
 );
 
+-- table removed_default_splits
+CREATE TABLE removed_default_splits (sync_id TEXT PRIMARY KEY);
+
 -- table schema_info
 CREATE TABLE schema_info (
   id                  INTEGER PRIMARY KEY CHECK (id = 1),
@@ -344,6 +347,9 @@ CREATE TABLE splits (
   updated_at  INTEGER NOT NULL, sync_id TEXT,
   UNIQUE (account_id, name)
 );
+
+-- table sync_id_renames
+CREATE TABLE sync_id_renames (old_sync_id TEXT PRIMARY KEY, new_sync_id TEXT NOT NULL);
 
 -- table sync_lease
 CREATE TABLE sync_lease (

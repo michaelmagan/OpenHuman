@@ -62,6 +62,29 @@ public final class CloudKitDatabase: CloudDatabase {
         await engine.cancelOperations()
         bridge.removeAssets()
     }
+
+    public func fetchRecords(_ ids: [CloudRecordID]) async throws {
+        guard !ids.isEmpty else { return }
+        let results: [CKRecord.ID: Result<CKRecord, any Error>]
+        do {
+            results = try await container.privateCloudDatabase.records(for: ids.map(CloudKitMapping.recordID))
+        } catch {
+            throw CloudKitMapping.error(error)
+        }
+        var modified: [CloudRecord] = []
+        var unreadable: [CloudRecordID] = []
+        // Why: a record the server did not return (missing, or the request for it failed) is left out, never taken as deleted
+        for (recordID, result) in results {
+            guard case .success(let ck) = result else { continue }
+            if let record = try? CloudKitMapping.record(ck) {
+                modified.append(record)
+            } else {
+                unreadable.append(CloudKitMapping.id(recordID))
+            }
+        }
+        guard !modified.isEmpty || !unreadable.isEmpty else { return }
+        await bridge.deliver(.recordsFetched(modified: modified, deleted: [], unreadable: unreadable))
+    }
 }
 
 final class CloudKitEngineBridge: CKSyncEngineDelegate {
@@ -86,6 +109,10 @@ final class CloudKitEngineBridge: CKSyncEngineDelegate {
         assets.removeAll()
     }
 
+    func deliver(_ event: CloudEvent) async {
+        await delegate?.handle(event)
+    }
+
     func handleEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) async {
         guard let delegate else { return }
         switch event {
@@ -102,12 +129,12 @@ final class CloudKitEngineBridge: CKSyncEngineDelegate {
             if !deletions.isEmpty { await delegate.handle(.zonesDeleted(deletions)) }
         case .fetchedRecordZoneChanges(let changes):
             var modified: [CloudRecord] = []
-            var unreadable = 0
+            var unreadable: [CloudRecordID] = []
             for modification in changes.modifications {
                 if let record = try? CloudKitMapping.record(modification.record) {
                     modified.append(record)
                 } else {
-                    unreadable += 1
+                    unreadable.append(CloudKitMapping.id(modification.record.recordID))
                 }
             }
             let deleted = changes.deletions.map { CloudKitMapping.id($0.recordID) }

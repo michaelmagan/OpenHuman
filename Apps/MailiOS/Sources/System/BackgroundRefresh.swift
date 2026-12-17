@@ -118,6 +118,7 @@ enum LiveBackgroundWork {
         // Why: mail counts as new only against the inbox the notification service has already read
         await waitForBaselines(system.notifications, until: min(deadline, Date().addingTimeInterval(baselineWait)))
         _ = await session.refreshInBackground(until: deadline)
+        await CloudSyncFeature.backgroundSync()
         await system.notifications?.flushNow()
         system.dockBadge?.refresh()
         await SystemFeature.widgets(for: session.environment).publishNow()

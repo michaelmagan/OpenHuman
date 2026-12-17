@@ -70,6 +70,14 @@ public struct CloudEntitlements: Sendable, Equatable {
     }
 }
 
+/// Names the iCloud account signed in on this device, as seen by one container. The name differs per account and
+/// stays the same for an account, so a change means the device now belongs to another iCloud account.
+public enum CloudAccountIdentity {
+    public static func current(container: String) async throws -> String {
+        try await CKContainer(identifier: container).userRecordID().recordName
+    }
+}
+
 /// Reports whether iCloud may be used: the process has the container entitlement and the account is available.
 /// Without the entitlement `CKContainer(identifier:)` traps, so it is never called then.
 public struct CloudAvailabilityGate: Sendable {

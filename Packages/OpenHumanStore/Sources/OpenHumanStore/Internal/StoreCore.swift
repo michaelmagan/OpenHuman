@@ -325,6 +325,9 @@ public final class MailStore: Sendable {
         migrator.registerMigration("v5") { db in
             try SchemaV5.migrate(db)
         }
+        migrator.registerMigration("v6") { db in
+            try SchemaV6.migrate(db)
+        }
         return migrator
     }
 }

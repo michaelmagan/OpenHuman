@@ -42,6 +42,7 @@ public actor CloudSync: CloudDatabaseDelegate {
         static let device = "device"
         static let hlc = "hlc"
         static let halt = "halt"
+        static let callerPrefix = "caller."
     }
 
     private enum Halt: String {
@@ -73,7 +74,12 @@ public actor CloudSync: CloudDatabaseDelegate {
     private let codec: CloudRecordCodec
     private let configuration: Configuration
     private var database: (any CloudDatabase)?
-    private var starting = false
+    /// Changes on every stop, reset and resume; a start that began before the change gives up its database
+    private var generation = 0
+    /// The generation of the start in flight, if any
+    private var startingGeneration: Int?
+    /// While true no record is handed to the database to send (zone changes still go)
+    private var uploadsHeld = false
     private var batchLimit: Int
     private var needsRefetch = false
     private var accountStatus: CloudAccountStatus?
@@ -115,9 +121,10 @@ public actor CloudSync: CloudDatabaseDelegate {
 
     @discardableResult
     public func start() async -> CloudSyncStatus {
-        guard database == nil, !starting, currentHalt == nil else { return status }
-        starting = true
-        defer { starting = false }
+        guard database == nil, startingGeneration != generation, currentHalt == nil else { return status }
+        let mine = generation
+        startingGeneration = mine
+        defer { if startingGeneration == mine { startingGeneration = nil } }
         let db = makeDatabase(try? sidecar.engineState(), self)
         let account: CloudAccountStatus
         do {
@@ -125,6 +132,11 @@ public actor CloudSync: CloudDatabaseDelegate {
         } catch {
             account = .couldNotDetermine
             note(.accountStatus, code: CloudError.from(error).code)
+        }
+        // Why: stopped (or reset) while asking for the account; that stop wins over this start
+        guard mine == generation, database == nil else {
+            await db.cancel()
+            return status
         }
         accountStatus = account
         note(.accountStatus, code: account.rawValue)
@@ -141,7 +153,9 @@ public actor CloudSync: CloudDatabaseDelegate {
         return status
     }
 
+    /// Stops the engine; a start still waiting for the account gives up when it resumes
     public func stop() async {
+        generation += 1
         guard let db = database else { return }
         database = nil
         await db.cancel()
@@ -151,6 +165,7 @@ public actor CloudSync: CloudDatabaseDelegate {
     // Why: after an account change or a deletion, only an explicit choice uploads this device's state again
     @discardableResult
     public func resume() async -> CloudSyncStatus {
+        generation += 1
         let db = database
         database = nil
         if let db { await db.cancel() }
@@ -158,7 +173,7 @@ public actor CloudSync: CloudDatabaseDelegate {
             try sidecar.transaction {
                 try sidecar.setMeta(Meta.halt, nil)
                 try sidecar.setEngineState(nil)
-                try sidecar.clearSyncState(zone: nil)
+                try sidecar.clearSyncState(zone: nil, keepingApplies: true)
                 try sidecar.clearZones()
                 var pendingZones: Set<CloudZoneID> = []
                 for (id, version) in try sidecar.documentVersions() {
@@ -182,15 +197,20 @@ public actor CloudSync: CloudDatabaseDelegate {
         await send()
     }
 
-    public func fetch() async {
-        guard let db = database else { return }
-        await retryParked()
-        guard isCurrent(db) else { return }
+    /// True when every change the server holds was fetched and handed on; false when the engine is not running or the
+    /// fetch failed or was cut short.
+    @discardableResult
+    public func fetch() async -> Bool {
+        guard let db = database else { return false }
+        await retryParked(countingAttempt: true)
+        guard isCurrent(db) else { return false }
         do {
             try await db.fetchChanges()
         } catch {
             note(.fetchFailed, code: CloudError.from(error).code)
+            return false
         }
+        return isCurrent(db) && currentHalt == nil
     }
 
     public func send() async {
@@ -239,7 +259,7 @@ public actor CloudSync: CloudDatabaseDelegate {
         if !targets.isEmpty {
             try sidecar.transaction {
                 for zone in targets {
-                    try sidecar.clearSyncState(zone: zone)
+                    try sidecar.clearSyncState(zone: zone, keepingApplies: true)
                     try sidecar.setZoneState(zone, .deletedHere)
                 }
             }
@@ -264,21 +284,126 @@ public actor CloudSync: CloudDatabaseDelegate {
         note(.cloudDataDeleted, count: targets.count)
     }
 
+    /// A small value the caller keeps with the engine's state, so it is wiped together with it. Keys are the caller's own.
+    public func marker(_ key: String) -> String? {
+        try? sidecar.meta(Meta.callerPrefix + key)
+    }
+
+    public func setMarker(_ key: String, _ value: String?) {
+        do {
+            try sidecar.setMeta(Meta.callerPrefix + key, value)
+        } catch {
+            note(.storeFailed, code: Self.code(error))
+        }
+    }
+
+    // Why: what this device holds belongs to the iCloud account it was fetched from; another account must start from
+    // its own records, so nothing of the previous one is uploaded into it
+    /// Stops the engine and forgets every record, queued upload, zone, halt, server token and caller marker. Local data
+    /// outside the engine is not touched. The next `start` fetches as a new device would.
+    /// Returns false when the store could not be reset: the engine stays stopped and still holds the previous state.
+    @discardableResult
+    public func resetForNewAccount() async -> Bool {
+        generation += 1
+        let db = database
+        database = nil
+        if let db { await db.cancel() }
+        do {
+            try sidecar.transaction {
+                try sidecar.setMeta(Meta.halt, nil)
+                try sidecar.setEngineState(nil)
+                try sidecar.clearSyncState(zone: nil)
+                try sidecar.clearZones()
+                try sidecar.deleteAllDocuments()
+                try sidecar.clearMeta(prefix: Meta.callerPrefix)
+            }
+        } catch {
+            note(.storeFailed, code: Self.code(error))
+            return false
+        }
+        accountStatus = nil
+        zonesAwaitingDeletion = []
+        needsRefetch = false
+        note(.accountChanged, code: "reset")
+        return true
+    }
+
+    /// Records that were fetched but cannot be read yet because their key has not reached this device
+    public func recordsWaitingForKey() -> Int {
+        ((try? sidecar.parkedRows()) ?? []).filter { $0.reason == .key }.count
+    }
+
+    /// Records the server holds in a version this device fetched but cannot read: its key has not arrived, it was
+    /// written by a newer version, its payload could not be downloaded or decoded. What this device holds for such a
+    /// record is not the latest, so nothing may be sent for it until a readable copy arrives.
+    /// A record that stayed unreadable through `releaseAfterAttempts` fetch passes is let go: what this device holds may
+    /// be sent again (never a delete). One waiting for its key, or of a newer format or type, stays held until it can be
+    /// read.
+    public func unreadableRecordIDs() -> Set<CloudRecordID> {
+        Set(((try? sidecar.parkedRows()) ?? []).filter { row in
+            switch row.reason {
+            case .apply: return false
+            case .key, .format, .type: return true
+            case .unreadable: return row.attempts < Self.releaseAfterAttempts
+            }
+        }.map(\.id))
+    }
+
+    /// Fetch passes after which a record that is still unreadable stops holding back what this device sends for it
+    public static let releaseAfterAttempts = 5
+
+    /// Applies again what was stored but not yet applied locally (a refused apply, or one cut short by the app ending)
+    public func retryPendingApplies() async {
+        guard let rows = try? sidecar.parkedRows() else { return }
+        for row in rows where row.owesApply {
+            await applyLocally(row.id)
+        }
+    }
+
+    /// Holds every record upload (not zone changes) until released. Used before the first complete fetch from an
+    /// iCloud account: what is queued then may not be sent over records this device has not seen yet.
+    public func setUploadsHeld(_ held: Bool) {
+        uploadsHeld = held
+    }
+
     // `values` is the item's full current state; nil means it was deleted. Unchanged values are ignored.
-    public func recordLocalChange(_ id: CloudRecordID, type: String, values: [String: CloudValue]?) async throws {
+    // Why: a field in `seedFields` holds a value every device makes by itself; it is stamped with the earliest clock,
+    // so any value a person set on any device wins over it in every merge, whatever order the devices send in.
+    // `seed` is what every device starts the item with: a record new to the engine starts from it at the earliest clock
+    // and `values` are the edits on top (a seed field missing from `values` is a removal). Values equal to the seed
+    // record nothing.
+    // Why: `editedAt` is when the item was last changed here. A record new to the engine (sent again after a reset, or
+    // never sent) is stamped with it rather than now, so an old value sent late never beats a newer one from another
+    // device. A stamp never lies after now and never falls to the seed clock.
+    public func recordLocalChange(_ id: CloudRecordID, type: String, values: [String: CloudValue]?,
+                                  seedFields: Set<String> = [], seed: [String: CloudValue]? = nil,
+                                  editedAt: Date? = nil) async throws {
         guard types[type] != nil else { throw CloudSyncError.unknownType(type) }
         guard id.isValid else { throw CloudSyncError.invalidRecordName }
         let existing = try sidecar.document(id)
         if let existing, existing.type != type { throw CloudSyncError.typeMismatch }
         var document = existing?.document ?? CloudDocument()
+        let seeded = existing == nil && seed != nil
+        if seeded, let seed {
+            let seedStamp = HLC(millis: 0, counter: 0, device: deviceID)
+            for (key, value) in seed where value != .null { document.fields[key] = CloudField(value: value, hlc: seedStamp) }
+        }
         if let values {
             let incoming = values.filter { $0.value != .null }
-            let reviving = existing == nil || document.isDeleted
+            let reviving = (existing == nil && !seeded) || document.isDeleted
             let changed = incoming.keys.filter { reviving || document.fields[$0]?.value != incoming[$0] }
             let removed = document.fields.filter { incoming[$0.key] == nil && $0.value.value != .null }.map(\.key)
             guard !changed.isEmpty || !removed.isEmpty else { return }
-            let stamp = hlc.tick(now: clock.now)
-            for key in changed { document.fields[key] = CloudField(value: incoming[key] ?? .null, hlc: stamp) }
+            var stamp = hlc.tick(now: clock.now)
+            if existing == nil, let editedAt {
+                let millis = max(1, min(HLCClock.millis(editedAt), stamp.millis))
+                if millis < stamp.millis { stamp = HLC(millis: millis, counter: 0, device: deviceID) }
+            }
+            let seedStamp = HLC(millis: 0, counter: 0, device: deviceID)
+            for key in changed {
+                let atSeed = seedFields.contains(key) && (document.fields[key].map { $0.hlc <= seedStamp } ?? true)
+                document.fields[key] = CloudField(value: incoming[key] ?? .null, hlc: atSeed ? seedStamp : stamp)
+            }
             for key in removed { document.fields[key] = CloudField(value: .null, hlc: stamp) }
         } else {
             guard existing != nil, !document.isDeleted else { return }
@@ -307,6 +432,11 @@ public actor CloudSync: CloudDatabaseDelegate {
         (try? sidecar.document(id))?.document
     }
 
+    /// Every record the engine holds a document for, including deleted ones and records for accounts this device lacks
+    public func recordIDs(in zone: CloudZoneID? = nil) -> [CloudRecordID] {
+        (try? sidecar.documentIDs(in: zone)) ?? []
+    }
+
     public func zoneState(_ zone: CloudZoneID) -> CloudZoneState? {
         try? sidecar.zoneState(zone)
     }
@@ -328,7 +458,7 @@ public actor CloudSync: CloudDatabaseDelegate {
     }
 
     public func nextBatch(for pending: [CloudPendingChange]) async -> CloudBatch? {
-        guard database != nil, currentHalt == nil else { return nil }
+        guard database != nil, currentHalt == nil, !uploadsHeld else { return nil }
         let zones = (try? sidecar.zones()) ?? [:]
         let limit = configuration.limits.maxBatchBytes
         var batch = CloudBatch()
@@ -418,7 +548,7 @@ public actor CloudSync: CloudDatabaseDelegate {
         // Why: nothing queued for the previous account may reach the new one
         do {
             try sidecar.transaction {
-                try sidecar.clearSyncState(zone: nil)
+                try sidecar.clearSyncState(zone: nil, keepingApplies: true)
                 try sidecar.clearZones()
                 try sidecar.setEngineState(nil)
                 try sidecar.setMeta(Meta.halt, (change == .signOut ? Halt.signedOut : .switchedAccounts).rawValue)
@@ -509,8 +639,15 @@ public actor CloudSync: CloudDatabaseDelegate {
         if let db { Task { await db.cancel() } }
     }
 
-    private func recordsFetched(_ modified: [CloudRecord], _ deleted: [CloudRecordID], unreadable: Int) async {
-        if unreadable > 0 { note(.unreadableRecords, count: unreadable) }
+    private func recordsFetched(_ modified: [CloudRecord], _ deleted: [CloudRecordID], unreadable: [CloudRecordID]) async {
+        if !unreadable.isEmpty {
+            note(.unreadableRecords, count: unreadable.count)
+            // Why: the server holds a version of these records that this device could not read; until a readable copy
+            // arrives, what is held here is not the latest
+            for id in unreadable.sorted() where !((try? sidecar.zoneState(id.zone))?.map { !$0.syncs } ?? false) {
+                try? sidecar.putParked(ParkedRow(id: id, reason: .unreadable, record: nil))
+            }
+        }
         var parked: [ParkReason: Int] = [:]
         var toUpload: [CloudPendingChange] = []
         var toApply: [CloudRecordID] = []
@@ -535,7 +672,7 @@ public actor CloudSync: CloudDatabaseDelegate {
         }
         if !deleted.isEmpty {
             var resave: [CloudPendingChange] = []
-            var applyDeletes: [(CloudRecordID, String)] = []
+            var applyDeletes: [(CloudRecordID, String, CloudDocument)] = []
             let sorted = deleted.sorted()
             do {
                 try sidecar.transaction {
@@ -558,7 +695,7 @@ public actor CloudSync: CloudDatabaseDelegate {
                             continue
                         }
                         if let stored, !stored.document.isDeleted {
-                            applyDeletes.append((id, stored.type))
+                            applyDeletes.append((id, stored.type, stored.document))
                         }
                     }
                 }
@@ -568,17 +705,34 @@ public actor CloudSync: CloudDatabaseDelegate {
                 applyDeletes.removeAll()
             }
             if !resave.isEmpty { await database?.addRecordChanges(resave) }
-            for (id, type) in applyDeletes {
+            for (id, type, last) in applyDeletes {
                 do {
                     try await local.apply(CloudLocalChange(id: id, type: type, values: [:], isDeleted: true))
                 } catch {
                     note(.applyFailed)
+                    keepDeleteForRetry(id, type: type, last: last)
                 }
             }
         }
         if let count = parked[.key] { note(.waitingForKey, count: count) }
         if let count = parked[.format] { note(.unsupportedFormat, count: count) }
         if let count = parked[.type] { note(.unknownType, count: count) }
+    }
+
+    // Why: a delete the local side refused must reach it later. The record is kept as a tombstone just after its last
+    // known value, so a newer copy from any device still wins over it, and its apply is retried like any other.
+    private func keepDeleteForRetry(_ id: CloudRecordID, type: String, last: CloudDocument) {
+        guard let version = last.version else { return }
+        var tombstone = last
+        tombstone.deletedAt = HLC(millis: version.millis + 1, counter: 0, device: version.device)
+        do {
+            try sidecar.transaction {
+                try sidecar.putDocument(id, type: type, tombstone)
+                try sidecar.putParked(ParkedRow(id: id, reason: .apply, record: nil))
+            }
+        } catch {
+            note(.storeFailed, code: Self.code(error))
+        }
     }
 
     private func ingest(_ record: CloudRecord) async -> IngestOutcome {
@@ -606,21 +760,24 @@ public actor CloudSync: CloudDatabaseDelegate {
         do {
             remote = try codec.decode(record, key: key)
         } catch CloudCodecError.payloadUnavailable {
+            _ = park(record, .unreadable)
             return (.unavailable, false, false)
         } catch {
             note(.decodeFailed, code: Self.code(error))
+            _ = park(record, .unreadable)
             return (.failed, false, false)
         }
         observe(record.hlc)
         let stored = try? sidecar.document(id)
         if let stored, stored.type != record.type {
             note(.decodeFailed, code: "typeMismatch")
+            _ = park(record, .unreadable)
             return (.failed, false, false)
         }
         let localDocument = stored?.document
         let merged = localDocument.map { type.merge($0, remote) } ?? remote
         let changedHere = Self.visible(merged) != Self.visible(localDocument)
-        let pendingApply = (try? sidecar.parkedReason(id)) == .apply
+        let pendingApply = (try? sidecar.parked(id))?.owesApply ?? false
         let uploads = merged != remote
         let remoteEncoded = try? sidecar.encodeCanonical(remote)
         let digest = remoteEncoded.map(CloudCanonical.digest(encoded:)) ?? Data()
@@ -638,6 +795,8 @@ public actor CloudSync: CloudDatabaseDelegate {
                         try sidecar.putDocument(id, type: record.type, merged)
                     }
                 }
+                // Why: written with the document, so an app that ends before the local apply still applies it later
+                if changedHere || pendingApply { try sidecar.putParked(ParkedRow(id: id, reason: .apply, record: nil)) }
                 let previous = try sidecar.outbox(id)
                 if uploads, let version = merged.version {
                     try sidecar.putOutbox(OutboxRow(id: id, hlc: version, operation: .save, state: .ready,
@@ -668,10 +827,16 @@ public actor CloudSync: CloudDatabaseDelegate {
         hlc.observe(remote)
     }
 
-    // Why: re-applies if a local edit landed while the store was being written, so the store ends equal to the record
+    // Why: re-applies if a local edit landed while the store was being written, so the store ends equal to the record.
+    // The parked apply is cleared only once the local side holds the document, so an app that ends meanwhile retries it.
     private func applyLocally(_ id: CloudRecordID) async {
         for _ in 0..<3 {
-            guard let stored = try? sidecar.document(id) else { return }
+            let found: StoredDocument?
+            do { found = try sidecar.document(id) } catch { return }
+            guard let stored = found else {
+                try? sidecar.clearParkedApply(id)
+                return
+            }
             let change = CloudLocalChange(id: id, type: stored.type, values: stored.document.values,
                                           isDeleted: stored.document.isDeleted)
             do {
@@ -681,18 +846,25 @@ public actor CloudSync: CloudDatabaseDelegate {
                 try? sidecar.putParked(ParkedRow(id: id, reason: .apply, record: nil))
                 return
             }
-            if (try? sidecar.document(id)) == stored { return }
+            if (try? sidecar.document(id)) == stored {
+                try? sidecar.clearParkedApply(id)
+                return
+            }
         }
+        // Still changing after three tries: the parked apply stays and is tried again on the next pass
+        try? sidecar.putParked(ParkedRow(id: id, reason: .apply, record: nil))
     }
 
-    private func retryParked() async {
+    // `countingAttempt` is true once per fetch pass: records still unreadable afterwards are fetched again by id and
+    // counted towards `releaseAfterAttempts`
+    private func retryParked(countingAttempt: Bool = false) async {
         _ = try? keyring.reload()
         guard let rows = try? sidecar.parkedRows(), !rows.isEmpty else { return }
         var resolved = 0
         for row in rows {
+            if row.pendingApply { await applyLocally(row.id) }
             switch row.reason {
             case .apply:
-                try? sidecar.deleteParked(row.id)
                 await applyLocally(row.id)
             case .key:
                 guard let record = row.record, keyring.keys[record.keyID] != nil else { continue }
@@ -704,9 +876,26 @@ public actor CloudSync: CloudDatabaseDelegate {
                 guard let record = row.record, types[record.type] != nil,
                       record.format <= CloudRecordCodec.currentFormat else { continue }
                 _ = await ingest(record)
+            case .unreadable:
+                // A record that could not be read is tried once more here, and fetched again by id below
+                guard let record = row.record else { continue }
+                _ = await ingest(record)
             }
         }
         if resolved > 0 { note(.keyArrived, count: resolved) }
+        guard countingAttempt else { return }
+        let waiting = rows.filter { $0.reason == .unreadable }
+        let refetch = waiting.map(\.id)
+        if !refetch.isEmpty, let db = database {
+            do {
+                try await db.fetchRecords(refetch)
+            } catch {
+                note(.fetchFailed, code: CloudError.from(error).code)
+            }
+        }
+        for row in waiting where (try? sidecar.parkedReason(row.id)) == row.reason {
+            try? sidecar.countParkedAttempt(row.id)
+        }
     }
 
     private func recordsSent(saved: [CloudRecord], deleted: [CloudRecordID], failedSaves: [CloudFailure],

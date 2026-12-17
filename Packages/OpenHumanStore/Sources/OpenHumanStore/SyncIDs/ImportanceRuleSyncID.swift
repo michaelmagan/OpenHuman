@@ -16,12 +16,18 @@ public enum ImportanceRuleSyncID {
         return ReminderIdentity.uuidV5(namespace: namespace, name: fields.joined(separator: "\u{1F}"))
     }
 
+    // Why: the split is named by its sync id, the name every device shares; its local id differs per device for the
+    // splits an account starts with
     static func make(_ d: ImportanceRuleDefinition, in db: Database) throws -> String {
         let email = try d.accountID.flatMap {
             try String.fetchOne(db, sql: "SELECT email FROM accounts WHERE account_id = ?", arguments: [$0.rawValue])
         }
+        let splitSyncID = try d.splitID.map { split in
+            try String.fetchOne(db, sql: "SELECT sync_id FROM splits WHERE split_id = ?", arguments: [split.rawValue])
+                ?? split.rawValue
+        }
         return make(accountEmail: email, kind: d.kind.rawValue, value: d.value, effect: d.effect.rawValue,
-                    splitSyncID: d.splitID?.rawValue, source: d.source.rawValue)
+                    splitSyncID: splitSyncID, source: d.source.rawValue)
     }
 
     /// The content id, unless another rule holds it already (an older rule was edited into this content and kept its

@@ -31,7 +31,7 @@ import Testing
         #expect(facts.labels >= 5)
         #expect(facts.hasNote)
         #expect(facts.fkViolations == 0)
-        #expect(facts.applied == ["v1", "v2", "v3", "v4", "v5", "test-appended"])
+        #expect(facts.applied == ["v1", "v2", "v3", "v4", "v5", "v6", "test-appended"])
         #expect(try backups(of: store.location).isEmpty, "an appended migration is not a schema change of v1")
     }
 

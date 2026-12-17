@@ -96,6 +96,7 @@ targets:
       - { package: OpenHumanGmail, product: OpenHumanGmailTesting }
       - { package: OpenHumanSync, product: OpenHumanSync }
       - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncApple }
+      - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncAdapters }
       - { package: OpenHumanAI, product: OpenHumanAI }
       - { package: OpenHumanAI, product: OpenHumanAIApple }
       - { package: OpenHumanAI, product: OpenHumanAIAgentCLI }

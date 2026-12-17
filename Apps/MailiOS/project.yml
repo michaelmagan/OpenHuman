@@ -90,6 +90,7 @@ targets:
       - { package: OpenHumanMailLive, product: MailSystem }
       - { package: OpenHumanLinks, product: OpenHumanLinks }
       - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncApple }
+      - { package: OpenHumanCloudSync, product: OpenHumanCloudSyncAdapters }
       - { target: MailShare, embed: true }
       - { target: MailWidgets, embed: true }
     settings:

@@ -83,7 +83,8 @@ public enum CloudEvent: Sendable {
     case stateUpdate(Data)
     case accountChange(CloudAccountChange)
     case zonesDeleted([CloudZoneDeletion])
-    case recordsFetched(modified: [CloudRecord], deleted: [CloudRecordID], unreadable: Int)
+    /// `unreadable` names records the server sent that could not be turned into a `CloudRecord`
+    case recordsFetched(modified: [CloudRecord], deleted: [CloudRecordID], unreadable: [CloudRecordID])
     case zonesSent(saved: [CloudZoneID], deleted: [CloudZoneID], failed: [CloudZoneFailure])
     case recordsSent(saved: [CloudRecord], deleted: [CloudRecordID], failedSaves: [CloudFailure], failedDeletes: [CloudFailure])
 }
@@ -173,6 +174,14 @@ public protocol CloudDatabase: AnyObject, Sendable {
     func sendChanges() async throws
     func accountStatus() async throws -> CloudAccountStatus
     func cancel() async
+    /// Fetches these records again by id and hands what arrives to the delegate as `recordsFetched`. A record the server
+    /// does not return is left out; it is never reported as deleted.
+    func fetchRecords(_ ids: [CloudRecordID]) async throws
+}
+
+extension CloudDatabase {
+    /// A database that cannot fetch single records leaves them to the next change fetch
+    public func fetchRecords(_ ids: [CloudRecordID]) async throws {}
 }
 
 public protocol CloudDatabaseDelegate: AnyObject, Sendable {
