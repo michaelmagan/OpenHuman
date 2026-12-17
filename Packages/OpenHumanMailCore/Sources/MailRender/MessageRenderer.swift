@@ -111,6 +111,15 @@ public struct MessageRenderer: Sendable {
     }
 
     public func render(_ content: MessageContent, context: RenderContext) -> RenderedBody {
+        render(content, context: context, inlinePartScope: nil)
+    }
+
+    // Why: the scope is a function of the message key, which every cache key already holds, so it needs no key field
+    public func render(_ content: MessageContent, for message: MessageKey, context: RenderContext) -> RenderedBody {
+        render(content, context: context, inlinePartScope: InlineParts.scope(for: message))
+    }
+
+    private func render(_ content: MessageContent, context: RenderContext, inlinePartScope: String?) -> RenderedBody {
         if let html = content.html, hasNonWhitespaceContent(html) {
             var options = self.options
             options.allowRemoteImages = context.allowRemoteImages
@@ -118,6 +127,7 @@ public struct MessageRenderer: Sendable {
             options.trimBlankSpace = !context.keepOriginalSpacing
             options.isForward = context.isForward
             options.inlineContentIDs = context.inlineContentIDs
+            options.inlinePartScope = inlinePartScope
             let colors = ColorContext(theme: theme, appearance: appearance, emailColors: emailColors,
                                       override: context.colorOverride)
             let sanitized = HTMLSanitizer.sanitize(html, options: options, colors: colors)

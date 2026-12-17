@@ -304,9 +304,10 @@ struct ReaderModelBehaviorTests {
     private static let screenshotHTML = "<p>Screenshot below.</p>"
         + "<img src=\"cid:shot@example.com\" alt=\"Screenshot\" width=\"300\" height=\"200\">"
 
-    private func showsScreenshot(_ rendered: RenderedMessage?) -> Bool {
+    private func showsScreenshot(_ rendered: RenderedMessage?, of key: MessageKey) -> Bool {
         guard let rendered else { return false }
-        return rendered.html.contains("\(URLPolicy.inlinePartScheme):shot@example.com")
+        let url = InlineParts.urlString(forContentID: "shot@example.com", scope: InlineParts.scope(for: key))
+        return rendered.html.contains("src=\"\(url)\"")
             && !rendered.html.contains(">Screenshot</span>") && rendered.inlineContentIDs == ["shot@example.com"]
     }
 
@@ -317,7 +318,7 @@ struct ReaderModelBehaviorTests {
         let content = MessageContent(html: Self.screenshotHTML, text: nil, inlineContentIDs: ["shot@example.com"])
         let (model, _, _) = model([detail], bodies: [key: content], open: detail.id)
         await eventually { html(model, key) != nil }
-        #expect(showsScreenshot(html(model, key)))
+        #expect(showsScreenshot(html(model, key), of: key))
         #expect(model.renderContext(key).inlineContentIDs == ["shot@example.com"])
     }
 
@@ -347,7 +348,7 @@ struct ReaderModelBehaviorTests {
         second.start()
         defer { second.stop() }
         await eventually { html(second, key) != nil }
-        #expect(showsScreenshot(html(second, key)))
+        #expect(showsScreenshot(html(second, key), of: key))
         #expect(await queue.renderCount == renders, "opening uses the prefetched render")
     }
 

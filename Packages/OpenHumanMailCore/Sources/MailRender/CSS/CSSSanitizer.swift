@@ -39,6 +39,7 @@ public struct CSSSanitizer {
     public var scopeSelectors: Bool
     public var trackerHosts: Set<String>
     var composeURLs = false
+    var inlinePartScope: String?
     public private(set) var stats = CSSSanitizeStats()
     private static let maxNesting = 8
 
@@ -409,7 +410,9 @@ public struct CSSSanitizer {
     private mutating func checkedImageURL(_ raw: String) -> String? {
         switch URLPolicy.classify(raw, context: composeURLs ? .composeImage : .image) {
         case .allow(let url):
-            if let id = InlineParts.contentID(fromString: url) { stats.inlineContentIDs.append(id) }
+            guard let id = InlineParts.unscopedContentID(fromString: url) else { return url }
+            stats.inlineContentIDs.append(id)
+            if !composeURLs, let inlinePartScope { return InlineParts.urlString(forContentID: id, scope: inlinePartScope) }
             return url
         case .remote(let url):
             stats.remoteReferences += 1

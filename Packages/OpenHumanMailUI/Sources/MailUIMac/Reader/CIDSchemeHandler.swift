@@ -4,11 +4,25 @@ import MailRender
 import WebKit
 
 struct InlinePartSource: Sendable {
+    /// The message's URL scope (`InlineParts.scope(for:)`); a URL with any other scope names another message's part
+    let scope: String
     let attachments: [AttachmentInfo]
     let file: @Sendable (AttachmentInfo) async throws -> URL
 
+    init(message: MessageKey, attachments: [AttachmentInfo], file: @escaping @Sendable (AttachmentInfo) async throws -> URL) {
+        scope = InlineParts.scope(for: message)
+        self.attachments = attachments
+        self.file = file
+    }
+
     func attachment(forContentID id: String) -> AttachmentInfo? {
         attachments.first { $0.contentID.map { InlineParts.matches($0, id) } ?? false }
+    }
+
+    /// The part a reader URL names, only when the URL carries this message's scope
+    func attachment(for url: URL) -> AttachmentInfo? {
+        guard let part = InlineParts.scopedPart(fromString: url.absoluteString), part.scope == scope else { return nil }
+        return attachment(forContentID: part.contentID)
     }
 
     /// The Content-IDs of `attachments` that the HTML references, normalized so order and case do not matter
@@ -27,9 +41,8 @@ final class CIDSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         let id = ObjectIdentifier(task)
-        guard let url = task.request.url, let contentID = InlineParts.contentID(from: url),
-              let source = (webView as? ReaderWebView)?.inlineParts,
-              let attachment = source.attachment(forContentID: contentID) else {
+        guard let url = task.request.url, let source = (webView as? ReaderWebView)?.inlineParts,
+              let attachment = source.attachment(for: url) else {
             task.didFailWithError(URLError(.fileDoesNotExist))
             return
         }
@@ -45,7 +58,7 @@ final class CIDSchemeHandler: NSObject, WKURLSchemeHandler {
                 task.didFailWithError(URLError(.cannotDecodeContentData))
                 return
             }
-            task.didReceive(URLResponse(url: url, mimeType: mime, expectedContentLength: data.count, textEncodingName: nil))
+            task.didReceive(Self.response(url: url, mime: mime, length: data.count))
             task.didReceive(data)
             task.didFinish()
             self.served += 1
@@ -54,6 +67,14 @@ final class CIDSchemeHandler: NSObject, WKURLSchemeHandler {
 
     func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
         active.remove(ObjectIdentifier(task))
+    }
+
+    // Why: the scoped URL already keeps messages apart; no-store also keeps WebKit from reusing a picture after the
+    // message's part list changes, so every load asks this handler again
+    nonisolated static func response(url: URL, mime: String, length: Int) -> URLResponse {
+        let headers = ["Content-Type": mime, "Content-Length": String(length), "Cache-Control": "no-store"]
+        return HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+            ?? URLResponse(url: url, mimeType: mime, expectedContentLength: length, textEncodingName: nil)
     }
 
     nonisolated static func imageType(of data: Data) -> String? {

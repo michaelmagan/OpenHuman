@@ -40,7 +40,7 @@ public actor RenderQueue {
         let renderer = renderer ?? self.renderer
         let cacheKey = Self.cacheKey(content, for: key, context: context, renderer: renderer)
         if let hit = cache.value(for: cacheKey) { return hit }
-        return produce(content, cacheKey: cacheKey, context: context, renderer: renderer)
+        return produce(content, for: key, cacheKey: cacheKey, context: context, renderer: renderer)
     }
 
     public func renderUnlessCancelled(_ content: MessageContent, for key: MessageKey, context: RenderContext = RenderContext(),
@@ -53,7 +53,7 @@ public actor RenderQueue {
             skippedCancelled += 1
             return nil
         }
-        return produce(content, cacheKey: cacheKey, context: context, renderer: renderer)
+        return produce(content, for: key, cacheKey: cacheKey, context: context, renderer: renderer)
     }
 
     public func isCached(_ content: MessageContent, for key: MessageKey, context: RenderContext,
@@ -61,9 +61,9 @@ public actor RenderQueue {
         cache.contains(Self.cacheKey(content, for: key, context: context, renderer: renderer))
     }
 
-    private func produce(_ content: MessageContent, cacheKey: CacheKey, context: RenderContext,
+    private func produce(_ content: MessageContent, for key: MessageKey, cacheKey: CacheKey, context: RenderContext,
                          renderer: MessageRenderer) -> RenderedBody {
-        let rendered = renderer.render(content, context: context)
+        let rendered = renderer.render(content, for: key, context: context)
         renderCount += 1
         cache.insert(rendered, for: cacheKey, cost: rendered.approximateBytes)
         return rendered

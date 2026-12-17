@@ -507,30 +507,45 @@ struct ReaderWebKitTests {
         let html = """
         <p><img id="a" src="cid:chart-1@fake.example"><img id="b" src="cid:other@fake.example"><img id="c" src="cid:svg@fake.example"></p>
         """
-        guard case .html(let rendered) = MessageRenderer().render(MessageContent(html: html, text: nil)) else {
+        let key = UIFixtures.message(4201)
+        let other = UIFixtures.message(4202)
+        let content = MessageContent(html: html, text: nil)
+        guard case .html(let rendered) = MessageRenderer().render(content, for: key, context: RenderContext()) else {
             Issue.record("expected html"); return
         }
         #expect(rendered.inlineContentIDs.contains("chart-1@fake.example"))
+        let own = InlineParts.urlString(forContentID: "chart-1@fake.example", scope: InlineParts.scope(for: key))
+        #expect(rendered.html.contains("src=\"\(own)\""), "the picture's URL names its message")
         let parts = [
             AttachmentInfo(id: 1, filename: "chart.png", mimeType: "image/png", size: 100, contentID: "<chart-1@fake.example>", isInline: true),
             AttachmentInfo(id: 3, filename: "x.png", mimeType: "image/png", size: 10, contentID: "svg@fake.example", isInline: true),
         ]
         let view = try #require(ReaderWebView.make(for: rendered, width: 600))
         defer { ReaderWebKit.shared.pool.recycle(view) }
-        view.inlineParts = InlinePartSource(attachments: parts) { attachment in attachment.id == 1 ? png : fake }
+        view.inlineParts = InlinePartSource(message: key, attachments: parts) { attachment in attachment.id == 1 ? png : fake }
         let handler = CIDSchemeHandler()
-        func ask(_ cid: String) async -> RecordingSchemeTask {
-            let task = RecordingSchemeTask("cid:\(cid)")
+        func ask(_ url: String) async -> RecordingSchemeTask {
+            let task = RecordingSchemeTask(url)
             handler.webView(view, start: task)
             await task.finished()
             return task
         }
-        let own = await ask("chart-1@fake.example")
-        #expect(own.failure == nil && own.mime == "image/png" && own.body == pngData, "this message's raster part is served")
-        #expect(await ask("other@fake.example").failure != nil, "another message's part is not served")
-        let svg = await ask("svg@fake.example")
+        func scoped(_ cid: String, _ message: MessageKey) -> String {
+            InlineParts.urlString(forContentID: cid, scope: InlineParts.scope(for: message))
+        }
+        let served = await ask(own)
+        #expect(served.failure == nil && served.mime == "image/png" && served.body == pngData, "this message's raster part is served")
+        #expect(await ask(scoped("other@fake.example", key)).failure != nil, "a part the message does not list is not served")
+        let foreign = await ask(scoped("chart-1@fake.example", other))
+        #expect(foreign.failure != nil && foreign.body.isEmpty, "a URL scoped to another message is not served")
+        #expect(await ask("ohcid:chart-1@fake.example").failure != nil, "a URL without a message scope is not served")
+        #expect(await ask("cid:chart-1@fake.example").failure != nil, "a raw cid: URL is not served")
+        let svg = await ask(scoped("svg@fake.example", key))
         #expect(svg.failure != nil && svg.body.isEmpty, "only real raster images are served")
         #expect(handler.served == 1)
+        let response = CIDSchemeHandler.response(url: URL(string: own)!, mime: "image/png", length: 3) as? HTTPURLResponse
+        #expect(response?.value(forHTTPHeaderField: "Cache-Control") == "no-store", "WebKit is told not to keep the picture")
+        #expect(response?.mimeType == "image/png")
         #expect(CIDSchemeHandler.imageType(of: Data("GIF89a....".utf8)) == "image/gif")
         #expect(CIDSchemeHandler.imageType(of: Data("<svg".utf8)) == nil)
     }
