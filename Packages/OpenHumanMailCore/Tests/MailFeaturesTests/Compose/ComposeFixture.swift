@@ -75,7 +75,7 @@ final class ComposeFixture {
             await compose.settle()
             mark.isDone = true
         }
-        await eventually(sourceLocation: sourceLocation) { mark.isDone }
+        await eventually({ mark.isDone }, sourceLocation: sourceLocation)
     }
 
     func toast(_ prefix: String) async {
