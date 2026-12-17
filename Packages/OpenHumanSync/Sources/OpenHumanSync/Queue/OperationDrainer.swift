@@ -241,6 +241,10 @@ public actor OperationDrainer {
             return !(add.map(\.rawValue) == ["INBOX"] && remove.isEmpty && names.isEmpty) && !isMuteRuleOp(add, remove, names)
                 && !(names.isEmpty && BlockIngest.isBlockOp(add: add, remove: remove))
                 && !isReminderBookkeeping(op) && !removesOnlyReturned(remove, add: add, names: names)
+        // Why: a fire waits on the "Returned" marker; cancelling the marker as stale failed the return that depends on
+        // it, so a reminder fired offline never put the thread back in Gmail's Inbox
+        case let .createLabel(name):
+            return name != OHGmailLabels.reminderReturned
         default:
             return true
         }

@@ -496,6 +496,7 @@ import Testing
         #expect(await drainer.isStale(op(send, .scheduler)))
         #expect(await !drainer.isStale(op(send, .scheduler, attempts: 1)))
         #expect(await drainer.isStale(op(.createLabel(name: "OpenHuman/Snoozed/20261012T0900Z"), .scheduler)))
+        #expect(await !drainer.isStale(op(.createLabel(name: OHGmailLabels.reminderReturned), .scheduler)))
         var fresh = op(wake, .scheduler)
         fresh.createdAt = clock.now.addingTimeInterval(-60)
         #expect(await !drainer.isStale(fresh))
