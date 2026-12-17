@@ -94,7 +94,13 @@ struct DiagnosticsExportTests {
         let hostile = DiagnosticsSnapshot(
             generatedAt: fixedNow,
             accounts: [.init(index: 1, health: "ok", connectivity: "syncFailing(ada@leaky.example)", threadCount: 1, messageCount: 1,
-                             draftCount: 0, pendingOperations: 0, failedOperations: 0)],
+                             draftCount: 0, pendingOperations: 0, failedOperations: 0,
+                             syncItems: [.init(kind: "message", gmailID: "ada@leaky.example", state: "held",
+                                               errorCode: "Subject: private thing", attempts: 3, firstFailedAt: fixedNow,
+                                               lastFailedAt: fixedNow),
+                                         .init(kind: "thread", gmailID: "18f0abc", state: "retired", errorCode: "mapping",
+                                               attempts: 4, firstFailedAt: fixedNow, lastFailedAt: fixedNow,
+                                               retiredAt: fixedNow)])],
             operations: [.init(kind: "Subject: private thing", status: "pending", count: 2)],
             recentErrors: [.init(code: "server_503", count: 1)])
         let clean = DiagnosticsExporter.sanitized(hostile)
@@ -102,6 +108,9 @@ struct DiagnosticsExportTests {
         #expect(clean.operations[0].kind == "<redacted>")
         #expect(clean.recentErrors[0].code == "server_503")
         #expect(clean.accounts[0].health == "ok")
+        let items = try #require(clean.accounts[0].syncItems)
+        #expect(items[0].gmailID == "<redacted>" && items[0].errorCode == "<redacted>" && items[0].state == "held")
+        #expect(items[1].gmailID == "18f0abc" && items[1].errorCode == "mapping" && items[1].state == "retired")
     }
 
     @Test func exportWritesTheFileAndModuleOffRemovesTheMenu() async throws {

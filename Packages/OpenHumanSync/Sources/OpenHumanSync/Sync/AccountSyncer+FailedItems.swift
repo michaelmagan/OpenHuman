@@ -36,9 +36,22 @@ struct ItemOutcomes {
     var firstAccountError: Error? { failures.first { !AccountSyncer.isItemFault($0.error) }?.error }
 }
 
+// Sync waits on failing items instead of skipping more of them: many were skipped lately (an outage looks like
+// this), or the list of skipped items is full. History is held, so nothing is lost while it waits.
+public struct SyncItemsHeld: Error, Equatable, Sendable {
+    public var count: Int
+
+    public init(count: Int) { self.count = count }
+}
+
 extension AccountSyncer {
+    // The most retired items kept for Diagnostics and "fetch again"; the oldest go first
+    static let retiredItemsKept = 500
+
     static func isItemFault(_ error: Error) -> Bool {
         switch error {
+        case is SyncItemsHeld:
+            return true
         case GmailError.server, GmailError.decoding, GmailError.badRequest, GmailError.preconditionFailed,
              GmailError.payloadTooLarge:
             return true
@@ -63,26 +76,45 @@ extension AccountSyncer {
         return loaded
     }
 
-    private func saveFailedItems(_ items: [String: SyncFailedItem]) throws {
+    // Retired items move to the retired list in the same write, so one is never in both lists or in neither
+    private func saveFailedItems(_ items: [String: SyncFailedItem], retiring: [SyncFailedItem] = []) throws {
         let ordered = items.values.sorted { ($0.kind.rawValue, $0.gmailID) < ($1.kind.rawValue, $1.gmailID) }
-        try store.setSyncFailedItems(ordered, account: account)
+        if retiring.isEmpty {
+            try store.setSyncFailedItems(ordered, account: account)
+        } else {
+            var retired: [String: SyncFailedItem] = [:]
+            for item in try store.syncRetiredItems(account: account) + retiring {
+                retired[Self.failedItemKey(item.kind, item.gmailID)] = item
+            }
+            let kept = retired.values
+                .sorted { ($0.retiredAt ?? .distantPast, $0.kind.rawValue, $0.gmailID)
+                    > ($1.retiredAt ?? .distantPast, $1.kind.rawValue, $1.gmailID) }
+                .prefix(Self.retiredItemsKept)
+            try store.setSyncFailedItems(ordered, retired: Array(kept), account: account)
+        }
         failedItems = items
     }
 
-    // Drops skipped items still failing `failedItemRetireAfter` after their first failure. Nothing else is ever dropped:
-    // a full list holds sync instead (see `settleItemOutcomes`).
-    func retireFailedItems(_ items: inout [String: SyncFailedItem], now: Date) throws -> Bool {
+    // Takes out skipped items still failing `failedItemRetireAfter` after their first failure and returns them, for
+    // the caller to save to the retired list. Nothing else is ever dropped: a full list holds sync instead (see
+    // `settleItemOutcomes`).
+    func retireFailedItems(_ items: inout [String: SyncFailedItem], now: Date) throws -> [SyncFailedItem] {
         let age = settings.failedItemRetireAfter.timeInterval
-        let retired = items.values.filter { $0.skipped && now.timeIntervalSince($0.firstFailedAt) >= age }
+        let due = items.values.filter { $0.skipped && now.timeIntervalSince($0.firstFailedAt) >= age }
             .sorted { ($0.kind.rawValue, $0.gmailID) < ($1.kind.rawValue, $1.gmailID) }
-        guard !retired.isEmpty else { return false }
+        guard !due.isEmpty else { return [] }
         // Why: the list is what keeps a running resync's sweep away from rows the walk could not refresh; a retired
         // item's rows are still on Gmail, so they move into the current generation before the item leaves the list
         try store.retainGeneration(account: account,
-                                   gmailMessageIDs: retired.filter { $0.kind == .message }.map { GmailMessageID($0.gmailID) },
-                                   gmailThreadIDs: retired.filter { $0.kind == .thread }.map { GmailThreadID($0.gmailID) },
+                                   gmailMessageIDs: due.filter { $0.kind == .message }.map { GmailMessageID($0.gmailID) },
+                                   gmailThreadIDs: due.filter { $0.kind == .thread }.map { GmailThreadID($0.gmailID) },
                                    generation: try store.syncStatus(account: account).generation)
-        for item in retired { items.removeValue(forKey: Self.failedItemKey(item.kind, item.gmailID)) }
+        var retired: [SyncFailedItem] = []
+        for var item in due {
+            items.removeValue(forKey: Self.failedItemKey(item.kind, item.gmailID))
+            item.retiredAt = now
+            retired.append(item)
+        }
         let shown = retired.prefix(20).map { "\($0.kind.rawValue):\($0.gmailID) (\($0.errorCode))" }
         let days = Int(settings.failedItemRetireAfter.timeInterval / 86_400)
         let detail = "\(retired.count) item(s) still failing after \(days) days are no longer retried: "
@@ -90,13 +122,38 @@ extension AccountSyncer {
         log.notice("account \(account.rawValue): \(detail)")
         appendLog("failed_items", now, now, outcome: "retired", units: 0, requests: 0, Counts(),
                   errorCode: "failed_items_retired", detail: detail)
-        return true
+        return retired
+    }
+
+    // Puts every retired item back in the list to be fetched again, a few per run; returns how many. Each comes back
+    // skipped, so it never holds history, and with a fresh first failure, so it gets the full time again.
+    @discardableResult
+    public func fetchRetiredItemsAgain() throws -> Int {
+        let retired = try store.syncRetiredItems(account: account)
+        guard !retired.isEmpty else { return 0 }
+        var items = try loadFailedItems()
+        let now = clock.now
+        var added = 0
+        for old in retired {
+            let key = Self.failedItemKey(old.kind, old.gmailID)
+            guard items[key] == nil else { continue }
+            items[key] = SyncFailedItem(kind: old.kind, gmailID: old.gmailID, attempts: max(settings.failedItemAttempts, 1),
+                                        errorCode: old.errorCode, firstFailedAt: now, lastFailedAt: .distantPast,
+                                        skipped: true, skippedAt: nil, threadID: old.threadID, historyID: old.historyID)
+            added += 1
+        }
+        let ordered = items.values.sorted { ($0.kind.rawValue, $0.gmailID) < ($1.kind.rawValue, $1.gmailID) }
+        try store.setSyncFailedItems(ordered, retired: [], account: account)
+        failedItems = items
+        log.notice("account \(account.rawValue): \(added) retired item(s) will be fetched again")
+        return added
     }
 
     // Records the failures and forgets items that came back. Throws the first failure sync still waits on: an account
     // error, or an item that has not yet failed `failedItemAttempts` times in a row. After that the item is skipped
     // (history moves past it) and stays recorded for `retryFailedItems`, unless the outage brake holds it: more than
     // `failedItemBurstLimit` items skipped within `failedItemBurstWindow`, or `failedItemCap` skipped items recorded.
+    // A held item throws `SyncItemsHeld`, so the status can say why sync waits.
     func settleItemOutcomes(_ outcomes: ItemOutcomes) throws {
         if let error = outcomes.firstAccountError { throw error }
         var items = try loadFailedItems()
@@ -106,14 +163,32 @@ extension AccountSyncer {
             if items.removeValue(forKey: Self.failedItemKey(kind, id)) != nil { changed = true }
         }
         let now = clock.now
+        // Why: an item due to retire frees its place before the brake counts, so a full list of old items does not
+        // hold this batch for a run
+        var retired = try retireFailedItems(&items, now: now)
+        if !retired.isEmpty { changed = true }
+        var retiredIndex: [String: Int] = [:]
+        for (index, item) in retired.enumerated() { retiredIndex[Self.failedItemKey(item.kind, item.gmailID)] = index }
         let windowStart = now.addingTimeInterval(-settings.failedItemBurstWindow.timeInterval)
         var recentSkips = items.values.filter { $0.skipped && ($0.skippedAt ?? .distantPast) >= windowStart }.count
-        var skippedCount = items.values.filter(\.skipped).count
+        // Why: only items this brake skipped count toward the cap; one put back by "fetch again" has no skip time and
+        // was already counted once, so it cannot make the cap bind before the burst limit
+        var skippedCount = items.values.filter { $0.skipped && $0.skippedAt != nil }.count
         var held = 0
         var blocking: Error?
         for failure in outcomes.failures {
             let key = Self.failedItemKey(failure.kind, failure.id)
             let code = Self.code(failure.error)
+            if let index = retiredIndex[key] {
+                // Why: an item retiring in this call that failed again stays retired with the new failure recorded;
+                // made anew it would be in both lists, unskipped, and hold history again
+                retired[index].attempts += 1
+                retired[index].errorCode = code
+                retired[index].lastFailedAt = now
+                retired[index].threadID = failure.threadID ?? retired[index].threadID
+                retired[index].historyID = failure.historyID ?? retired[index].historyID
+                continue
+            }
             var item = items[key] ?? SyncFailedItem(kind: failure.kind, gmailID: failure.id, attempts: 0, errorCode: code,
                                                     firstFailedAt: now, lastFailedAt: now, skipped: false)
             item.attempts += 1
@@ -139,12 +214,12 @@ extension AccountSyncer {
             items[key] = item
             changed = true
         }
-        if try retireFailedItems(&items, now: now) { changed = true }
-        if changed { try saveFailedItems(items) }
+        if changed { try saveFailedItems(items, retiring: retired) }
         if held > 0 {
             log.notice("account \(account.rawValue): \(held) failing item(s) not skipped (\(recentSkips) skipped in the "
                        + "last \(Int(settings.failedItemBurstWindow.timeInterval / 3_600)) h, \(skippedCount) recorded); "
                        + "sync waits for them")
+            throw SyncItemsHeld(count: held)
         }
         if let blocking { throw blocking }
     }
@@ -160,7 +235,8 @@ extension AccountSyncer {
     func retryFailedItems(generation: Int, tombstone: HistoryID) async throws -> Counts {
         let now = clock.now
         var items = try loadFailedItems()
-        if try retireFailedItems(&items, now: now) { try saveFailedItems(items) }
+        let retired = try retireFailedItems(&items, now: now)
+        if !retired.isEmpty { try saveFailedItems(items, retiring: retired) }
         let due = items.values
             .filter { failedItemIsDue($0, now: now) }
             .sorted { ($0.lastFailedAt, $0.gmailID) < ($1.lastFailedAt, $1.gmailID) }

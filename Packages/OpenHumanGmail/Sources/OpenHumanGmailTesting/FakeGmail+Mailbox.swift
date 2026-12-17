@@ -87,6 +87,11 @@ extension FakeGmail {
         removeMessage(id)
     }
 
+    // Gmail can put a message in another thread; the old thread no longer lists it, but the message is still there
+    public func moveMessage(_ id: String, toThread threadID: String) {
+        messages[id]?.threadID = threadID
+    }
+
     public func labelIDs(ofMessage id: String) -> Set<String>? { messages[id]?.labels }
     public func messageIDs(inThread id: String) -> [String] {
         messages.values.filter { $0.threadID == id }.sorted { $0.internalDate < $1.internalDate }.map(\.id)

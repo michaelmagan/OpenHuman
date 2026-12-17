@@ -297,6 +297,24 @@ enum MislabeledFixture {
         #expect(try text(h, stuck) == MislabeledFixture.asStoredBefore(MislabeledFixture.words))
     }
 
+    @Test func aNotFoundFromAReplicaBehindKeepsTheMessageAndTriesAgain() async throws {
+        let h = try harness()
+        let (id, _) = await h.gmail.deliver(payload: MislabeledFixture.payload(messageID: "<lagging@example.net>"))
+        try await h.syncer.sync(reason: "launch")
+        try await storeAsBefore(h, id, body: true)
+        await h.gmail.failMessage(id, with: .notFound("messages/\(id)"))
+        await h.gmail.resetAccounting()
+
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(id) != nil, "the thread still holds it, so it is not deleted")
+        let checks = await h.gmail.callCount(.getThread)
+        #expect(checks == 1)
+
+        await h.gmail.failMessage(id, with: nil)
+        try await h.syncer.sync(reason: "poll")
+        #expect(try text(h, id) == MislabeledFixture.words)
+    }
+
     @Test func batchesWaitForTheIntervalWhileTheUserIsActive() async throws {
         let clock = InstantClock(now: testNow)
         let h = try harness(cap: 2, interval: .seconds(60), clock: clock)

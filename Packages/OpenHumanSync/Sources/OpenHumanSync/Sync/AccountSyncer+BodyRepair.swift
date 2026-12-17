@@ -50,8 +50,15 @@ extension AccountSyncer {
                     refreshed = try store.applyBodyRepair(upserts, account: account)
                 }
                 if !gone.isEmpty {
-                    let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
-                    _ = try store.deleteMessages(gone, account: account, historyID: tombstone)
+                    // Why: a 404 may come from a replica behind; what is not proven gone is tried again like a failure
+                    do {
+                        let checked = try await BodyFetcher.deleteIfProvenGone(gone, account: account, store: store,
+                                                                               api: api, priority: .sync, log: log)
+                        failed += checked.kept
+                    } catch let error where BodyFetcher.isRateLimit(error) {
+                        // Why: a rate limit keeps the rows, tried again like a rate-limited download
+                        failed += gone
+                    }
                 }
             }
             if refreshed > 0 { log.info("account \(account.rawValue): body repair rewrote \(refreshed) message(s)") }

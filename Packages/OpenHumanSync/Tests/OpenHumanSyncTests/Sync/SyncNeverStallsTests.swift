@@ -88,10 +88,14 @@ import Testing
         let (bad2, _) = await h.gmail.deliver(subject: "Bad 2")
         await h.gmail.failMessage(bad1, with: .server(status: 500, message: nil))
         await h.gmail.failMessage(bad2, with: .server(status: 500, message: nil))
-        for _ in 0..<4 {
+        for _ in 0..<2 {
             await #expect(throws: GmailError.server(status: 500, message: nil)) { try await h.syncer.sync(reason: "poll") }
         }
-        // A full list holds history instead of dropping an item to make room
+        // A full list holds history instead of dropping an item to make room, and says so
+        for _ in 0..<2 {
+            await #expect(throws: SyncItemsHeld(count: 1)) { try await h.syncer.sync(reason: "poll") }
+        }
+        #expect(try h.status().lastError == "items_held")
         var failed = try h.store.syncFailedItems(account: h.account)
         #expect(Set(failed.map(\.gmailID)) == [bad1, bad2] && failed.filter(\.skipped).count == 1)
         #expect(try h.status().historyID == start && h.message(limited) != nil)
@@ -122,8 +126,12 @@ import Testing
             failing.append(id)
         }
 
-        for _ in 0..<4 {
+        for _ in 0..<2 {
             await #expect(throws: outage) { try await h.syncer.sync(reason: "poll") }
+            #expect(try h.status().historyID == start)
+        }
+        for _ in 0..<2 {
+            await #expect(throws: SyncItemsHeld(count: 9)) { try await h.syncer.sync(reason: "poll") }
             #expect(try h.status().historyID == start)
         }
         var failed = try h.store.syncFailedItems(account: h.account)
@@ -131,7 +139,7 @@ import Testing
 
         // A day later the window has room again, but the incident is still larger than the brake
         clock.advance(by: .seconds(86_401))
-        await #expect(throws: outage) { try await h.syncer.sync(reason: "poll") }
+        await #expect(throws: SyncItemsHeld(count: 6)) { try await h.syncer.sync(reason: "poll") }
         failed = try h.store.syncFailedItems(account: h.account)
         #expect(Set(failed.map(\.gmailID)) == Set(failing) && failed.filter(\.skipped).count == 6)
         #expect(try h.status().historyID == start)
@@ -336,8 +344,8 @@ import Testing
         await h.gmail.expireAllHistory()
         #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
 
-        #expect(await h.syncer.runBackfill() == .stopped("server_500"))
-        #expect(await h.syncer.runBackfill() == .stopped("server_500"))
+        #expect(await h.syncer.runBackfill() == .stopped("items_held"))
+        #expect(await h.syncer.runBackfill() == .stopped("items_held"))
         let failed = try h.store.syncFailedItems(account: h.account)
         #expect(Set(failed.map(\.gmailID)) == Set(poisoned) && failed.filter(\.skipped).count == 1)
         #expect(try !h.status().backfillComplete)

@@ -416,6 +416,8 @@ public struct SyncFailedItem: Codable, Hashable, Sendable {
     // Context from the history page or thread that listed the message, for a retry Gmail answers without it
     public var threadID: String?
     public var historyID: HistoryID?
+    // When sync gave up on the item; set only in the retired list
+    public var retiredAt: Date?
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -428,7 +430,8 @@ public struct SyncFailedItem: Codable, Hashable, Sendable {
         skipped: Bool,
         skippedAt: Date? = nil,
         threadID: String? = nil,
-        historyID: HistoryID? = nil
+        historyID: HistoryID? = nil,
+        retiredAt: Date? = nil
     ) {
         self.kind = kind
         self.gmailID = gmailID
@@ -440,6 +443,7 @@ public struct SyncFailedItem: Codable, Hashable, Sendable {
         self.skippedAt = skippedAt
         self.threadID = threadID
         self.historyID = historyID
+        self.retiredAt = retiredAt
     }
     // end generated-init
 }
@@ -451,6 +455,8 @@ public protocol SyncWriting: Sendable {
     func deleteMessages(_ ids: [GmailMessageID], account: AccountID, historyID: HistoryID) throws -> UpsertResult
     // The stored messages of these threads, read before a fetch whose answer may lead to deleting them
     func messageVersions(account: AccountID, gmailThreadIDs: [GmailThreadID]) throws -> [GmailThreadID: [StoredMessageVersion]]
+    // The stored rows of these messages, keyed by their thread
+    func messageVersions(account: AccountID, gmailMessageIDs: [GmailMessageID]) throws -> [GmailThreadID: [StoredMessageVersion]]
     // Deletes only rows still exactly as `versions` saw them: a row written since then holds newer news than the fetch
     func deleteMessagesIfUnchanged(_ versions: [StoredMessageVersion], account: AccountID,
                                    historyID: HistoryID) throws -> UpsertResult
@@ -478,8 +484,9 @@ public protocol SyncWriting: Sendable {
     func updateSendAs(account: AccountID, identities: [SendAsIdentity]) throws
     func appendSyncLog(_ entry: SyncLogEntry) throws
     func pruneTombstones(account: AccountID, olderThan: Date) throws
-    func syncFailedItems(account: AccountID) throws -> [SyncFailedItem]
     func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws
+    // Writes the failed list and the retired list together, so an item is never in both or in neither
+    func setSyncFailedItems(_ items: [SyncFailedItem], retired: [SyncFailedItem], account: AccountID) throws
     // Moves these messages, and every message of these threads, into `generation` so a resync sweep keeps them
     func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
                           generation: Int) throws

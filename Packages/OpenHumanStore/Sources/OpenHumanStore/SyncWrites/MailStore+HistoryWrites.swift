@@ -12,17 +12,30 @@ extension MailStore {
 
     public func messageVersions(account: AccountID,
                                 gmailThreadIDs: [GmailThreadID]) throws -> [GmailThreadID: [StoredMessageVersion]] {
-        guard !gmailThreadIDs.isEmpty else { return [:] }
+        try versions(account: account, ids: gmailThreadIDs.map(\.rawValue), sql: """
+            SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at, m.sync_generation
+            FROM threads t JOIN messages m ON m.tid = t.tid
+            WHERE t.account_id = ? AND t.gmail_thread_id IN (SELECT value FROM json_each(?))
+            """)
+    }
+
+    public func messageVersions(account: AccountID,
+                                gmailMessageIDs: [GmailMessageID]) throws -> [GmailThreadID: [StoredMessageVersion]] {
+        try versions(account: account, ids: gmailMessageIDs.map(\.rawValue), sql: """
+            SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at, m.sync_generation
+            FROM messages m JOIN threads t ON t.tid = m.tid
+            WHERE m.account_id = ? AND m.gmail_message_id IN (SELECT value FROM json_each(?))
+            """)
+    }
+
+    private func versions(account: AccountID, ids: [String], sql: String) throws -> [GmailThreadID: [StoredMessageVersion]] {
+        guard !ids.isEmpty else { return [:] }
         return try read { db in
             var out: [GmailThreadID: [StoredMessageVersion]] = [:]
-            let rawIDs = Array(Set(gmailThreadIDs.map(\.rawValue))).sorted()
+            let rawIDs = Array(Set(ids)).sorted()
             for start in stride(from: 0, to: rawIDs.count, by: 500) {
                 let chunk = Array(rawIDs[start..<min(start + 500, rawIDs.count)])
-                for row in try Row.fetchAll(db.cached("""
-                    SELECT t.gmail_thread_id, m.mid, m.gmail_message_id, m.history_id, m.updated_at, m.sync_generation
-                    FROM threads t JOIN messages m ON m.tid = t.tid
-                    WHERE t.account_id = ? AND t.gmail_thread_id IN (SELECT value FROM json_each(?))
-                    """), arguments: [account.rawValue, SQLJSON.stringArray(chunk)]) {
+                for row in try Row.fetchAll(db.cached(sql), arguments: [account.rawValue, SQLJSON.stringArray(chunk)]) {
                     let thread = GmailThreadID(row["gmail_thread_id"] as String)
                     let history: Int64 = row["history_id"]
                     out[thread, default: []].append(StoredMessageVersion(
