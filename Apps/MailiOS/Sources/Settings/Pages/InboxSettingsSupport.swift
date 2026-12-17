@@ -80,10 +80,9 @@ struct InboxSettingsFile: FileDocument {
 }
 
 extension View {
-    /// The common look of a settings page: grouped form on the window colour.
+    /// The common look of a settings page: a grouped form with its title inline.
     func inboxSettingsPage(_ title: String, theme: TouchTheme) -> some View {
-        scrollContentBackground(.hidden)
-            .background(theme.window)
+        phoneGroupedForm()
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
     }

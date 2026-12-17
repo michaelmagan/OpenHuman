@@ -118,6 +118,7 @@ struct CalendarSettingsPhonePage: View {
                 Text(CalendarSettingsPhoneText.schedulingNote + " " + CalendarSettingsPhoneText.linkNote)
             }
         }
+        .phoneGroupedForm()
         .navigationTitle("Calendar")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.start() }

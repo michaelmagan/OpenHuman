@@ -85,8 +85,7 @@ struct PrivacySettingsPage: View {
                 Section { Text("Sign in to choose how remote images load.").foregroundStyle(theme.textSecondary) }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Privacy")
         .navigationBarTitleDisplayMode(.inline)
         .task { model.start() }

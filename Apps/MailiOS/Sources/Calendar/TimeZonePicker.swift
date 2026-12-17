@@ -44,8 +44,7 @@ struct TimeZonePicker: View {
             }
         }
         .searchable(text: $query, prompt: "City or time zone")
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

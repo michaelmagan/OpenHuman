@@ -112,8 +112,7 @@ struct InboxImportanceRuleSheet: View {
                 }
                 if let error = model.errorMessage { Section { InboxErrorLine(text: error) } }
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.window)
+            .phoneGroupedForm()
             .navigationTitle(model.draft?.id == nil ? "New rule" : "Edit rule")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

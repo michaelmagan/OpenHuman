@@ -59,7 +59,7 @@ struct FeedbackSheet: View {
             }
             .disabled(model.isBusy)
         }
-        .scrollContentBackground(.hidden)
+        .phoneGroupedForm()
     }
 
     private func makeModel() -> SendFeedbackModel {

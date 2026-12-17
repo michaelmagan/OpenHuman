@@ -41,8 +41,7 @@ struct EventEditorForm: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .environment(\.timeZone, session.zone)
         .environment(\.calendar, form.calendar)
         .task { if session.isNew, form.title.isEmpty { focus = .title } }
@@ -343,8 +342,7 @@ struct EventColourList: View {
                 .accessibilityAddTraits(selection == id ? .isSelected : [])
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Colour")
         .navigationBarTitleDisplayMode(.inline)
     }

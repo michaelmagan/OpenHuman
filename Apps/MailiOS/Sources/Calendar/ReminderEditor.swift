@@ -36,8 +36,7 @@ struct ReminderList: View {
                 Text("Up to five reminders.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Alert")
         .navigationBarTitleDisplayMode(.inline)
     }

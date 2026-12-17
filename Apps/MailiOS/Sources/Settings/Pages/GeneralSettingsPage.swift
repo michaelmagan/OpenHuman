@@ -114,8 +114,7 @@ struct GeneralSettingsPage: View {
                 Section { Text(message).foregroundStyle(theme.textDanger) }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("General")
         .navigationBarTitleDisplayMode(.inline)
         .task { model.start() }

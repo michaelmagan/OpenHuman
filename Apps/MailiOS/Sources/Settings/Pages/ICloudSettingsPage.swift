@@ -65,8 +65,7 @@ struct ICloudSettingsPage: View {
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle(ICloudSettingsModel.pageTitle)
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(ICloudSettingsModel.deleteConfirmTitle, isPresented: $model.confirmingDelete,

@@ -37,8 +37,7 @@ struct CalendarSourcesSheet: View {
                         .frame(minHeight: 44)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.window)
+            .phoneGroupedForm()
             .navigationTitle("Calendars")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

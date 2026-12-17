@@ -85,8 +85,7 @@ struct AdvancedSettingsPage: View {
                 LabeledContent("Build", value: BuildFlavor.name)
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Advanced")
         .navigationBarTitleDisplayMode(.inline)
     }

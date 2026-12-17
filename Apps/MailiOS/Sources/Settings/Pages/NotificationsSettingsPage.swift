@@ -65,8 +65,7 @@ struct NotificationsSettingsPage: View {
                 if model.testSent { Text("Sent.") }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task { model.start() }

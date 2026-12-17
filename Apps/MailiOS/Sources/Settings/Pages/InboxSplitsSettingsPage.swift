@@ -197,8 +197,7 @@ struct InboxSplitEditorSheet: View {
                 }
                 if let error = model.errorMessage { Section { InboxErrorLine(text: error) } }
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.window)
+            .phoneGroupedForm()
             .navigationTitle(model.draft?.id == nil ? "New split" : "Edit split")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -57,8 +57,7 @@ struct InboxSnippetEditorSheet: View {
                     }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.window)
+            .phoneGroupedForm()
             .navigationTitle(draft?.isNew == false ? "Edit snippet" : "New snippet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -52,8 +52,7 @@ struct AppearanceSettingsPage: View {
                 Button("Reset appearance", role: .destructive) { themes.resetPreferences() }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Appearance")
         .navigationBarTitleDisplayMode(.inline)
     }

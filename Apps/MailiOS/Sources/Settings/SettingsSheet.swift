@@ -33,8 +33,7 @@ struct SettingsSheet: View {
                     LabeledContent("Build", value: BuildFlavor.name)
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(theme.window)
+            .phoneGroupedForm()
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: SettingsPage.self) { page in

@@ -37,8 +37,7 @@ struct AccountsSettingsPage: View {
                 liveAccounts
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(theme.window)
+        .phoneGroupedForm()
         .navigationTitle("Accounts")
         .navigationBarTitleDisplayMode(.inline)
         .confirmationDialog(Self.signOutTitle, isPresented: removalShown, titleVisibility: .visible) {
