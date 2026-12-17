@@ -50,6 +50,47 @@ import Testing
         #expect(row["backfill_complete"] as Bool == false)
     }
 
+    @Test func signingInAgainWhileTheRemovalStillRunsIsRefusedAndKeepsTheNextAccount() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        let messages: [MessageUpsert] = (1...4).map {
+            .fixture("m\($0)", thread: "t\($0)", minutes: $0, labels: ["INBOX"])
+        }
+        _ = try store.upsertMessages(messages, account: account, generation: 1)
+        let email = try #require(try store.accounts().first { $0.id == account }?.email)
+
+        // The progress callback runs between chunks while the removal is still under way, so the overlapping sign-in
+        // happens at a fixed point without threads or waiting
+        var overlappingAdd: Result<AccountID, any Error>?
+        var overlappingRemoval: (any Error)?
+        var statusDuringRemoval: String?
+        try store.removeAccountData(account, chunk: 1) { _ in
+            guard overlappingAdd == nil else { return }
+            overlappingAdd = Result { try store.addAccount(email: email, displayName: nil, scopes: ["gmail.modify"]) }
+            do { try store.removeAccountData(account) { _ in } } catch { overlappingRemoval = error }
+            statusDuringRemoval = try? store.read { db in
+                try String.fetchOne(db, sql: "SELECT status FROM accounts WHERE account_id = ?",
+                                    arguments: [account.rawValue])
+            }
+        }
+
+        let addResult = try #require(overlappingAdd)
+        #expect(throws: StoreError.accountRemovalInProgress(account)) { _ = try addResult.get() }
+        #expect((overlappingRemoval as? StoreError) == .accountRemovalInProgress(account))
+        #expect(statusDuringRemoval == "removing", "the refused sign-in did not revive the row")
+        #expect(!store.isRemovalRunning(account))
+        #expect(try store.accounts().isEmpty)
+
+        let again = try store.addAccount(email: email, displayName: nil, scopes: ["gmail.modify"])
+        try store.upsertLabels(OpenHumanStoreTesting.systemLabels, account: again, removeMissing: false)
+        _ = try store.upsertMessages([.fixture("n1", thread: "u1", minutes: 1, labels: ["INBOX"])], account: again,
+                                     generation: 1)
+        let accounts = try store.accounts()
+        #expect(accounts.map(\.id) == [again])
+        #expect(accounts.first?.status == .active)
+        let left = try counts(store)
+        #expect(left.threads == 1 && left.messages == 1, "the new account's mail is kept")
+    }
+
     @Test func signingInAgainToALiveAccountKeepsItsMail() throws {
         let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
         _ = try store.upsertMessages([.fixture("m1", thread: "t1", minutes: 1, labels: ["INBOX"])], account: account,

@@ -319,6 +319,22 @@ extension MailStore {
         return finished
     }
 
+    // The labels Gmail last reported on any of these messages, without the pending local overlay
+    public func serverLabelIDs(account: AccountID, messages ids: [GmailMessageID]) throws -> Set<GmailLabelID> {
+        try read { db in
+            var labels = Set<GmailLabelID>()
+            for id in ids {
+                let stored = try String.fetchOne(db.cached("""
+                    SELECT server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [account.rawValue, id.rawValue]) ?? ""
+                for label in stored.split(separator: ",") where !label.isEmpty {
+                    labels.insert(GmailLabelID(String(label)))
+                }
+            }
+            return labels
+        }
+    }
+
     static func mismatch(_ op: OperationItem, _ outcome: OperationOutcome) -> StoreError {
         .conflict("\(String(describing: outcome).prefix { $0 != "(" }) does not fit a \(op.kind.rawValue) operation")
     }

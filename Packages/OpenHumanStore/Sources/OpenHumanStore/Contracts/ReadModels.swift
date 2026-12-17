@@ -888,6 +888,7 @@ public enum StoreError: Error, Equatable, Sendable {
     case integrity(String)
     case reservedLabel(String)
     case limitExceeded(String)
+    case accountRemovalInProgress(AccountID)
 }
 
 public indirect enum SplitRule: Codable, Hashable, Sendable {

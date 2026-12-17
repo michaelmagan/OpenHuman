@@ -1,22 +1,32 @@
 import Foundation
 import GRDB
 import OpenHumanCore
+import Synchronization
 
 extension MailStore: AccountStoring {
     public func addAccount(email: String, displayName: String?, scopes: [String]) throws -> AccountID {
-        // Why: a removal cut short (quit, crash, full disk) leaves the row 'removing' with half its threads gone and
-        // sync state that says the mailbox is complete. Reviving that row would resume incremental sync over the gap,
-        // so the removal is finished first and the account starts again from a fresh row.
-        if let interrupted = try read({ db in
-            try Int64.fetchOne(db, sql: "SELECT account_id FROM accounts WHERE email = ? AND status = 'removing'",
-                               arguments: [email])
-        }) {
-            try removeAccountData(AccountID(interrupted)) { _ in }
+        let found = try read { db in
+            try Row.fetchOne(db, sql: "SELECT account_id, status FROM accounts WHERE email = ?", arguments: [email])
+        }
+        if let found {
+            let id = AccountID(found["account_id"] as Int64)
+            // Why: the running removal would go on to delete whatever account holds this id when it finishes,
+            // including a fresh account given the same id once the old row is gone
+            if isRemovalRunning(id) { throw StoreError.accountRemovalInProgress(id) }
+            // Why: a removal cut short (quit, crash, full disk) leaves the row 'removing' with half its threads gone
+            // and sync state that says the mailbox is complete. Reviving that row would resume incremental sync over
+            // the gap, so the removal is finished first and the account starts again from a fresh row.
+            if (found["status"] as String) == "removing" {
+                try removeAccountData(id) { _ in }
+            }
         }
         return try write { db in
             let now = nowMillis()
             if let existing = try Int64.fetchOne(db, sql: "SELECT account_id FROM accounts WHERE email = ?",
                                                  arguments: [email]) {
+                if isRemovalRunning(AccountID(existing)) {
+                    throw StoreError.accountRemovalInProgress(AccountID(existing))
+                }
                 try db.execute(sql: """
                     UPDATE accounts SET granted_scopes = ?, status = 'active', updated_at = ?,
                            display_name = COALESCE(?, display_name) WHERE account_id = ?
@@ -95,6 +105,10 @@ extension MailStore: AccountStoring {
     }
 
     func removeAccountData(_ id: AccountID, chunk: Int, progress: (Double) -> Void) throws {
+        let key = removalKey(id)
+        let claimed = Self.removalsRunning.withLock { $0.insert(key).inserted }
+        guard claimed else { throw StoreError.accountRemovalInProgress(id) }
+        defer { _ = Self.removalsRunning.withLock { $0.remove(key) } }
         let total = try read { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM threads WHERE account_id = ?", arguments: [id.rawValue]) ?? 0
         }
@@ -135,6 +149,20 @@ extension MailStore: AccountStoring {
     }
 
     static let removalChunk = 1000
+
+    // Account removals running in this process, keyed by database file and account id, so that every store opened
+    // on the same file sees them
+    private static let removalsRunning = Mutex<Set<String>>([])
+
+    private func removalKey(_ id: AccountID) -> String {
+        let database = bumpsChangeFeed ? location.databaseURL.path : "memory:" + writerID
+        return database + "#" + String(id.rawValue)
+    }
+
+    func isRemovalRunning(_ id: AccountID) -> Bool {
+        let key = removalKey(id)
+        return Self.removalsRunning.withLock { $0.contains(key) }
+    }
 
     private static func seedDefaultSplits(_ db: Database, account: Int64, now: Int64) throws {
         _ = try seedSplit(db, account: account, name: "Important", position: 0, rule: .isImportant, role: "important",

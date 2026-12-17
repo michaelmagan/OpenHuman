@@ -118,6 +118,8 @@ public struct CLIError: Error, Sendable {
         case .reservedLabel:
             return .policy("reserved_label", "OpenHuman schedule labels are reserved. Use snooze, unsnooze or remind.")
         case .limitExceeded: return CLIError("limit_exceeded", "A store limit was reached.", .failure)
+        case .accountRemovalInProgress:
+            return CLIError("removal_in_progress", "That account is still being removed. Try again when it's done.", .busy)
         }
     }
 

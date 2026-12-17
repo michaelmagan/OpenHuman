@@ -237,19 +237,24 @@ public actor OperationDrainer {
         switch op.payload {
         case .sendDraft:
             return op.attempts == 0
-        case let .modifyLabels(_, add, remove, names):
+        case let .modifyLabels(ids, add, remove, names):
             return !(add.map(\.rawValue) == ["INBOX"] && remove.isEmpty && names.isEmpty) && !isMuteRuleOp(add, remove, names)
                 && !(names.isEmpty && BlockIngest.isBlockOp(add: add, remove: remove))
-                && !isSnoozeBookkeeping(add, remove, names)
+                && !isSnoozeBookkeeping(ids, add, remove, names)
         default:
             return true
         }
     }
 
     // Why: a snooze wake (or a clear or tidy of snooze labels) already shows the thread in the Inbox through the
-    // overlay; cancelling it as stale after a rate limit or a reauth pause made the woken thread drop out again
-    private func isSnoozeBookkeeping(_ add: [GmailLabelID], _ remove: [GmailLabelID], _ names: [String]) -> Bool {
+    // overlay; cancelling it as stale after a rate limit or a reauth pause made the woken thread drop out again.
+    // Only while Gmail still shows a snooze label it removes: once another device archived, woke or re-snoozed the
+    // messages, the late wake would put them back in the Inbox over that change.
+    private func isSnoozeBookkeeping(_ ids: [GmailMessageID], _ add: [GmailLabelID], _ remove: [GmailLabelID],
+                                     _ names: [String]) -> Bool {
         guard names.isEmpty, !remove.isEmpty, Set(add.map(\.rawValue)).isSubset(of: ["INBOX", "UNREAD"]) else { return false }
+        guard let carried = try? store.serverLabelIDs(account: account, messages: ids),
+              remove.contains(where: carried.contains) else { return false }
         return remove.allSatisfy { id in
             guard let label = (try? store.label(account: account, key: id.rawValue)) ?? nil else { return false }
             switch ScheduleLabel.parse(label.name) {
