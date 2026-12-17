@@ -62,7 +62,8 @@ import Testing
 
         await h.gmail.failMessage(lagging, with: nil)
         let again = try await fetcher.ensureBody(GmailMessageID(lagging))
-        #expect(again && (try h.message(lagging))?.bodyState == .stored)
+        let laggingState = try h.message(lagging)?.bodyState
+        #expect(again && laggingState == .stored)
     }
 
     @Test func aThreadAnswerDeletesOnlyTheMessagesItHasSeen() async throws {
@@ -78,7 +79,8 @@ import Testing
 
         let stored = try await fetcher.ensureBodies(thread: ref.rowID)
 
-        #expect(stored == 1 && (try h.message(second))?.bodyState == .stored)
+        let secondState = try h.message(second)?.bodyState
+        #expect(stored == 1 && secondState == .stored)
         #expect(try h.message(first) == nil, "older than the answer's history: deleted")
         #expect(try h.message(third) != nil, "newer than the answer's history: it may not have seen it yet")
         try await h.syncer.sync(reason: "poll")
@@ -117,7 +119,8 @@ import Testing
 
         let stored = try await fetcher.ensureBodies(thread: ref.rowID)
 
-        #expect(stored == 1 && (try h.message(reply))?.bodyState == .stored)
+        let replyState = try h.message(reply)?.bodyState
+        #expect(stored == 1 && replyState == .stored)
         #expect(try h.message(moved) != nil, "its old thread lacks it, but Gmail still has it")
 
         let checked = try await BodyFetcher.deleteIfProvenGone([GmailMessageID(moved)], account: h.account,
