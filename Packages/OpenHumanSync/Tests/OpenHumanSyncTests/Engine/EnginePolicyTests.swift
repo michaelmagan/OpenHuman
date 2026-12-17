@@ -12,6 +12,16 @@ import Testing
         .sendMessage, .insertMessage, .createDraft, .updateDraft, .deleteDraft, .sendDraft,
     ]
 
+    @Test func returnsAreNeverSwitchedOff() throws {
+        let store = try MailStore.openInMemoryForTesting()
+        try store.setSetting(.schedulerSnoozeEnabled, false, scope: .global)
+        try store.setSetting(.schedulerRemindersEnabled, false, scope: .global)
+        try store.setSetting(.schedulerSendLaterEnabled, false, scope: .global)
+        #expect(EnginePolicy.isEnabled(.snooze, in: store))
+        #expect(EnginePolicy.isEnabled(.reminder, in: store))
+        #expect(!EnginePolicy.isEnabled(.sendLater, in: store))
+    }
+
     @Test func theRoleAndGrantTablesMatchTheSpec() {
         func account(_ scopes: [String], _ status: AccountStatus = .active) -> AccountItem {
             AccountItem(id: AccountID(1), email: "me@example.com", position: 0, status: status, sendAs: [],

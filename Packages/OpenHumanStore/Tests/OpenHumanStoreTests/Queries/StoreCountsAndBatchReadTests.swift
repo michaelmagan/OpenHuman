@@ -358,7 +358,7 @@ private func explainPlan(_ store: MailStore, _ sql: String) throws -> String {
         _ = try store.apply(.markUnread([pendingRef]), origin: .app)
         let remindedRef = try #require(try store.thread(account: account, gmailThreadID: GmailThreadID("t-rec-6")))
         let fireAt = Date(timeIntervalSince1970: 1_800_000_000)
-        _ = try store.apply(.setReminder(remindedRef, dueAt: fireAt, condition: .always), origin: .app)
+        _ = try store.write { db in try ReminderMutations.set(remindedRef, dueAt: fireAt, condition: .always, in: db) }
         let active = try #require(try store.activeReminders(account: account, limit: 1).first)
         _ = try store.fireReminder(active.reminder.id, now: fireAt, satisfied: false)
 
@@ -479,7 +479,7 @@ private func explainPlan(_ store: MailStore, _ sql: String) throws -> String {
         // Fire a local reminder on t-local-rem so both local and Superhuman reminder-return paths are exercised in one page.
         let localRef = try #require(try store.thread(account: account, gmailThreadID: GmailThreadID("t-local-rem")))
         let fireAt = Date(timeIntervalSince1970: 1_800_000_000)
-        _ = try store.apply(.setReminder(localRef, dueAt: fireAt, condition: .always), origin: .app)
+        _ = try store.write { db in try ReminderMutations.set(localRef, dueAt: fireAt, condition: .always, in: db) }
         let reminder = try #require(try store.activeReminders(account: account, limit: 1).first)
         _ = try store.fireReminder(reminder.reminder.id, now: fireAt, satisfied: false)
 

@@ -54,9 +54,9 @@ import Testing
         let snoozed = try f.snoozeRow("t1")
         #expect(snoozed == nil)
 
-        #expect(throws: StoreError.self) {
-            _ = try f.store.apply(.setReminder(stale, dueAt: Date().addingTimeInterval(3_600), condition: .always), origin: .app)
-        }
+        let remind = try f.store.apply(.setReminder(stale, dueAt: Date().addingTimeInterval(3_600), condition: .always),
+                                       origin: .app)
+        #expect(remind.operationIDs.isEmpty)
         let reminders = try f.reminders("t1")
         #expect(reminders.isEmpty)
 

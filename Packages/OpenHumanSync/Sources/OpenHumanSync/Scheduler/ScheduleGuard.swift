@@ -89,7 +89,7 @@ struct ScheduleGuard: Sendable {
         for message in thread.messages ?? [] {
             for id in message.labelIds ?? [] {
                 guard let name = nameByID[id] else { return .stop("unknown label on thread") }
-                guard case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .snoozed else { continue }
+                guard case let .schedule(label) = ScheduleLabel.parse(name), label.isReminder else { continue }
                 stamps[id] = label
                 carriers[id, default: []].append(message.id)
             }
@@ -103,6 +103,43 @@ struct ScheduleGuard: Sendable {
             for message in carriers[id] ?? [] where seen.insert(message).inserted { messageIDs.append(GmailMessageID(message)) }
         }
         return .confirmed(labels: chosen.sorted().map(\.name), messageIDs: messageIDs)
+    }
+
+    struct LiveMessage: Equatable, Sendable {
+        var id: String
+        var internalDate: Int64
+        var labels: Set<String>
+    }
+
+    enum ReminderCheck: Equatable {
+        case confirmed([LiveMessage])
+        case stop(String)
+    }
+
+    /// Reads the thread from Gmail and confirms the reminder `expected` (exact label name) is still on it. A label
+    /// id this device does not know (a stamp another device just created) refreshes the label list once.
+    func confirmReminder(_ ref: ThreadRef, expected: String) async throws -> ReminderCheck {
+        let thread: GmailThread
+        do {
+            thread = try await context.api.getThread(id: ref.gmailThreadID.rawValue, format: .minimal,
+                                                     metadataHeaders: [], priority: .sync)
+        } catch GmailError.notFound {
+            return .stop("thread gone")
+        }
+        let messages = thread.messages ?? []
+        let ids = Set(messages.flatMap { $0.labelIds ?? [] })
+        var nameByID = try Self.labelNamesByID(context)
+        if !ids.isSubset(of: nameByID.keys) {
+            try await context.syncer.refreshLabels()
+            nameByID = try Self.labelNamesByID(context)
+            guard ids.isSubset(of: nameByID.keys) else { return .stop("unknown label on thread") }
+        }
+        let live = messages.map { m in
+            LiveMessage(id: m.id, internalDate: m.internalDate.flatMap { Int64($0) } ?? 0,
+                        labels: Set((m.labelIds ?? []).compactMap { nameByID[$0] }))
+        }
+        guard live.contains(where: { $0.labels.contains(expected) }) else { return .stop("reminder changed elsewhere") }
+        return .confirmed(live)
     }
 
     enum SendCheck: Equatable { case proceed, stop(String), needsAttention(String) }

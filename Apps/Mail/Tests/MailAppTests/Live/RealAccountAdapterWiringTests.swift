@@ -40,7 +40,8 @@ struct RealAccountAdapterWiringTests {
 
         let item = try #require(try store.threadPage(view: .system(session.account, .inbox), after: nil, limit: 1).items.first)
         let thread = MailStoreAdapter.threadKey(item.ref)
-        let due = Date().addingTimeInterval(3_600)
+        // Why: reminders are held in minute-precision Gmail labels, so the due time is on a minute
+        let due = ScheduleStamp.floorToMinute(Date().addingTimeInterval(3_600))
         _ = try await #require(environment.commands).apply(.setReminder(thread, dueAt: due, kind: .always))
         await eventually("the reminder's local notification", timeout: .seconds(30)) {
             notifier.pending.contains { $0.identifier.hasPrefix(ReminderNotificationMirror.prefix) }

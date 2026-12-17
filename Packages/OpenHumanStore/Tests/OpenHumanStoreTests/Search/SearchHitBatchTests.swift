@@ -38,7 +38,7 @@ import Testing
         let store = fixture.store
         let news = try #require(try store.thread(account: fixture.account, gmailThreadID: GmailThreadID("t-news")))
         let firedAt = searchTestNow.addingTimeInterval(86_400)
-        _ = try store.apply(.setReminder(news, dueAt: firedAt, condition: .always), origin: .app)
+        _ = try store.write { db in try ReminderMutations.set(news, dueAt: firedAt, condition: .always, in: db) }
         let reminder = try #require(try store.activeReminders(account: fixture.account, limit: 1).first)
         let receipt = try #require(try store.fireReminder(reminder.reminder.id, now: firedAt, satisfied: false))
         try #require(!receipt.operationIDs.isEmpty)
