@@ -72,7 +72,7 @@ extension ComposeManager {
         }
         if warnsBeforeSending(session, .send) { return }
         if await asksSendConfirmation(session, .send) { return }
-        // Why: sending replaces the draft's schedule; an Undo then leaves a plain draft, and says so
+        // Why: an Undo of this send leaves a plain draft without the schedule, and says so
         let wasScheduled = session.sendAt != nil
         // Why: the forced save comes first, before any other wait, so a pending autosave is cancelled rather than run
         guard await session.save(force: true), let key = session.draftKey else {
@@ -769,7 +769,10 @@ extension ComposeManager {
         hide(session)
         session.stopObserving()
         let wasPendingReview = session.review == .pending
-        pendingDiscards[session.id] = PendingDiscard(session: session, wasPendingReview: wasPendingReview, hold: hold)
+        let parking = session.canPersist && session.sendAt != nil ? parkSchedules(of: session.draftKey.map { [$0] } ?? [])
+                                                                  : nil
+        pendingDiscards[session.id] = PendingDiscard(session: session, wasPendingReview: wasPendingReview, hold: hold,
+                                                     parking: parking)
         if wasPendingReview, let key = session.draftKey, let commands = environment.commands, session.canPersist {
             track(Task { try? await commands.setReviewState(key, .rejected) })
         }
@@ -789,6 +792,7 @@ extension ComposeManager {
         guard let pending = pendingDiscards.removeValue(forKey: id) else { return }
         defer { releaseDraft(pending.hold) }
         let session = pending.session
+        let parked = await pending.parking?.value ?? []
         await session.settle()
         session.expectsDraftGone = true
         guard session.canPersist, let key = session.draftKey, let commands = environment.commands else { return }
@@ -800,6 +804,7 @@ extension ComposeManager {
         } catch {
             discardedHere.remove(key)
             if pending.wasPendingReview { try? await commands.setReviewState(key, .pending) }
+            _ = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             bringBack(session, String(localized: "Couldn't discard the draft. \(detail)"))
             return
@@ -822,6 +827,11 @@ extension ComposeManager {
         reopen(pending.session)
         // Released after the reopened composer has claimed the draft again
         releaseDraft(pending.hold)
+        guard let parking = pending.parking else { return }
+        let (passed, failed) = await restoreParked(await parking.value)
+        if let notice = Self.unparkedNotice(passed: passed, failed: failed, deleted: false) {
+            pending.session.notice = notice
+        }
     }
 
     public func prepareForQuit() async {

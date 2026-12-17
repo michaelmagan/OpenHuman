@@ -42,7 +42,15 @@ extension ComposeManager {
             await self?.finishDeletingDrafts(id)
         }
         track(task)
-        track(holdScheduledDrafts(in: threads, pending: id))
+        let finding = holdScheduledDrafts(in: threads, pending: id)
+        let composed = affected.filter { $0.canPersist && $0.sendAt != nil }.compactMap(\.draftKey)
+        let parking = Task { [weak self] () -> [ParkedSchedule] in
+            let found = await finding.value
+            guard let self, let unscheduling = self.parkSchedules(of: composed + found) else { return [] }
+            return await unscheduling.value
+        }
+        parkedSchedules[id] = parking
+        track(Task { _ = await parking.value })
         return task
     }
 
@@ -55,10 +63,10 @@ extension ComposeManager {
 
     // Why: a scheduled draft of these conversations that no composer has open would still be sent if it came due
     // inside the window, after the person deleted it. Each is claimed until the delete is stored or undone
-    private func holdScheduledDrafts(in threads: [ThreadKey], pending id: UUID) -> Task<Void, Never> {
+    private func holdScheduledDrafts(in threads: [ThreadKey], pending id: UUID) -> Task<[DraftKey], Never> {
         let data = environment.data
         let accounts = Set(threads.map(\.account))
-        return Task { [weak self] in
+        return Task { [weak self] () -> [DraftKey] in
             var found: [DraftKey] = []
             for account in accounts {
                 let rows = await Self.first(data.drafts(account, review: false)) ?? []
@@ -67,18 +75,21 @@ extension ComposeManager {
                         && row.thread.map { filed in threads.contains { Self.sameConversation(filed, $0) } } == true
                 }.map(\.id)
             }
-            guard let self, self.pendingThreadDiscards[id] != nil else { return }
+            // Undone or stored already: nothing is held, and no schedule is taken off
+            guard let self, self.pendingThreadDiscards[id] != nil else { return [] }
             self.pendingThreadDiscards[id]?.scheduledDrafts = found
             let held = Set(self.pendingThreadDiscards[id]?.holds ?? [])
             for key in found where !held.contains(key) {
                 if let hold = self.holdDraft(key) { self.pendingThreadDiscards[id]?.holds.append(hold) }
             }
+            return found
         }
     }
 
     func finishDeletingDrafts(_ id: UUID) async {
         guard let pending = pendingThreadDiscards.removeValue(forKey: id) else { return }
         defer { for key in pending.holds { releaseDraft(key) } }
+        let parked = await parkedSchedules.removeValue(forKey: id)?.value ?? []
         for session in pending.sessions {
             await session.settle()
             session.expectsDraftGone = true
@@ -95,6 +106,7 @@ extension ComposeManager {
             discardedHere.subtract(deleting)
             pending.restore()
             for session in pending.sessions { reopen(session) }
+            _ = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             environment.notices.post(String(localized: "Couldn't delete the draft. \(detail)"), style: .error)
             return
@@ -122,5 +134,6 @@ extension ComposeManager {
         pending.restore()
         for session in pending.sessions { reopen(session) }
         for key in pending.holds { releaseDraft(key) }
+        unpark(parkedSchedules.removeValue(forKey: id), deleted: true)
     }
 }

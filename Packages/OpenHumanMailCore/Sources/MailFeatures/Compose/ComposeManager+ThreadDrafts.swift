@@ -63,6 +63,7 @@ extension ComposeManager {
         let id = UUID()
         discardingDrafts.insert(key)
         pendingDraftDiscards[id] = key
+        if draft.status == .scheduled, let parking = parkSchedules(of: [key]) { parkedSchedules[id] = parking }
         push("Discarded draft", .discardStoredDraft(batch: id),
              expiresAt: undoDeadline(after: NoticeCenter.seconds(timing.discardWindow)),
              threads: draft.thread.map { [$0] } ?? [])
@@ -77,9 +78,11 @@ extension ComposeManager {
 
     func finishDiscardingDraft(_ id: UUID) async {
         guard let key = pendingDraftDiscards.removeValue(forKey: id) else { return }
+        let parked = await parkedSchedules.removeValue(forKey: id)?.value ?? []
         // Why: opened in a composer meanwhile (from Drafts or a link); what is open there is not thrown away
         guard !draftKeysInUse.contains(key), let commands = environment.commands else {
             discardingDrafts.remove(key)
+            _ = await restoreParked(parked)
             return
         }
         discardedHere.insert(key)
@@ -90,6 +93,7 @@ extension ComposeManager {
         } catch {
             discardedHere.remove(key)
             discardingDrafts.remove(key)
+            _ = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             environment.notices.post(String(localized: "Couldn't discard the draft. \(detail)"), style: .error)
             return
@@ -102,5 +106,17 @@ extension ComposeManager {
     func undoDiscardingDraft(_ id: UUID) {
         guard let key = pendingDraftDiscards.removeValue(forKey: id) else { return }
         discardingDrafts.remove(key)
+        unpark(parkedSchedules.removeValue(forKey: id), deleted: false)
+    }
+
+    // Undo of a Discard or Delete: the schedules it took off go back once taken off, and what could not is said
+    func unpark(_ parking: Task<[ParkedSchedule], Never>?, deleted: Bool) {
+        guard let parking else { return }
+        track(Task { [weak self] in
+            let parked = await parking.value
+            guard let self else { return }
+            let (passed, failed) = await self.restoreParked(parked)
+            self.postUnparkedNotice(passed: passed, failed: failed, deleted: deleted)
+        })
     }
 }

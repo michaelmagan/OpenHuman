@@ -48,6 +48,9 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
     @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
     @ObservationIgnored var pendingDraftDiscards: [UUID: DraftKey] = [:]
+    // Schedules taken off for a Discard in a conversation or a Delete in Drafts, by its pending id, until it is
+    // stored or undone
+    @ObservationIgnored var parkedSchedules: [UUID: Task<[ParkedSchedule], Never>] = [:]
     @ObservationIgnored var scheduled: [UUID: ComposeSession] = [:]
     @ObservationIgnored var pendingSendConditions: [UUID: SendLaterCondition] = [:]
     @ObservationIgnored var archivedBySend: [DraftKey: ArchivedBySend] = [:]
@@ -515,7 +518,7 @@ public final class ComposeManager: ActionPresenting {
 struct HeldSend {
     let session: ComposeSession
     let token: SendToken
-    // The draft had a send time when Send was pressed; the send replaced it
+    // The draft had a send time when Send was pressed; an Undo of the send takes it off
     var wasScheduled = false
     var watcher = UUID()
 }
@@ -527,4 +530,6 @@ struct PendingDiscard {
     var hold: DraftKey?
     // Its "Discarded draft" undo entry, withdrawn if the discard gives way to a send already going out
     var undoEntry: UndoCoordinator.Entry.ID?
+    // The schedule taken off for the window, which Undo puts back
+    var parking: Task<[ParkedSchedule], Never>?
 }

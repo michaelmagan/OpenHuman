@@ -15,18 +15,41 @@ struct SendLaterRunner: ScheduleRunner {
     static let heldOpenReason = "scheduled time passed while its draft was open"
     private let log = Log(.scheduler)
     private let isDraftBeingEdited: @Sendable (DraftID) -> Bool
-    private let holds = EditingHolds()
-    // Why: what kept a due draft from going out (an open composer, a Discard or Delete still in its undo window, the
-    // held-open limit) lives in memory and is gone after a crash, a quit or a rebuilt runtime. A draft that was already
-    // due when this runner started may be one of those, so it is flagged for the person instead of sent with no undo.
-    // Nil for a runner that sends due drafts whenever it started, as a background refresh's one-off pass does
-    private let startedAt: Date?
+    private let holds: EditingHolds
 
-    init(_ context: RunnerContext, startedAt: Date? = nil,
-         isDraftBeingEdited: @escaping @Sendable (DraftID) -> Bool = { _ in false }) {
+    init(_ context: RunnerContext, isDraftBeingEdited: @escaping @Sendable (DraftID) -> Bool = { _ in false }) {
         self.context = context
-        self.startedAt = startedAt
         self.isDraftBeingEdited = isDraftBeingEdited
+        holds = Self.persistedHolds(context)
+    }
+
+    // Where each announced hold is kept, so `heldOpenLimit` still counts from the first notice after a relaunch or a
+    // rebuilt runtime instead of starting again
+    static let heldOpenKey = SettingKey<[String: EditingHolds.Announcement]>(
+        name: "send_later.held_open", defaultValue: [:], isSafetyKey: false)
+
+    // A hold whose send time is this far past is of no more use: `localVerdict` flags the draft as missed by then
+    static func isCurrent(_ held: EditingHolds.Announcement, now: Date) -> Bool {
+        now.timeIntervalSince(held.sendAt) < missedAfter.timeInterval + heldOpenLimit.timeInterval
+    }
+
+    private static func persistedHolds(_ context: RunnerContext) -> EditingHolds {
+        let store = context.store
+        let scope = SettingScope.account(context.account)
+        let now = context.clock.now
+        let stored = (try? store.setting(heldOpenKey, scope: scope)) ?? [:]
+        var announced: [DraftID: EditingHolds.Announcement] = [:]
+        for (id, held) in stored where isCurrent(held, now: now) { announced[DraftID(id)] = held }
+        let log = Log(.scheduler)
+        return EditingHolds(announced: announced) { id, held, now in
+            do {
+                var saved = try store.setting(Self.heldOpenKey, scope: scope).filter { Self.isCurrent($0.value, now: now) }
+                saved[id.rawValue] = held
+                try store.setSetting(Self.heldOpenKey, saved, scope: scope)
+            } catch {
+                log.notice("scheduled send \(id.rawValue): its held-open notice time was not stored")
+            }
+        }
     }
 
     var kind: ScheduleKind { .sendLater }
@@ -50,10 +73,10 @@ struct SendLaterRunner: ScheduleRunner {
         let due = try store.dueItems(account: account, now: cutoff).scheduledSendsDue
         holds.keep(only: Set(due.map(\.id)))
         for draft in due {
-            let local = Self.localVerdict(draft, now: now) ?? startVerdict(draft)
+            let local = Self.localVerdict(draft, now: now)
             if let reason = local ?? heldOpenVerdict(draft, now: now) {
                 holds.release(draft.id)
-                holds.forget(draft.id)
+                holds.forget(draft.id, now: now)
                 try store.markScheduledSendNeedsAttention(draft.id, reason: reason)
                 log.notice("account \(account.rawValue): scheduled send \(draft.id.rawValue) needs attention (\(reason))")
                 context.emit(local == nil ? .scheduledSendHeldOpenExpired(draft.id) : .scheduledSendNeedsConfirmation(draft.id))
@@ -79,8 +102,7 @@ struct SendLaterRunner: ScheduleRunner {
         }
         for id in candidates {
             attempts: for _ in 0..<Self.attemptsPerDraft {
-                guard let draft = try currentDue(id), Self.localVerdict(draft, now: now) == nil,
-                      startVerdict(draft) == nil else { break }
+                guard let draft = try currentDue(id), Self.localVerdict(draft, now: now) == nil else { break }
                 switch try await guardian.confirmScheduledSend(draft) {
                 case .proceed:
                     break
@@ -111,7 +133,7 @@ struct SendLaterRunner: ScheduleRunner {
                 guard !heldForEditing(draft, now: now), heldOpenVerdict(draft, now: now) == nil,
                       let sendAt = draft.sendAt else { break attempts }
                 holds.release(id)
-                holds.forget(id)
+                holds.forget(id, now: now)
                 do {
                     // The store re-reads the row: a reschedule, cancel or discard since `currentDue` wins
                     _ = try store.sendScheduled(id, dueAt: sendAt, now: now)
@@ -139,7 +161,7 @@ struct SendLaterRunner: ScheduleRunner {
             // being offline, must not be flagged later as held open
             if let sendAt = draft.sendAt, let heldAt = holds.announced(draft.id, sendAt: sendAt),
                now.timeIntervalSince(heldAt) < Self.heldOpenLimit.timeInterval {
-                holds.forget(draft.id)
+                holds.forget(draft.id, now: now)
             }
             return false
         }
@@ -164,18 +186,9 @@ struct SendLaterRunner: ScheduleRunner {
         return Self.heldOpenReason
     }
 
-    // Due before this runner started: it came due while Mail was not running here, or while its claims were lost
-    private func startVerdict(_ draft: DraftListItem) -> String? {
-        guard let startedAt, let sendAt = draft.sendAt, sendAt < startedAt else { return nil }
-        return Self.missedReason
-    }
-
-    // Stored as "scheduled time passed while Mail was closed"
-    static let missedReason = "missed"
-
     static func localVerdict(_ draft: DraftListItem, now: Date) -> String? {
         guard draft.origin == .user || draft.reviewState == .approved else { return "needs review" }
-        if let sendAt = draft.sendAt, now.timeIntervalSince(sendAt) >= missedAfter.timeInterval { return missedReason }
+        if let sendAt = draft.sendAt, now.timeIntervalSince(sendAt) >= missedAfter.timeInterval { return "missed" }
         return nil
     }
 }
@@ -185,15 +198,30 @@ struct SendLaterRunner: ScheduleRunner {
 // still known as held open when it next comes up, and announced as new only once per send time. Forgotten when the
 // hold ends within its limit
 final class EditingHolds: Sendable {
+    struct Announcement: Codable, Sendable, Equatable {
+        var sendAt: Date
+        var at: Date
+    }
+
     private let entries = Mutex<[DraftID: (version: Int, since: Date)]>([:])
-    private let announcements = Mutex<[DraftID: (sendAt: Date, at: Date)]>([:])
+    private let announcements: Mutex<[DraftID: Announcement]>
+    // Called outside the lock when an announcement starts (with it) or is forgotten (with nil)
+    private let persist: @Sendable (DraftID, Announcement?, Date) -> Void
+
+    init(announced: [DraftID: Announcement] = [:],
+         persist: @escaping @Sendable (DraftID, Announcement?, Date) -> Void = { _, _, _ in }) {
+        announcements = Mutex(announced)
+        self.persist = persist
+    }
 
     func announce(_ id: DraftID, sendAt: Date, now: Date) -> Bool {
-        announcements.withLock { held in
+        let first = announcements.withLock { held -> Bool in
             guard held[id]?.sendAt != sendAt else { return false }
-            held[id] = (sendAt, now)
+            held[id] = Announcement(sendAt: sendAt, at: now)
             return true
         }
+        if first { persist(id, Announcement(sendAt: sendAt, at: now), now) }
+        return first
     }
 
     // When the hold of this send time was announced, if it was
@@ -201,7 +229,10 @@ final class EditingHolds: Sendable {
         announcements.withLock { held in held[id].flatMap { $0.sendAt == sendAt ? $0.at : nil } }
     }
 
-    func forget(_ id: DraftID) { announcements.withLock { _ = $0.removeValue(forKey: id) } }
+    func forget(_ id: DraftID, now: Date) {
+        let removed = announcements.withLock { $0.removeValue(forKey: id) }
+        if removed != nil { persist(id, nil, now) }
+    }
 
     func note(_ id: DraftID, version: Int, now: Date) -> Date {
         entries.withLock { held in

@@ -95,12 +95,35 @@ extension ComposeManager {
     /// replaces its schedule, so the reminder comes back to the composer: it goes with this send, and an Undo leaves it
     /// chosen on the plain draft instead of dropping it.
     func adoptScheduledReminder(of session: ComposeSession, draft key: DraftKey) async {
-        guard session.pendingReminder == nil, let settings = environment.settings else { return }
+        guard session.pendingReminder == nil, let intent = await scheduledReminder(of: key),
+              session.pendingReminder == nil else { return }
+        session.pendingReminder = ComposeSession.PendingReminder(dueAt: intent.dueAt, kind: intent.kind)
+    }
+
+    /// The reminder chosen with the draft's schedule, waiting in the stored intents for that send.
+    func scheduledReminder(of key: DraftKey) async -> PendingSendReminder? {
+        guard let settings = environment.settings else { return nil }
         await sendReminderUpdate?.value
         let list = (try? await settings.get(ComposeSettings.pendingSendReminders)) ?? []
-        guard session.pendingReminder == nil,
-              let intent = list.last(where: { $0.draft == key && $0.sendAt != nil }) else { return }
-        session.pendingReminder = ComposeSession.PendingReminder(dueAt: intent.dueAt, kind: intent.kind)
+        return list.last { $0.draft == key && $0.sendAt != nil }
+    }
+
+    /// Keeps a reminder chosen with a schedule waiting for that schedule again, once it is back at `sendAt`.
+    func restoreScheduledReminder(_ reminder: PendingSendReminder, sendAt: Date) {
+        let intent = PendingSendReminder(draft: reminder.draft, thread: reminder.thread, dueAt: reminder.dueAt,
+                                         kind: reminder.kind, sendAt: sendAt)
+        sendReminderDrafts.insert(intent.draft)
+        updatePendingSendReminders { list in list.filter { $0.draft != intent.draft } + [intent] }
+        _ = follow(intent)
+    }
+
+    /// Stores a reminder chosen with a schedule for a send of that draft now instead, which starts it once sent.
+    func rememberReminderForSendNow(_ reminder: PendingSendReminder) -> PendingSendReminder {
+        let intent = PendingSendReminder(draft: reminder.draft, thread: reminder.thread, dueAt: reminder.dueAt,
+                                         kind: reminder.kind)
+        sendReminderDrafts.insert(intent.draft)
+        updatePendingSendReminders { list in list.filter { $0.draft != intent.draft } + [intent] }
+        return intent
     }
 
     private func scheduledTime(of key: DraftKey) -> Date? {
@@ -142,7 +165,12 @@ extension ComposeManager {
                         if let at = row?.sendAt { sendAt = at }
                         continue
                     case .editing?, .failed?, .scheduled?, .discarded?:
-                        if waitsForSchedule, !(await self.isPending(intent)) { return }
+                        if waitsForSchedule {
+                            // Why: only this schedule's intent goes; one stored meanwhile for a send now stays
+                            guard await self.isPending(intent) else { return }
+                            self.updatePendingSendReminders { list in list.filter { $0 != intent } }
+                            return
+                        }
                         self.forgetSendReminder(intent.draft)
                         return
                     }

@@ -70,9 +70,7 @@ import Testing
         let notice = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Scheduled message to ") })
         await f.env.notices.activate(notice.id)
         await soon { f.compose.heldSendCount == 1 }
-        let going = await f.draftRow(draft.id)
-        #expect(going?.status == .sending)
-        #expect(going?.sendAt == nil, "the send replaced the schedule")
+        #expect(await f.draftRow(draft.id)?.status == .sending)
 
         #expect(await f.run(.undo))
         await soon { f.compose.windowSession === session && session.isOpen }
@@ -176,20 +174,22 @@ import Testing
         #expect(!undoTitles.contains { $0.hasPrefix("Send later canceled") }, "no Undo that would schedule it again")
     }
 
-    @Test func sendNowRefusesAScheduledDraftWhoseDiscardIsInItsWindow() async throws {
+    @Test func sendNowFindsNothingScheduledWhileADiscardIsInItsWindow() async throws {
         let answers = SendNowAnswers(true)
         let (f, _) = fixture(platform: answers.platform)
         await f.loaded()
         let draft = try await scheduledDraft(f)
         let thread = try #require(draft.thread)
         let session = try await openDocked(f, draft)
+        await soon { session.sendAt != nil }
         #expect(await f.run(.discardDraft, in: session))
         await f.toast("Discarded draft")
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
 
         #expect(await f.compose.sendScheduledNow(in: thread) == nil)
         #expect(answers.asked.isEmpty, "refused before asking")
-        #expect(f.postedToasts.contains { $0.hasPrefix("Not sent: Being discarded") })
-        #expect(!f.recorder.calls.contains("send") && !f.recorder.calls.contains("cancelScheduledSend"))
+        #expect(f.postedToasts.contains { $0.hasPrefix("Nothing is scheduled") })
+        #expect(!f.recorder.calls.contains("send"))
 
         f.discardGate.release()
         await soon { f.recorder.calls.contains("discardDraft") }
@@ -197,6 +197,107 @@ import Testing
         #expect(await f.draftRow(draft.id) == nil)
         #expect(!f.postedToasts.contains { $0.hasPrefix("Couldn't discard") })
         #expect(f.store.sentMessages.isEmpty)
+    }
+
+    // The schedule comes off in the store when the discard's window opens. A crash inside the window loses the
+    // in-memory hold, and the fake's scheduler, which ignores that hold, stands in for the next launch
+    @Test func aCrashInsideADiscardsWindowLeavesAPlainDraftThatNothingSends() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let sendAt = try #require(draft.sendAt)
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) && session.sendAt != nil }
+        #expect(await f.run(.discardDraft, in: session))
+        await f.toast("Discarded draft")
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
+
+        let parked = try #require(await f.draftRow(draft.id))
+        #expect(parked.status == .editing && parked.sendAt == nil)
+        #expect(parked.fields.subject == draft.fields.subject, "the text is kept")
+        let report = f.store.runSchedulers(now: sendAt.addingTimeInterval(3_600))
+        #expect(!report.sent.contains(draft.id))
+        #expect(!f.store.sentMessages.contains { $0.draft == draft.id })
+        #expect(sendCalls(f) == 0)
+
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(await f.draftRow(draft.id) == nil)
+    }
+
+    @Test func undoingADiscardPutsAScheduleThatIsStillAheadBack() async throws {
+        let (f, registry) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+        let sendAt = try #require(draft.sendAt)
+        let chosen = PendingSendReminder(draft: draft.id, thread: thread, dueAt: sendAt.addingTimeInterval(3 * 86_400),
+                                         kind: .ifNoReply, sendAt: sendAt)
+        try await f.store.set(ComposeSettings.pendingSendReminders, [chosen])
+        let session = try await openDocked(f, draft)
+        await soon { registry.isOpen(draft.id) && session.sendAt != nil }
+        #expect(await f.run(.discardDraft, in: session))
+        await f.toast("Discarded draft")
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
+        #expect(await f.draftRow(draft.id)?.status == .editing)
+
+        #expect(await f.run(.undo))
+        await soon { session.isOpen }
+        await eventuallyAsync { await f.draftRow(draft.id)?.status == .scheduled }
+        let back = try #require(await f.draftRow(draft.id))
+        #expect(back.sendAt == sendAt)
+        #expect(session.notice == nil)
+        await eventuallyAsync { await pendingReminders(f).contains { $0.draft == draft.id && $0.sendAt == sendAt } }
+
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(await f.draftRow(draft.id)?.status == .scheduled, "the discard's window ended without discarding it")
+        #expect(f.store.sentMessages.isEmpty)
+    }
+
+    @Test func undoingADeleteInDraftsPutsAScheduleThatIsStillAheadBack() async throws {
+        let (f, _) = fixture()
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+        let sendAt = try #require(draft.sendAt)
+        f.compose.deleteDrafts(in: [thread], applyLocally: { {} })
+        await f.toast("Deleted draft")
+        await soon { f.recorder.calls.contains("cancelScheduledSend") }
+        let parked = await f.draftRow(draft.id)
+        #expect(parked?.status == .editing && parked?.sendAt == nil)
+        #expect(!f.store.runSchedulers(now: sendAt.addingTimeInterval(60)).sent.contains(draft.id))
+
+        #expect(await f.run(.undo))
+        await eventuallyAsync { await f.draftRow(draft.id)?.status == .scheduled }
+        #expect(await f.draftRow(draft.id)?.sendAt == sendAt)
+        f.discardGate.release()
+        await f.compose.settle()
+        #expect(await f.draftRow(draft.id)?.status == .scheduled)
+    }
+
+    @Test func aReminderChosenWithTheScheduleGoesWithSendScheduledNow() async throws {
+        let answers = SendNowAnswers(true)
+        let (f, _) = fixture(platform: answers.platform)
+        await f.loaded()
+        let draft = try await scheduledDraft(f)
+        let thread = try #require(draft.thread)
+        let reminderDue = fixedNow.addingTimeInterval(5 * 86_400)
+        let chosen = PendingSendReminder(draft: draft.id, thread: thread, dueAt: reminderDue, kind: .ifNoReply,
+                                         sendAt: draft.sendAt)
+        try await f.store.set(ComposeSettings.pendingSendReminders, [chosen])
+
+        let start = await f.compose.sendScheduledNow(in: thread)
+        #expect(start?.batch != nil)
+        let waiting = await pendingReminders(f)
+        #expect(waiting.contains { $0.draft == draft.id && $0.sendAt == nil && $0.dueAt == reminderDue },
+                "the reminder now waits for this send")
+        f.heldGate.release()
+        f.store.completeHeldSends()
+        await f.compose.settle()
+        #expect(f.store.sentMessages.map(\.draft) == [draft.id])
+        await eventuallyAsync { await reminder(f, thread)?.dueAt == reminderDue }
+        await eventuallyAsync { await pendingReminders(f).isEmpty }
     }
 
     @Test func batchSendSkipsADraftWhoseDeleteIsInItsWindow() async throws {
