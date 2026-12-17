@@ -91,7 +91,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.read(indexNames) == v3Indexes)
         #expect(try again.read(facts) == before)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3"])
+        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4"])
         #expect(try again.accounts().map(\.email).sorted() == ["user0@example.com", "user1@example.com"])
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")

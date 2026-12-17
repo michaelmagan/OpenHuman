@@ -111,6 +111,8 @@ extension MailStore {
                     let uuid: String = row["draft_uuid"]
                     if let tid: Int64 = row["tid"] { tids.insert(tid) }
                     if (row["local_version"] as Int) > (row["synced_version"] as Int) {
+                        // A row whose only unsynced change is its schedule was most likely sent or deleted elsewhere
+                        if case .kept = try GoneDrafts.settle(try DraftRow.load(DraftID(uuid), in: db), in: db) { continue }
                         try db.execute(sql: """
                             UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?
                             """, arguments: [now, uuid])

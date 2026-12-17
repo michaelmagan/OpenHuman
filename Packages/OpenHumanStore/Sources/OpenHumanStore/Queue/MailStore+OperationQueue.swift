@@ -468,23 +468,27 @@ extension MailStore {
     }
 
     // Why: a save of an unchanged draft whose Gmail copy is gone means it was deleted elsewhere; creating it again
-    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again.
+    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again, without a
+    // schedule (GoneDrafts.settle). A failed send's kept text is never discarded here.
     static func draftDeletedElsewhere(_ id: DraftID, in db: Database) throws -> (tids: Set<Int64>, removed: String?) {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return ([], nil)
         }
         let row = DraftRow(r)
         guard [.editing, .scheduled, .failed].contains(row.state) else { return ([], nil) }
+        let tids = Set([row.tid].compactMap { $0 })
         if row.isDirty {
+            if case .kept = try GoneDrafts.settle(row, in: db) { return (tids, nil) }
             try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?",
                            arguments: [nowMillis(), row.uuid])
-            _ = try DraftMutations.enqueueUpsert(row, origin: row.opOrigin, in: db)
-            return (Set([row.tid].compactMap { $0 }), nil)
+            _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: row.opOrigin, in: db)
+            return (tids, nil)
         }
+        if row.state == .failed, isKeptAfterFailedSendError(row.lastError) { return (tids, nil) }
         // Its message is left to history sync: a draft sent from another device can keep its message id
         try db.execute(sql: "UPDATE drafts SET state = 'discarded', updated_at = ? WHERE draft_uuid = ?",
                        arguments: [nowMillis(), row.uuid])
-        return (Set([row.tid].compactMap { $0 }), row.uuid)
+        return (tids, row.uuid)
     }
 
     static func failDependents(of id: Int64, in db: Database) throws {
