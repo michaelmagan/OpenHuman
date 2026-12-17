@@ -82,13 +82,14 @@ import Testing
                 "the reminder chosen with the schedule stays chosen on the draft")
 
         f.compose.close(session)
-        await f.compose.settle()
+        // The undone send's watcher still sleeps out its window on the held gate; settling waits for it
+        f.heldGate.release()
+        await f.settled()
         #expect(!registry.isOpen(draft.id))
         let report = f.store.runSchedulers(now: fixedNow.addingTimeInterval(7 * 86_400))
         #expect(report.sent.isEmpty, "closing the window never sends the message whose send was undone")
-        f.heldGate.release()
         f.store.completeHeldSends()
-        await f.compose.settle()
+        await f.settled()
         #expect(f.store.sentMessages.isEmpty)
         #expect(sendCalls(f) == 1)
         let after = await f.draftRow(draft.id)
@@ -114,7 +115,9 @@ import Testing
         #expect(session.notice == ComposeManager.unscheduledByUndoNotice)
 
         f.compose.close(session)
-        await f.compose.settle()
+        // The undone send's watcher still sleeps out its window on the held gate; settling waits for it
+        f.heldGate.release()
+        await f.settled()
         let past = try #require(draft.sendAt).addingTimeInterval(86_400)
         #expect(f.store.runSchedulers(now: past).sent.isEmpty, "its old time no longer sends it")
         #expect(f.store.sentMessages.isEmpty)
@@ -143,7 +146,7 @@ import Testing
         #expect(await f.draftRow(draft)?.sendAt == nil)
         f.heldGate.release()
         f.store.completeHeldSends()
-        await f.compose.settle()
+        await f.settled()
         #expect(f.store.sentMessages.map(\.draft) == [draft])
 
         await eventuallyAsync { await reminder(f, thread)?.dueAt == intent.dueAt }
@@ -193,7 +196,7 @@ import Testing
 
         f.discardGate.release()
         await soon { f.recorder.calls.contains("discardDraft") }
-        await f.compose.settle()
+        await f.settled()
         #expect(await f.draftRow(draft.id) == nil)
         #expect(!f.postedToasts.contains { $0.hasPrefix("Couldn't discard") })
         #expect(f.store.sentMessages.isEmpty)
@@ -221,7 +224,7 @@ import Testing
         #expect(sendCalls(f) == 0)
 
         f.discardGate.release()
-        await f.compose.settle()
+        await f.settled()
         #expect(await f.draftRow(draft.id) == nil)
     }
 
@@ -250,7 +253,7 @@ import Testing
         await eventuallyAsync { await pendingReminders(f).contains { $0.draft == draft.id && $0.sendAt == sendAt } }
 
         f.discardGate.release()
-        await f.compose.settle()
+        await f.settled()
         #expect(await f.draftRow(draft.id)?.status == .scheduled, "the discard's window ended without discarding it")
         #expect(f.store.sentMessages.isEmpty)
     }
@@ -272,7 +275,7 @@ import Testing
         await eventuallyAsync { await f.draftRow(draft.id)?.status == .scheduled }
         #expect(await f.draftRow(draft.id)?.sendAt == sendAt)
         f.discardGate.release()
-        await f.compose.settle()
+        await f.settled()
         #expect(await f.draftRow(draft.id)?.status == .scheduled)
     }
 
@@ -294,7 +297,7 @@ import Testing
                 "the reminder now waits for this send")
         f.heldGate.release()
         f.store.completeHeldSends()
-        await f.compose.settle()
+        await f.settled()
         #expect(f.store.sentMessages.map(\.draft) == [draft.id])
         await eventuallyAsync { await reminder(f, thread)?.dueAt == reminderDue }
         await eventuallyAsync { await pendingReminders(f).isEmpty }

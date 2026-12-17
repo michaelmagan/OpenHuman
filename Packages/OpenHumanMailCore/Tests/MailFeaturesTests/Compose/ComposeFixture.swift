@@ -66,6 +66,18 @@ final class ComposeFixture {
         await env.actions.run(id, source: .keyboard, host: router)
     }
 
+    /// `compose.settle()` under the test backstop. A tracked task still waiting on `heldGate` or `discardGate`, which
+    /// the test has not released, records an issue here instead of hanging the whole test run.
+    func settled(sourceLocation: SourceLocation = #_sourceLocation) async {
+        let mark = SettleMark()
+        let compose = self.compose
+        Task { @MainActor in
+            await compose.settle()
+            mark.isDone = true
+        }
+        await eventually(sourceLocation: sourceLocation) { mark.isDone }
+    }
+
     func toast(_ prefix: String) async {
         await eventually(timeout: .seconds(15)) { env.notices.toasts.contains { $0.message.hasPrefix(prefix) } }
     }
@@ -100,6 +112,11 @@ final class ComposeFixture {
 
 func doc(_ text: String) -> RichTextDocument {
     RichTextDocument(blocks: [.paragraph([.text(text, [])])])
+}
+
+@MainActor
+private final class SettleMark {
+    var isDone = false
 }
 
 final class TestGate: @unchecked Sendable {
