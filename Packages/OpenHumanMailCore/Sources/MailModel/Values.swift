@@ -267,11 +267,14 @@ public struct MessageContent: Sendable, Equatable {
     public let html: String?
     public let text: String?
     public let textFormat: MessageTextFormat
+    /// Content-IDs of the message's inline parts, read together with the body
+    public let inlineContentIDs: Set<String>
 
-    public init(html: String?, text: String?, textFormat: MessageTextFormat = .fixed) {
+    public init(html: String?, text: String?, textFormat: MessageTextFormat = .fixed, inlineContentIDs: Set<String> = []) {
         self.html = html
         self.text = text
         self.textFormat = textFormat
+        self.inlineContentIDs = inlineContentIDs
     }
 }
 

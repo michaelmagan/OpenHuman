@@ -301,6 +301,56 @@ struct ReaderModelBehaviorTests {
         }
     }
 
+    private static let screenshotHTML = "<p>Screenshot below.</p>"
+        + "<img src=\"cid:shot@example.com\" alt=\"Screenshot\" width=\"300\" height=\"200\">"
+
+    private func showsScreenshot(_ rendered: RenderedMessage?) -> Bool {
+        guard let rendered else { return false }
+        return rendered.html.contains("\(URLPolicy.inlinePartScheme):shot@example.com")
+            && !rendered.html.contains(">Screenshot</span>") && rendered.inlineContentIDs == ["shot@example.com"]
+    }
+
+    @Test func aBodyStoredBeforeItsSummaryListsThePartsKeepsTheInlinePicture() async throws {
+        let detail = F.conversation(16, count: 1, from: F.dana)
+        let key = detail.messages[0].id
+        #expect(detail.messages[0].attachments.isEmpty, "the summary predates the body and lists no parts")
+        let content = MessageContent(html: Self.screenshotHTML, text: nil, inlineContentIDs: ["shot@example.com"])
+        let (model, _, _) = model([detail], bodies: [key: content], open: detail.id)
+        await eventually { html(model, key) != nil }
+        #expect(showsScreenshot(html(model, key)))
+        #expect(model.renderContext(key).inlineContentIDs == ["shot@example.com"])
+    }
+
+    @Test func aPrefetchedBodyNewerThanItsSummaryCachesTheInlinePicture() async throws {
+        let open = F.conversation(17, count: 1, from: F.dana)
+        let next = F.conversation(18, count: 1, from: F.dana, unread: [0], firstMessageRow: 1_800)
+        let key = next.messages[0].id
+        let content = MessageContent(html: Self.screenshotHTML, text: nil, inlineContentIDs: ["shot@example.com"])
+        let bodies = [open.messages[0].id: MessageContent(html: F.plainHTML, text: nil), key: content]
+        let source = ReaderTestSource(details: [open, next], bodies: bodies)
+        let queue = RenderQueue(settings: FakeMailStore(corpus: .make(threadCount: 1, now: fixedNow)))
+        let first = ReaderModel(thread: open.id, data: source, renderQueue: queue, accessorySlot: ReaderHeaderAccessoryStore())
+        first.start()
+        await eventually { html(first, open.messages[0].id) != nil }
+        first.prefetch([next.id])
+        let renderer = queue.renderer
+        await eventuallyAsync {
+            await queue.isCached(content, for: key, context: RenderContext(inlineContentIDs: ["shot@example.com"]),
+                                 renderer: renderer)
+        }
+        let stale = await queue.isCached(content, for: key, context: RenderContext(inlineContentIDs: []), renderer: renderer)
+        #expect(!stale, "no render without the picture was cached")
+        first.stop()
+
+        let renders = await queue.renderCount
+        let second = ReaderModel(thread: next.id, data: source, renderQueue: queue, accessorySlot: ReaderHeaderAccessoryStore())
+        second.start()
+        defer { second.stop() }
+        await eventually { html(second, key) != nil }
+        #expect(showsScreenshot(html(second, key)))
+        #expect(await queue.renderCount == renders, "opening uses the prefetched render")
+    }
+
     @Test func headerSlotAsksOncePerExpandedMessage() async throws {
         let accessory = RecordingAccessory()
         let slot = ReaderHeaderAccessoryStore(current: accessory)

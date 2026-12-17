@@ -68,6 +68,12 @@ public struct RenderCacheKey: Sendable, Hashable {
         return "\(message.account.rawValue)-\(message.rowID)-v\(sanitizerVersion)-\(String(themeFingerprint, radix: 16))-"
             + "\(appearance.rawValue)-\(emailColors.rawValue)-\(context.allowRemoteImages ? "img" : "noimg")-\(override)-\(format)"
             + (context.keepOriginalSpacing ? "-orig" : "") + (context.isForward ? "-fwd" : "")
+            + (context.inlineContentIDs.map { "-cid" + String(Self.inlineDigest($0), radix: 16) } ?? "")
+    }
+
+    // Why: the known parts decide which cid: pictures stay, so a name without them could serve a stale render
+    static func inlineDigest(_ ids: Set<String>) -> UInt64 {
+        MessageRenderer.fnv1a(ids.sorted().joined(separator: "\n"))
     }
 }
 

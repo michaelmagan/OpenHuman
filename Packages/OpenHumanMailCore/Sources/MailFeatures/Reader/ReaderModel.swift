@@ -515,7 +515,7 @@ public final class ReaderModel {
                                         colorOverride: RemoteContentPolicy.colorOverride(forSender: summary.from?.email, in: overrides),
                                         textFormat: plainTextFormat(content.textFormat),
                                         isForward: ForwardSubject.isForward(summary.subject),
-                                        inlineContentIDs: inlineContentIDs(summary))
+                                        inlineContentIDs: inlineContentIDs(summary, content: content))
             _ = await queue.renderUnlessCancelled(content, for: summary.id, context: context)
         }
     }
@@ -776,11 +776,12 @@ public final class ReaderModel {
                              textFormat: Self.plainTextFormat(contents[key]?.textFormat ?? .fixed),
                              keepOriginalSpacing: originalSpacing.contains(key),
                              isForward: summary.map { ForwardSubject.isForward($0.subject) } ?? false,
-                             inlineContentIDs: summary.map(Self.inlineContentIDs))
+                             inlineContentIDs: summary.map { Self.inlineContentIDs($0, content: contents[key]) })
     }
 
-    nonisolated static func inlineContentIDs(_ summary: MessageSummary) -> Set<String> {
-        Set(summary.attachments.compactMap(\.contentID))
+    // Why: a body fetched on open or by prefetch is newer than its summary, whose attachments may still be empty
+    nonisolated static func inlineContentIDs(_ summary: MessageSummary, content: MessageContent?) -> Set<String> {
+        Set(summary.attachments.compactMap(\.contentID)).union(content?.inlineContentIDs ?? [])
     }
 
     nonisolated static func plainTextFormat(_ format: MessageTextFormat) -> PlainTextFormat {

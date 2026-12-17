@@ -658,14 +658,18 @@ final class HTMLBodyView: NSView {
               width: CGFloat, zoom: CGFloat) -> Bool {
         guard let controller else { return false }
         let wantedMode = controller.webKit.mode(for: rendered, imagesAllowed: imagesAllowed)
-        if let current, current.rendered?.contentHash == rendered.contentHash, current.mode == wantedMode {
+        // Why: parts listed after the first load (a summary older than its body) need a fresh view to load the pictures
+        let parts = inline?.attachments
+        if let current, current.rendered?.contentHash == rendered.contentHash, current.mode == wantedMode,
+           current.inlineParts?.attachments == parts {
             if let incoming {
                 controller.webKit.pool.recycle(incoming)
                 self.incoming = nil
             }
             return true
         }
-        if let incoming, incoming.rendered?.contentHash == rendered.contentHash, incoming.mode == wantedMode { return true }
+        if let incoming, incoming.rendered?.contentHash == rendered.contentHash, incoming.mode == wantedMode,
+           incoming.inlineParts?.attachments == parts { return true }
         guard let view = ReaderWebView.make(for: rendered, width: width, webKit: controller.webKit,
                                             imagesAllowed: imagesAllowed, zoom: zoom) else { return false }
         view.awaitsLayoutWidth = true
