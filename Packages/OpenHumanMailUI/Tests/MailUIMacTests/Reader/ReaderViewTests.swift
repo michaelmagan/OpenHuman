@@ -263,6 +263,38 @@ struct ReaderViewTests {
         #expect(h.container(key)?.attachmentsStrip == nil, "an inline image alone leaves no attachment strip")
     }
 
+    @Test func anInlineImageLoadsWhenTheSummaryListsItAfterTheBodyIsShown() async throws {
+        let folder = TemporaryDirectory("reader-ui-inline-late", isDirectory: true)
+        defer { folder.cleanup() }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let pngFile = folder.url.appendingPathComponent("chart.png")
+        try TestImages.png(width: 12, height: 8).write(to: pngFile)
+        let chart = AttachmentInfo(id: 2, filename: "chart.png", mimeType: "image/png", size: 100, contentID: "chart@x", isInline: true)
+        let early = ConversationDetail(id: F.thread(10), subject: "Files", messages: [F.summary(1000)])
+        let key = early.messages[0].id
+        let html = "<p>See the chart:</p><img src=\"cid:chart@x\" width=\"12\" height=\"8\">"
+        let body = MessageContent(html: html, text: nil, inlineContentIDs: ["chart@x"])
+        let source = UITestSource(details: [early], bodies: [key: body], files: [2: pngFile], keepsDetailsOpen: true)
+        let h = try await ReaderHarness.make(source, thread: early.id)
+        defer { h.close() }
+        let script = """
+            const img = document.images[0];
+            if (!img) { return -1; }
+            if (!img.complete) { await new Promise(done => { img.addEventListener('load', done); img.addEventListener('error', done); }); }
+            return img.naturalWidth;
+            """
+        let first = try await h.shownWebView(key)
+        let before = try await first.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
+        #expect(before == 0, "the summary lists no parts yet, so the picture cannot be served")
+
+        source.emit(ConversationDetail(id: early.id, subject: "Files", messages: [F.summary(1000, attachments: [chart])]))
+        try await until { h.container(key)?.htmlBody?.current?.inlineParts?.attachment(forContentID: "chart@x") != nil }
+        let web = try await h.shownWebView(key)
+        let loaded = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
+        #expect(loaded == 12)
+        #expect(h.container(key)?.attachmentsStrip == nil, "an inline image alone leaves no attachment strip")
+    }
+
     @Test func aRiskyAttachmentAsksBeforeItOpensAndADocumentDoesNot() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("privacy-f10-ui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
