@@ -377,12 +377,16 @@ extension MailStore {
         try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL WHERE account_id = ? AND gmail_draft_id = ? AND draft_uuid <> ?",
                        arguments: [row.account, gmailDraftID.rawValue, row.uuid])
         let dropConflict = row.conflict?.gmailMessageID == gmailMessageID.rawValue
+        // Why: the gone acknowledgement covers only the copy the user was told was gone. Once an upload has landed, a
+        // later gone answer is about a new copy that may have been sent elsewhere since, so it must not be created
+        // again with its schedule. With no digest the next gone answer clears the schedule and says so
         try db.execute(sql: """
             UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, synced_version = MAX(synced_version, ?),
-                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END, updated_at = ?
+                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END,
+                synced_digest = CASE WHEN synced_digest = ? THEN NULL ELSE synced_digest END, updated_at = ?
             WHERE draft_uuid = ?
             """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, min(version, row.localVersion), dropConflict,
-                             nowMillis(), row.uuid])
+                             DraftRow.goneAcknowledgedDigest, nowMillis(), row.uuid])
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)
@@ -468,23 +472,27 @@ extension MailStore {
     }
 
     // Why: a save of an unchanged draft whose Gmail copy is gone means it was deleted elsewhere; creating it again
-    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again.
+    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again, without a
+    // schedule (GoneDrafts.settle). A failed send's kept text is never discarded here.
     static func draftDeletedElsewhere(_ id: DraftID, in db: Database) throws -> (tids: Set<Int64>, removed: String?) {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return ([], nil)
         }
         let row = DraftRow(r)
         guard [.editing, .scheduled, .failed].contains(row.state) else { return ([], nil) }
+        let tids = Set([row.tid].compactMap { $0 })
         if row.isDirty {
+            if case .kept = try GoneDrafts.settle(row, in: db) { return (tids, nil) }
             try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?",
                            arguments: [nowMillis(), row.uuid])
-            _ = try DraftMutations.enqueueUpsert(row, origin: row.opOrigin, in: db)
-            return (Set([row.tid].compactMap { $0 }), nil)
+            _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: row.opOrigin, in: db)
+            return (tids, nil)
         }
+        if row.state == .failed, isKeptAfterFailedSendError(row.lastError) { return (tids, nil) }
         // Its message is left to history sync: a draft sent from another device can keep its message id
         try db.execute(sql: "UPDATE drafts SET state = 'discarded', updated_at = ? WHERE draft_uuid = ?",
                        arguments: [nowMillis(), row.uuid])
-        return (Set([row.tid].compactMap { $0 }), row.uuid)
+        return (tids, row.uuid)
     }
 
     static func failDependents(of id: Int64, in db: Database) throws {

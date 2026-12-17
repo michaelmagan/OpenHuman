@@ -88,7 +88,7 @@ actor AccountRuntime {
                                settings: env.syncSettings, metrics: env.metrics(account.email), gate: gate,
                                bodyPolicy: { Self.bodyPolicy(store, downloadBodies: downloadBodies) },
                                muting: writable ? env.store : nil, blocking: writable ? env.store : nil,
-                               draftEchoes: draftEchoes)
+                               draftEchoes: draftEchoes, emit: env.emit)
     }
 
     static func bodyPolicy(_ store: MailStore, downloadBodies: SettingKey<Bool> = .downloadBodies) -> BodyDownloadPolicy {

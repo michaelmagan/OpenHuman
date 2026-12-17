@@ -5,8 +5,12 @@ import OpenHumanCore
 extension MailStore {
     private static let originHeader = "X-OpenHuman-Origin"
 
-    public func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws {
-        let discarded = try write { db -> [String] in
+    // Returns the drafts whose scheduled send (or send) the reconcile stopped, with the error each was left with
+    @discardableResult
+    public func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+        -> [StoppedDraftSend] {
+        let (discarded, stopped) = try write { db -> ([String], [StoppedDraftSend]) in
+            var stopped: [StoppedDraftSend] = []
             try requireAccount(account, in: db)
             let a = account.rawValue
             let now = nowMillis()
@@ -116,9 +120,27 @@ extension MailStore {
                     let uuid: String = row["draft_uuid"]
                     if let tid: Int64 = row["tid"] { tids.insert(tid) }
                     if (row["local_version"] as Int) > (row["synced_version"] as Int) {
+                        // A row whose only unsynced change is its schedule was most likely sent or deleted elsewhere
+                        switch try GoneDrafts.settle(try DraftRow.load(DraftID(uuid), in: db), in: db) {
+                        case .kept(let stoppedASend):
+                            if stoppedASend {
+                                stopped.append(StoppedDraftSend(draft: DraftID(uuid), error: Self.gmailDraftGoneSendError))
+                            }
+                            continue
+                        case .recreate(unscheduled: true):
+                            stopped.append(StoppedDraftSend(draft: DraftID(uuid), error: Self.goneDraftUnscheduledError))
+                        case .recreate(unscheduled: false), .notDirty:
+                            break
+                        }
                         try db.execute(sql: """
                             UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?
                             """, arguments: [now, uuid])
+                        // Why: the row stays dirty, and a change made here (its schedule cleared) must reach Gmail even
+                        // when no upload was queued. A running or retrying upload reads the row again and is left alone
+                        if try !Self.upsertRunning(draft: uuid, in: db) {
+                            let current = try DraftRow.load(DraftID(uuid), in: db)
+                            _ = try DraftMutations.enqueueUpsert(current, origin: current.opOrigin, in: db)
+                        }
                     } else {
                         try db.execute(sql: "UPDATE drafts SET state = 'discarded', updated_at = ? WHERE draft_uuid = ?",
                                        arguments: [now, uuid])
@@ -127,13 +149,14 @@ extension MailStore {
                 }
             }
             try ThreadAggregator.refresh(tids: tids, in: db)
-            return discarded
+            return (discarded, stopped)
         }
         if bumpsChangeFeed {
             for uuid in discarded where !uuid.isEmpty && !uuid.contains("/") && !uuid.contains("..") {
                 try? FileManager.default.removeItem(at: location.draftsDirectory.appendingPathComponent(uuid, isDirectory: true))
             }
         }
+        return stopped
     }
 
     // Why: a send that failed after its Gmail draft may have gone left the user's text here, which may be the only copy
@@ -220,6 +243,18 @@ extension MailStore {
         return try Int.fetchOne(db, sql: """
             SELECT 1 FROM deleted_messages WHERE account_id = ? AND gmail_message_id = ? AND history_id = ?
             """, arguments: [account, gmailMessageID, DraftMessages.tombstoneHistoryID]) != nil
+    }
+
+    // An upload of the draft that is running now or waiting to retry; either reads the row again before it uploads
+    private static func upsertRunning(draft uuid: String, in db: Database) throws -> Bool {
+        for row in try Row.fetchAll(db, sql: """
+            SELECT payload_json FROM pending_operations
+            WHERE kind = 'upsert_draft' AND (status = 'in_flight' OR (status = 'pending' AND attempts > 0))
+            """) {
+            if case let .upsertDraft(draftID, _) = try OperationPayloadCodec.decode(kind: .upsertDraft, json: row["payload_json"]),
+               draftID.rawValue == uuid { return true }
+        }
+        return false
     }
 
     private static func upsertInFlight(draft uuid: String, in db: Database) throws -> Bool {

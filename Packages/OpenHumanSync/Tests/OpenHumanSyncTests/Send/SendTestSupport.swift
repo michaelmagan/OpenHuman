@@ -213,6 +213,7 @@ final class ProbeGmail: GmailAPI {
     func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         note(.createDraft, rawRFC822)
         let draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
+        await answered(.createDraft)
         try await committed(.createDraft)
         return draft
     }

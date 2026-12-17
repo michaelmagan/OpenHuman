@@ -126,7 +126,8 @@ extension MailEngine {
         try EnginePolicy.checkNetwork(role: configuration.role, what: "fetchDraft")
         if let draft = try store.draft(account: account, gmailDraftID: gmailDraftID) { return draft.id }
         let syncer = try runtimes[account]?.syncer
-            ?? AccountSyncer(account: account, store: store, api: client(for: account), clock: configuration.clock)
+            ?? AccountSyncer(account: account, store: store, api: client(for: account), clock: configuration.clock,
+                             emit: { [eventSink] in eventSink.yield($0) })
         try await syncer.refreshDrafts()
         return try store.draft(account: account, gmailDraftID: gmailDraftID)?.id
     }

@@ -100,7 +100,12 @@ extension AccountSyncer {
             complete = false
             drafts.removeAll { raced.contains($0.gmailDraftID.rawValue) }
         }
-        try store.reconcileRemoteDrafts(drafts, account: account, complete: complete)
+        // Why: a scheduled send this refresh stopped (its Gmail copy was gone) is reported as the upload reports it,
+        // so a send never stops without the user being told
+        for stopped in try store.reconcileRemoteDrafts(drafts, account: account, complete: complete) {
+            log.notice("draft \(stopped.draft.rawValue): Gmail draft gone, its scheduled send stopped")
+            emit?(.sendFailed(stopped.draft, stopped.error))
+        }
         draftCache = cache
         draftsDeferred = deferred
         let finished = clock.now

@@ -57,6 +57,8 @@ import Darwin
             try file.write { db in
                 for name in Self.v3Indexes { try db.execute(sql: "DROP INDEX IF EXISTS \(name)") }
                 try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3'")
+                try db.execute(sql: "ALTER TABLE drafts DROP COLUMN synced_digest")
+                try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v4'")
                 // A v2 store has never been analyzed, so each open below pays for the first statistics too
                 if try Int.fetchOne(db, sql: "SELECT count(*) FROM sqlite_master WHERE name = 'sqlite_stat1'") == 1 {
                     try db.execute(sql: "DELETE FROM sqlite_stat1")
