@@ -3,7 +3,8 @@ import Foundation
 enum HTMLQuote {
     // reply: quoted under the user's answer. Hidden content is removed, styles are dropped, and remote or cid:
     // pictures become their alt text (the reply carries no inline parts and loads nothing from the sender).
-    // forward: the message as the user saw it. Pictures stay, styles are kept but scoped to the forwarded block,
+    // forward: the message as the user saw it. Web and cid: pictures stay (a picture on the sender's machine or network,
+    // such as file: or smb:, becomes its alt text in both modes), styles are kept but scoped to the forwarded block,
     // and elements the styles hid get an inline display:none so they stay hidden where the styles are not applied.
     // Both modes drop active content: scripts, frames, forms, SVG and MathML, event handlers, links and sources with a
     // scheme that runs code or carries a document (javascript, vbscript, livescript, data, blob, about), and CSS that
@@ -129,8 +130,9 @@ enum HTMLQuote {
         let pictureData = name == "img" || name == "source" || name == "video" || name == "audio"
         attrs.removeAll { attr in
             guard let value = attr.value else { return false }
+            if pictureAttributes.contains(attr.name), QuoteURL.isLocalSource(value) { return true }
             if urlAttributes.contains(attr.name) { return !QuoteURL.isSafe(value, imageData: pictureData && attr.name == "src") }
-            if attr.name == "srcset" { return !QuoteURL.isSafeSourceSet(value) }
+            if attr.name == "srcset" { return !QuoteURL.isSafeSourceSet(value) || QuoteURL.hasLocalSource(sourceSet: value) }
             return false
         }
         // A picture whose source was removed would show as an empty broken-image box
@@ -594,11 +596,31 @@ enum QuoteURL {
 
     // Each candidate of a srcset is a URL followed by an optional size
     static func isSafeSourceSet(_ value: String) -> Bool {
-        let decoded = QuoteText.decodeReferences(value)
-        return HiddenMarkup.splitTopLevel(decoded, separator: ",").allSatisfy { candidate in
-            let url = candidate.trimmingCharacters(in: .whitespacesAndNewlines).prefix { !$0.isWhitespace }
-            return isSafe(String(url), imageData: true)
+        sourceSetURLs(value).allSatisfy { isSafe($0, imageData: true) }
+    }
+
+    static func hasLocalSource(sourceSet value: String) -> Bool {
+        sourceSetURLs(value).contains(where: isLocalSource)
+    }
+
+    private static func sourceSetURLs(_ value: String) -> [String] {
+        HiddenMarkup.splitTopLevel(QuoteText.decodeReferences(value), separator: ",").map { candidate in
+            String(candidate.trimmingCharacters(in: .whitespacesAndNewlines).prefix { !$0.isWhitespace })
         }
+    }
+
+    // Picture sources a recipient may load: web addresses, parts of the message, and pictures in the source itself
+    static let webPictureSchemes: Set<String> = ["http", "https", "cid", "data"]
+
+    // A picture source on the sender's machine or network: file:, smb: and every other non-web scheme, a drive letter
+    // (`c:`), or a Windows network path (`\\server\share`).
+    // Why: a quote or forward would have the recipient's client try to load it, which can send their Windows sign-in
+    // to that server, and it shows the sender's file paths while never showing the picture
+    static func isLocalSource(_ value: String) -> Bool {
+        let url = normalized(value)
+        if url.hasPrefix("\\") || url.hasPrefix("/\\") || url.hasPrefix("\\/") { return true }
+        guard let scheme = scheme(url) else { return false }
+        return !webPictureSchemes.contains(scheme)
     }
 
     // The Content-ID a `cid:` URL points at, or nil for any other URL
@@ -663,6 +685,7 @@ enum QuoteCSS {
             let url = String(arg)
             // Why: newsletters embed web fonts as data: URLs; a font cannot run code
             if !QuoteURL.isSafe(url, imageData: true) && !url.hasPrefix("data:font/") { return true }
+            if QuoteURL.isLocalSource(url) { return true }
             if let id = QuoteURL.cid(url), !carried(id) { return true }
             search = open.upperBound..<compact.endIndex
         }

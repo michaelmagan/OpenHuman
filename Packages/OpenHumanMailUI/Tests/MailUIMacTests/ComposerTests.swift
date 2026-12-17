@@ -70,7 +70,7 @@ import Testing
         #expect(attributed.string.contains("\t•\tone"), "AppKit's list marker text is shown")
         #expect(bridge.document(NSAttributedString(string: "")) == RichTextDocument())
         let html = ComposeSerializer.html(bridge.document(attributed), signature: nil)
-        #expect(html.contains("<ul><li>one</li><li>two</li></ul>") && html.contains("<ol><li>first</li></ol>"))
+        #expect(html.contains("<ul><li dir=\"auto\">one</li><li dir=\"auto\">two</li></ul>") && html.contains("<ol><li dir=\"auto\">first</li></ol>"))
         #expect(!html.contains("•"))
     }
 

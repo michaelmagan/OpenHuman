@@ -152,7 +152,7 @@ private func offer(_ slots: [CalendarAvailability.Slot], ranges: Bool = false) -
         #expect(doc.blocks == [.paragraph([.text("Here are a few times that work for me (PST):", [])]),
                                .list(ordered: false, items: lines.map { [.paragraph([.text($0, [])])] })])
         let html = try #require(found.html(zones: [losAngeles], locale: english))
-        #expect(html.contains("<ul><li>") && html.contains("</li></ul>") && !html.contains("•"))
+        #expect(html.contains("<ul><li dir=\"auto\">") && html.contains("</li></ul>") && !html.contains("•"))
         #expect(found.text(zones: [losAngeles], locale: english)
                 == "Here are a few times that work for me (PST):\n- " + lines[0] + "\n- " + lines[1])
         #expect(offer([]).document(zones: [losAngeles], locale: english) == nil)

@@ -7,7 +7,9 @@ public enum FlowedText {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         var out: [String] = []
         for line in normalized.split(separator: "\n", omittingEmptySubsequences: false) {
-            if line == "-- " || line == "--" {
+            // Why: only the exact signature separator stays "-- "; a bare "--" the user typed is text, and turning it into
+            // a separator made mail apps grey out or cut everything below it
+            if line == "-- " {
                 out.append("-- ")
                 continue
             }

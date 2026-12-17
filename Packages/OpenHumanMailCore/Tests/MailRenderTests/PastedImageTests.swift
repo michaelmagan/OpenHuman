@@ -151,6 +151,172 @@ struct PastedImageTests {
         #expect(PastedImage.prepared(jpeg, fileExtension: "jpg") == .init(data: jpeg, fileExtension: "jpg"))
     }
 
+    static var phoneGPS: [CFString: Any] { [
+        kCGImagePropertyGPSLatitude: 48.8584, kCGImagePropertyGPSLatitudeRef: "N",
+        kCGImagePropertyGPSLongitude: 2.2945, kCGImagePropertyGPSLongitudeRef: "E",
+    ] }
+
+    // Re-saves a synthetic picture with the location, camera and rotation a phone writes
+    static func withPhoneMetadata(_ data: Data, type: UTType, orientation: Int = 6) throws -> Data {
+        let tiff: [CFString: Any] = [kCGImagePropertyTIFFMake: "Synthetic", kCGImagePropertyTIFFModel: "Camera 1"]
+        let properties: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: phoneGPS, kCGImagePropertyTIFFDictionary: tiff,
+            kCGImagePropertyOrientation: orientation,
+        ]
+        return try resaved(data, type: type, properties: properties)
+    }
+
+    static func resaved(_ data: Data, type: UTType, properties: [CFString: Any]) throws -> Data {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out as CFMutableData, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return out as Data
+    }
+
+    static func dpi(_ properties: [CFString: Any]) -> (width: Double, height: Double) {
+        let width = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
+        let height = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue ?? 72
+        return (width, height)
+    }
+
+    static func properties(_ data: Data) throws -> [CFString: Any] {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    }
+
+    @Test func aPhoneJPEGLosesItsLocationAndCameraDataAndIsTurnedUpright() throws {
+        let plain = SyntheticBitmap.photo(width: 1_200, height: 800, type: .jpeg)
+        let phone = try Self.withPhoneMetadata(plain, type: .jpeg)
+        let before = try Self.properties(phone)
+        #expect(before[kCGImagePropertyGPSDictionary] != nil, "the fixture carries a location")
+        #expect(PastedImage.carriesPersonalMetadata(before))
+
+        let prepared = PastedImage.prepared(phone, fileExtension: "jpg")
+        #expect(prepared.fileExtension == "jpg", "a JPEG stays a JPEG")
+        let after = try Self.properties(prepared.data)
+        #expect(after[kCGImagePropertyGPSDictionary] == nil)
+        let orientation = (after[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        #expect(orientation == 1)
+        let tiff = after[kCGImagePropertyTIFFDictionary] as? [String: Any] ?? [:]
+        #expect(tiff[kCGImagePropertyTIFFMake as String] == nil && tiff[kCGImagePropertyTIFFModel as String] == nil)
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.width == 800 && info.height == 1_200, "the rotation is applied to the pixels")
+        #expect(PastedImage.prepared(prepared.data, fileExtension: "jpg") == prepared, "preparing again keeps the bytes")
+    }
+
+    @Test func aSmallPNGWithALocationIsResavedAsPNGWithoutIt() throws {
+        let png = try Self.withPhoneMetadata(SyntheticBitmap.screenshot(width: 400, height: 300, type: .png), type: .png,
+                                             orientation: 1)
+        let prepared = PastedImage.prepared(png, fileExtension: "png")
+        #expect(prepared.fileExtension == "png")
+        let after = try Self.properties(prepared.data)
+        #expect(after[kCGImagePropertyGPSDictionary] == nil)
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.width == 400 && info.height == 300)
+    }
+
+    @Test func aPictureWithoutPersonalMetadataIsNotFlagged() throws {
+        let jpeg = try Self.properties(SyntheticBitmap.photo(width: 600, height: 400, type: .jpeg))
+        #expect(!PastedImage.carriesPersonalMetadata(jpeg))
+        let png = try Self.properties(SyntheticBitmap.screenshot(width: 600, height: 400, type: .png))
+        #expect(!PastedImage.carriesPersonalMetadata(png))
+    }
+
+    // A retina screenshot is 144 DPI; without it the composer would show and send it at twice its size
+    @Test func aRetinaPNGResavedForItsLocationKeepsItsDPI() throws {
+        let properties: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: Self.phoneGPS, kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144,
+        ]
+        let png = try Self.resaved(SyntheticBitmap.screenshot(width: 400, height: 300, type: .png), type: .png,
+                                   properties: properties)
+        let prepared = PastedImage.prepared(png, fileExtension: "png")
+        #expect(prepared.data != png, "the location forces a re-save")
+        let after = try Self.properties(prepared.data)
+        #expect(after[kCGImagePropertyGPSDictionary] == nil)
+        let dpi = Self.dpi(after)
+        #expect(abs(dpi.width - 144) < 1 && abs(dpi.height - 144) < 1, "DPI: \(dpi)")
+    }
+
+    @Test func aRetinaJPEGResavedForItsLocationKeepsItsDPI() throws {
+        let properties: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: Self.phoneGPS, kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144,
+        ]
+        let jpeg = try Self.resaved(SyntheticBitmap.photo(width: 600, height: 400, type: .jpeg), type: .jpeg,
+                                    properties: properties)
+        let prepared = PastedImage.prepared(jpeg, fileExtension: "jpg")
+        #expect(prepared.fileExtension == "jpg")
+        let dpi = Self.dpi(try Self.properties(prepared.data))
+        #expect(abs(dpi.width - 144) < 1 && abs(dpi.height - 144) < 1, "DPI: \(dpi)")
+    }
+
+    // Scaling keeps the picture's size in points
+    @Test func aScaledRetinaPictureKeepsItsSizeInPoints() throws {
+        let width = PastedImage.maximumPixelSide * 3 / 2
+        let properties: [CFString: Any] = [kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144]
+        let png = try Self.resaved(SyntheticBitmap.screenshot(width: width, height: 800, type: .png), type: .png,
+                                   properties: properties)
+        let prepared = PastedImage.prepared(png, fileExtension: "png")
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.width == PastedImage.maximumPixelSide)
+        let dpi = Self.dpi(try Self.properties(prepared.data))
+        let points = Double(info.width) / dpi.width * 72
+        #expect(abs(points - Double(width) / 2) < 2, "points: \(points), DPI: \(dpi)")
+    }
+
+    // macOS writes "Screenshot" as the EXIF user comment; that and other harmless fields keep the bytes as they are
+    @Test func aScreenshotWithOnlyHarmlessMetadataKeepsItsBytes() throws {
+        let exif: [CFString: Any] = [kCGImagePropertyExifUserComment: "Screenshot"]
+        let tiff: [CFString: Any] = [kCGImagePropertyTIFFSoftware: "Synthetic OS"]
+        let properties: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: exif, kCGImagePropertyTIFFDictionary: tiff,
+            kCGImagePropertyDPIWidth: 144, kCGImagePropertyDPIHeight: 144,
+        ]
+        let png = try Self.resaved(SyntheticBitmap.screenshot(width: 400, height: 300, type: .png), type: .png,
+                                   properties: properties)
+        #expect(PastedImage.prepared(png, fileExtension: "png") == .init(data: png, fileExtension: "png"))
+    }
+
+    // Decided on the fields themselves, not on what ImageIO happens to write
+    @Test func onlyFieldsThatIdentifyThePersonOrDeviceCount() {
+        let harmlessExif: [String: Any] = [
+            kCGImagePropertyExifUserComment as String: "Screenshot", kCGImagePropertyExifPixelXDimension as String: 400,
+            kCGImagePropertyExifExposureTime as String: 0.01,
+        ]
+        let harmlessTIFF: [String: Any] = [
+            kCGImagePropertyTIFFSoftware as String: "Synthetic OS", kCGImagePropertyTIFFOrientation as String: 1,
+        ]
+        let harmless: [CFString: Any] = [
+            kCGImagePropertyExifDictionary: harmlessExif, kCGImagePropertyTIFFDictionary: harmlessTIFF,
+            kCGImagePropertyOrientation: 1,
+        ]
+        #expect(!PastedImage.carriesPersonalMetadata(harmless))
+
+        let personal: [(CFString, CFString)] = [
+            (kCGImagePropertyExifDictionary, kCGImagePropertyExifDateTimeOriginal),
+            (kCGImagePropertyExifDictionary, kCGImagePropertyExifBodySerialNumber),
+            (kCGImagePropertyExifDictionary, kCGImagePropertyExifCameraOwnerName),
+            (kCGImagePropertyExifDictionary, kCGImagePropertyExifMakerNote),
+            (kCGImagePropertyExifAuxDictionary, kCGImagePropertyExifAuxSerialNumber),
+            (kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFMake),
+            (kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFModel),
+            (kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFArtist),
+            (kCGImagePropertyTIFFDictionary, kCGImagePropertyTIFFDateTime),
+            (kCGImagePropertyIPTCDictionary, kCGImagePropertyIPTCByline),
+        ]
+        for (dictionary, key) in personal {
+            let fields: [String: Any] = [key as String: "x"]
+            var properties = harmless
+            properties[dictionary] = fields
+            #expect(PastedImage.carriesPersonalMetadata(properties), "\(key)")
+        }
+        var located = harmless
+        located[kCGImagePropertyGPSDictionary] = Self.phoneGPS
+        #expect(PastedImage.carriesPersonalMetadata(located))
+    }
+
     @Test func bytesThatAreNoPictureOrMoveAreLeftAlone() {
         let junk = Data([0x89, 0x50, 0x4E, 0x47])
         #expect(PastedImage.prepared(junk, fileExtension: "png") == .init(data: junk, fileExtension: "png"))

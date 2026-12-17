@@ -47,7 +47,7 @@ import Testing
         #expect(blocks.contains(.list(ordered: false, items: lines.map { [.paragraph([.text($0, [])])] })),
                 "the times are list items, not lines that start with a bullet character")
         let html = ComposeSerializer.html(text.document, signature: nil)
-        #expect(html.contains("<ul><li>" + lines[0] + "</li><li>"))
+        #expect(html.contains("<ul><li dir=\"auto\">" + lines[0] + "</li><li dir=\"auto\">"))
         let plain = ComposeSerializer.plainText(text.document, signature: nil)
         #expect(plain.contains("\n- " + lines[0] + "\n- " + lines[1]) && !plain.contains("•"))
 
@@ -63,7 +63,7 @@ import Testing
         let html = try #require(times.html(zones: [losAngeles], locale: english))
         CalendarAvailabilityCopy.write(text: text, html: html, to: board)
         #expect(board.types?.contains(.html) == true && board.types?.contains(.string) == true)
-        #expect(board.string(forType: .html) == html && html.contains("<ul><li>"))
+        #expect(board.string(forType: .html) == html && html.contains("<ul><li dir=\"auto\">"))
         #expect(board.string(forType: .string) == text && text.contains("\n- "))
     }
 }

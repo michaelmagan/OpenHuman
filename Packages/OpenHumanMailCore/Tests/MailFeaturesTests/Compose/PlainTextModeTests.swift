@@ -45,7 +45,7 @@ import Testing
         session.load(from: row, recovered: nil)
         #expect(session.isPlainText)
         #expect(!session.includesSignature, "the stored text already carries what was saved")
-        #expect(session.assembledFields().bodyText == stored.replacingOccurrences(of: "\n-- \n", with: "\n--\n"))
+        #expect(session.assembledFields().bodyText == stored, "the signature separator keeps its space")
         #expect(session.assembledFields().bodyHTML.isEmpty)
     }
 

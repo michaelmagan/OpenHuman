@@ -1,10 +1,13 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import MailActions
 import MailFakes
 import MailModel
 import MailRender
 import OpenHumanCore
 import Testing
+import UniformTypeIdentifiers
 @testable import MailFeatures
 
 @MainActor
@@ -23,6 +26,102 @@ final class RecordingFormatter: ComposeFormatEditing {
         return (file, folder)
     }
 
+    // A small synthetic JPEG carrying a GPS location, as a phone photo does
+    func phonePhoto(named name: String, in directory: TemporaryDirectory) throws -> URL {
+        try FileManager.default.createDirectory(at: directory.url, withIntermediateDirectories: true)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: 64, height: 48, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 48))
+        let image = try #require(context.makeImage())
+        let gps: [CFString: Any] = [kCGImagePropertyGPSLatitude: 48.8584, kCGImagePropertyGPSLatitudeRef: "N",
+                                    kCGImagePropertyGPSLongitude: 2.2945, kCGImagePropertyGPSLongitudeRef: "E"]
+        let properties: [CFString: Any] = [kCGImagePropertyGPSDictionary: gps]
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out as CFMutableData,
+                                                                        UTType.jpeg.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        let file = directory.url.appendingPathComponent(name)
+        try (out as Data).write(to: file)
+        return file
+    }
+
+    @Test func aDroppedPhotoIsSentWithoutItsLocation() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let session = try #require(f.compose.openNew(placement: .modal))
+        let directory = TemporaryDirectory("oh-phone-photo", isDirectory: true)
+        defer { directory.cleanup() }
+        let file = try phonePhoto(named: "Beach.jpg", in: directory)
+        let original = try Data(contentsOf: file)
+        let originalSource = try #require(CGImageSourceCreateWithData(original as CFData, nil))
+        let originalProperties = CGImageSourceCopyPropertiesAtIndex(originalSource, 0, nil) as? [CFString: Any]
+        #expect(originalProperties?[kCGImagePropertyGPSDictionary] != nil, "the fixture carries a location")
+
+        let ref = try #require(await session.addInlineImage(file: file))
+        #expect(ref.alt == "Beach", "the alt text still comes from the dropped file's name")
+        let part = try #require(session.attachments.first)
+        #expect(part.isInline && part.filename == "Beach.jpg")
+        let copy = try #require(session.inlineImageFile(ref.contentID))
+        let sent = try Data(contentsOf: copy)
+        #expect(sent != original)
+        let sentSource = try #require(CGImageSourceCreateWithData(sent as CFData, nil))
+        let sentProperties = try #require(CGImageSourceCopyPropertiesAtIndex(sentSource, 0, nil) as? [CFString: Any])
+        #expect(sentProperties[kCGImagePropertyGPSDictionary] == nil)
+    }
+
+    @Test func aPlainTextForwardListsTheForwardedPicturesItSendsAsFiles() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let session = try #require(f.compose.openNew(placement: .modal))
+        let file = DraftAttachmentInfo(sourceAttachmentID: 40, filename: "report.pdf", mimeType: "application/pdf", size: 10)
+        let logo = DraftAttachmentInfo(sourceAttachmentID: 41, filename: "image001.png", mimeType: "image/png", size: 20,
+                                       contentID: "image001.png@01DA0000.00000000", isInline: true)
+        let pasted = DraftAttachmentInfo(filename: "Pasted image.png", mimeType: "image/png", size: 30,
+                                         contentID: "pasted-1@openhuman", isInline: true)
+        session.attachments = [file, logo, pasted]
+        #expect(session.fileAttachments == [file], "in rich text a forwarded picture shows in the quote")
+
+        session.setPlainText(true)
+        #expect(session.fileAttachments == [file, logo], "plain text sends it as a file, so it is listed as one")
+        #expect(session.assembledFields().attachments == [file, logo])
+        #expect(session.outgoingAttachments == [file, logo])
+        #expect(session.attachmentBytes == 30)
+
+        session.removeAttachment(logo)
+        #expect(session.fileAttachments == [file] && session.assembledFields().attachments == [file])
+    }
+
+    @Test func aSnippetSavedFromADraftWithAPictureLeavesThePictureOutAndSaysSo() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let session = try #require(f.compose.openNew(placement: .modal))
+        let source = try picture(named: "Chart.png")
+        defer { try? FileManager.default.removeItem(at: source.folder) }
+        let ref = try #require(await session.addInlineImage(file: source.file))
+        session.subject = "Weekly chart"
+        session.updateBody(RichTextDocument(blocks: [.paragraph([.text("Numbers below", [])]), .image(ref)]))
+
+        await f.compose.saveAsSnippet(session)
+        var saved: [SnippetInfo] = []
+        for try await list in f.store.snippets(nil) {
+            saved = list
+            break
+        }
+        let snippet = try #require(saved.first { $0.name == "Weekly chart" })
+        #expect(snippet.bodyHTML.contains("Numbers below"))
+        #expect(!snippet.bodyHTML.contains("cid:") && !snippet.bodyHTML.contains("<img"), "\(snippet.bodyHTML)")
+        #expect(f.postedToasts.contains("Saved snippet “Weekly chart” without its pictures"), "\(f.postedToasts)")
+        #expect(session.document.inlineImageIDs.count == 1, "the draft keeps its picture")
+
+        session.subject = "Text only"
+        session.updateBody(doc("Just words"))
+        await f.compose.saveAsSnippet(session)
+        #expect(f.postedToasts.contains("Saved snippet “Text only”"), "\(f.postedToasts)")
+    }
+
     @Test func anInlineImageGoesOutWithItsPartOnlyWhileTheTextShowsIt() async throws {
         let f = ComposeFixture()
         await f.loaded()
@@ -30,7 +129,7 @@ final class RecordingFormatter: ComposeFormatEditing {
         let source = try picture(named: "Chart.png")
         defer { try? FileManager.default.removeItem(at: source.folder) }
 
-        let ref = try #require(session.addInlineImage(file: source.file))
+        let ref = try #require(await session.addInlineImage(file: source.file))
         #expect(ref.alt == "Chart" && ref.contentID.hasSuffix("@openhuman"))
         let part = try #require(session.attachments.first)
         #expect(part.isInline && part.contentID == ref.contentID && part.mimeType == "image/png" && part.size == 8)
@@ -86,7 +185,8 @@ final class RecordingFormatter: ComposeFormatEditing {
         await f.loaded()
         let session = try #require(f.compose.openNew(placement: .modal))
         let missing = FileManager.default.temporaryDirectory.appendingPathComponent("oh-missing-\(UUID().uuidString).png")
-        #expect(session.addInlineImage(file: missing) == nil)
+        let ref = await session.addInlineImage(file: missing)
+        #expect(ref == nil)
         #expect(session.notice == ComposeSession.Notice(.error, "Couldn't add the image.") && session.attachments.isEmpty)
     }
 
