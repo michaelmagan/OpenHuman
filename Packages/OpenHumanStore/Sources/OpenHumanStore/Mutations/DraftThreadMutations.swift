@@ -80,7 +80,7 @@ extension DraftMutations {
     static func discardDrafts(in refs: [ThreadRef], in db: Database) throws -> ThreadDiscard {
         var result = ThreadDiscard()
         var tids = Set<Int64>()
-        for (account, accountTids) in MailStore.byAccount(refs) {
+        for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let a = account.rawValue
             let unique = Array(Set(accountTids)).sorted()

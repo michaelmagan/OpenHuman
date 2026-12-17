@@ -91,6 +91,58 @@ public enum ICSParser {
     public static let maxBytes = 512 * 1024
     public static let meetingHosts = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com"]
 
+    // Why: simple generators fold a long line inside a multi-byte character (RFC 5545 3.1), so the folds are removed
+    // from the bytes before decoding; decoding first turned each half into U+FFFD. A file that is not UTF-8 (old
+    // Outlook exports in windows-1252) is read as windows-1252 instead of losing every accent.
+    public static func text(from data: Data, cappedRead: Bool = false) -> String {
+        let unfolded = unfoldedBytes(data)
+        if let text = String(data: unfolded, encoding: .utf8) { return text }
+        // A read capped at maxBytes can stop inside the last character; that alone does not make the file windows-1252
+        let cut = cappedRead ? incompleteUTF8Tail(unfolded) : 0
+        if cut > 0, let text = String(data: unfolded.dropLast(cut), encoding: .utf8) { return text }
+        return String(data: unfolded, encoding: .windowsCP1252) ?? String(decoding: unfolded, as: UTF8.self)
+    }
+
+    // The number of trailing bytes that start a UTF-8 character and stop before it ends, or 0
+    static func incompleteUTF8Tail(_ data: Data) -> Int {
+        let tail = Array(data.suffix(3))
+        for (offset, byte) in tail.enumerated().reversed() {
+            let trailing = tail.count - offset
+            switch byte {
+            case 0x80...0xBF: continue
+            case 0xC2...0xDF: return trailing < 2 ? trailing : 0
+            case 0xE0...0xEF: return trailing < 3 ? trailing : 0
+            case 0xF0...0xF4: return trailing < 4 ? trailing : 0
+            default: return 0
+            }
+        }
+        return 0
+    }
+
+    static func unfoldedBytes(_ data: Data) -> Data {
+        let bytes = [UInt8](data)
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = 0
+        while i < bytes.count {
+            let byte = bytes[i]
+            guard byte == 0x0D || byte == 0x0A else {
+                out.append(byte)
+                i += 1
+                continue
+            }
+            var next = i + 1
+            if byte == 0x0D, next < bytes.count, bytes[next] == 0x0A { next += 1 }
+            if next < bytes.count, bytes[next] == 0x20 || bytes[next] == 0x09 {
+                i = next + 1
+            } else {
+                out.append(contentsOf: bytes[i..<next])
+                i = next
+            }
+        }
+        return Data(out)
+    }
+
     public static func parse(_ text: String, defaultZone: TimeZone) -> CalendarInvite? {
         let capped = text.utf8.count > maxBytes ? String(decoding: text.utf8.prefix(maxBytes), as: UTF8.self) : text
         let lines = contentLines(capped)

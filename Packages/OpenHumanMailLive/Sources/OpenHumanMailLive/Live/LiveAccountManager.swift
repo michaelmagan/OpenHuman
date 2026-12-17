@@ -467,6 +467,8 @@ public final class LiveAccountManager: AccountManaging {
             recordClient(client.clientID, for: id)
             Log(.oauth).notice("account \(id.rawValue) uses a sign-in shared from another device (no browser)")
             return id
+        } catch StoreError.accountRemovalInProgress {
+            throw AccountSetupError(.failed, Self.stillRemoving)
         } catch {
             Log(.oauth).error("could not store the account (\(String(describing: type(of: error))))")
             throw AccountSetupError(.failed, "Mail could not save the account. Try again.")
@@ -602,6 +604,8 @@ public final class LiveAccountManager: AccountManaging {
             recordClient(result.token.clientID, for: id)
             Log(.oauth).notice("account \(id.rawValue) signed in")
             return id
+        } catch StoreError.accountRemovalInProgress {
+            throw AccountSetupError(.failed, Self.stillRemoving)
         } catch {
             Log(.oauth).error("could not store the new account (\(String(describing: type(of: error))))")
             throw AccountSetupError(.failed, "Signed in, but Mail could not save the account. Try again.")
@@ -832,12 +836,16 @@ public final class LiveAccountManager: AccountManaging {
         return text
     }
 
+    static let stillRemoving = "Mail is still removing this account from this Mac. Try again when that's done."
+
     static func setupError(_ error: Error, step: SignInStep = .exchangingCode) -> AccountSetupError {
         switch error {
         case let setup as AccountSetupError:
             return setup
         case is CancellationError:
             return AccountSetupError(.cancelled, "Sign-in was cancelled.")
+        case StoreError.accountRemovalInProgress:
+            return AccountSetupError(.failed, stillRemoving)
         case let oauth as OAuthError:
             switch oauth {
             case .cancelled:

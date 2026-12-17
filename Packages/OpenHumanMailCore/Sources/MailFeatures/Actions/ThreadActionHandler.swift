@@ -262,13 +262,14 @@ public final class ThreadActionHandler: ActionHandler {
 
     // Actions that move or relabel every message of the open conversation. While new messages wait behind the reader's
     // bar these would reach mail the user has not seen, so the first press shows them instead.
+    // Star is here too: it marks the latest message, which would be the held reply the user has not seen
     static let revealsHeldMessagesFirst: Set<ActionID> = [
         .markDone, .moveToInbox, .trash, .spam, .notSpam, .removeLabel, .removeLabelAndDone, .label, .move,
-        .createLabel, .snooze, .unsnooze, .toggleMute, .unsubscribeAndDone, .unsubscribeAndTrash,
+        .createLabel, .snooze, .unsnooze, .toggleMute, .unsubscribeAndDone, .unsubscribeAndTrash, .toggleStar,
     ]
     // Actions that fall back to the list cursor when nothing is checked
     static let actsOnCursor: Set<ActionID> = revealsHeldMessagesFirst.union([
-        .toggleStar, .toggleRead, .remind, .clearReminder, .unsubscribe,
+        .toggleRead, .remind, .clearReminder, .unsubscribe,
     ])
     static let typedSources: Set<ActionSource> = [.keyboard, .menu, .palette, .toolbar]
 

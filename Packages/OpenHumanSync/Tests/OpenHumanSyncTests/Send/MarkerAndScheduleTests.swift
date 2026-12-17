@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import OpenHumanStoreTesting
 import Testing
 @testable import OpenHumanSync
 
@@ -498,6 +499,45 @@ import Testing
         var fresh = op(wake, .scheduler)
         fresh.createdAt = clock.now.addingTimeInterval(-60)
         #expect(await !drainer.isStale(fresh))
+    }
+
+    @Test func aLateSnoozeWakeIsNotCancelledAsStale() async throws {
+        let clock = InstantClock(now: Date())
+        let h = try await WriteHarness(clock: clock)
+        try h.store.upsertLabels([
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_marker"), name: "OpenHuman/Snoozed", type: "user"),
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_stamp"), name: "OpenHuman/Snoozed/20261012T0900Z", type: "user"),
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_user"), name: "Projects", type: "user"),
+        ], account: h.account, removeMissing: false)
+        _ = try h.store.upsertMessages([
+            .fixture("snoozed-m", thread: "snoozed-t", labels: ["Label_marker", "Label_stamp"], history: 9_000),
+            .fixture("moved-m", thread: "moved-t", labels: ["Label_user"], history: 9_001),
+        ], account: h.account, generation: 1)
+        let drainer = h.drainer(api: h.gmail)
+        let old = clock.now.addingTimeInterval(-600)
+        func op(add: [String], remove: [String], message: String = "snoozed-m") -> OperationItem {
+            let payload = OperationPayload.modifyLabels(ids: [GmailMessageID(message)], add: add.map { GmailLabelID($0) },
+                                                        remove: remove.map { GmailLabelID($0) }, addNames: [])
+            return OperationItem(id: OperationID(rawValue: 1), accountID: h.account, kind: .modifyLabels, payload: payload,
+                                 status: .inFlight, attempts: 0, notBefore: old, nextRetryAt: old, origin: .scheduler,
+                                 createdAt: old, updatedAt: old)
+        }
+        let wake = op(add: ["INBOX", "UNREAD"], remove: ["Label_marker", "Label_stamp"])
+        let wakeStale = await drainer.isStale(wake)
+        #expect(!wakeStale, "a wake keeps going however late it is")
+        let clear = op(add: [], remove: ["Label_marker", "Label_stamp"])
+        let clearStale = await drainer.isStale(clear)
+        #expect(!clearStale)
+        let other = op(add: ["INBOX"], remove: ["Label_marker", "Label_user"])
+        let otherStale = await drainer.isStale(other)
+        #expect(otherStale, "an op that also removes a user label is still re-evaluated")
+        let archive = op(add: [], remove: ["INBOX"])
+        let archiveStale = await drainer.isStale(archive)
+        #expect(archiveStale)
+        // Archived or snoozed again on another device: Gmail no longer shows the snooze labels this wake removes
+        let overtaken = op(add: ["INBOX", "UNREAD"], remove: ["Label_marker", "Label_stamp"], message: "moved-m")
+        let overtakenStale = await drainer.isStale(overtaken)
+        #expect(overtakenStale, "a late wake does not undo a change made elsewhere")
     }
 
     private func scheduledDraft(_ h: WriteHarness, drainer: OperationDrainer) async throws -> DraftID {
