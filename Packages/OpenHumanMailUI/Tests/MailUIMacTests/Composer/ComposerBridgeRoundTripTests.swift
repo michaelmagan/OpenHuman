@@ -81,7 +81,7 @@ import Testing
             .list(ordered: false, items: [[Self.p("a"), Self.p("b")], [Self.p("c")]]),
         ])
         expectStable(document)
-        #expect(html(bridge.document(bridge.attributedString(document))).components(separatedBy: "<li>").count == 3,
+        #expect(html(bridge.document(bridge.attributedString(document))).components(separatedBy: "<li dir=\"auto\">").count == 3,
                 "two items, not three")
         let attributed = bridge.attributedString(document)
         let ns = attributed.string as NSString
@@ -122,7 +122,7 @@ import Testing
         expectStable(simple)
         let back = bridge.document(bridge.attributedString(simple))
         #expect(back == simple, "\(back)")
-        #expect(html(back).contains("<ul><li>a</li><li>b</li></ul>") && !html(back).contains("•"))
+        #expect(html(back).contains("<ul><li dir=\"auto\">a</li><li dir=\"auto\">b</li></ul>") && !html(back).contains("•"))
 
         expectStable(Doc(blocks: [
             Self.p("before"),

@@ -16,7 +16,8 @@ public enum PastedImage {
         public var fileExtension: String
     }
 
-    // Returns the bytes unchanged when they cannot be read, move (GIF), or are already small enough as they are
+    // Returns the bytes unchanged when they cannot be read, move (GIF), or are already small enough as they are and
+    // carry no personal metadata
     public static func prepared(_ data: Data, fileExtension: String) -> Prepared {
         let original = Prepared(data: data, fileExtension: fileExtension)
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -29,7 +30,8 @@ public enum PastedImage {
         let longest = max(width, height)
         let scales = longest > maximumPixelSide
         let isJPEG = type.conforms(to: .jpeg)
-        if !scales, isJPEG || width * height <= photoPixelCount { return original }
+        let personal = carriesPersonalMetadata(properties)
+        if !scales, !personal, isJPEG || width * height <= photoPixelCount { return original }
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -37,10 +39,42 @@ public enum PastedImage {
             kCGImageSourceThumbnailMaxPixelSize: min(longest, maximumPixelSide),
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return original }
-        let photo = width * height > photoPixelCount && isOpaque(image) && !looksDrawn(image)
+        // A JPEG re-encoded only to drop its metadata stays a JPEG
+        let photo = (isJPEG && !scales) || (width * height > photoPixelCount && isOpaque(image) && !looksDrawn(image))
         guard let encoded = photo ? jpeg(image) : png(image) else { return original }
-        if !scales, encoded.count >= data.count { return original }
+        if !scales, !personal, encoded.count >= data.count { return original }
         return Prepared(data: encoded, fileExtension: photo ? "jpg" : "png")
+    }
+
+    // EXIF fields an encoder writes about the bitmap itself; any other field (dates, camera, lens, serial numbers,
+    // owner, comments) describes the person or the device
+    static let bitmapExifKeys = Set([
+        kCGImagePropertyExifColorSpace, kCGImagePropertyExifPixelXDimension, kCGImagePropertyExifPixelYDimension,
+        kCGImagePropertyExifVersion, kCGImagePropertyExifFlashPixVersion, kCGImagePropertyExifComponentsConfiguration,
+    ].map { $0 as String })
+    static let personalTIFFKeys = [
+        kCGImagePropertyTIFFMake, kCGImagePropertyTIFFModel, kCGImagePropertyTIFFSoftware, kCGImagePropertyTIFFArtist,
+        kCGImagePropertyTIFFCopyright, kCGImagePropertyTIFFDateTime, kCGImagePropertyTIFFHostComputer,
+        kCGImagePropertyTIFFImageDescription,
+    ].map { $0 as String }
+
+    // Why: a phone photo carries where and when it was taken and the device it came from, and the recipient would get
+    // all of it. A picture that is not upright also needs its rotation applied, as Outlook for Windows ignores the tag
+    static func carriesPersonalMetadata(_ properties: [CFString: Any]) -> Bool {
+        if let gps = properties[kCGImagePropertyGPSDictionary] as? [CFString: Any], !gps.isEmpty { return true }
+        if let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue, orientation != 1 { return true }
+        if let iptc = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any], !iptc.isEmpty { return true }
+        if let apple = properties[kCGImagePropertyMakerAppleDictionary] as? [CFString: Any], !apple.isEmpty { return true }
+        if let tiff = properties[kCGImagePropertyTIFFDictionary] as? [String: Any] {
+            let orientation = (tiff[kCGImagePropertyTIFFOrientation as String] as? NSNumber)?.intValue
+            if let orientation, orientation != 1 { return true }
+            if personalTIFFKeys.contains(where: { tiff[$0] != nil }) { return true }
+        }
+        if let exif = properties[kCGImagePropertyExifDictionary] as? [String: Any],
+           exif.keys.contains(where: { !bitmapExifKeys.contains($0) }) {
+            return true
+        }
+        return false
     }
 
     static func isOpaque(_ image: CGImage) -> Bool {

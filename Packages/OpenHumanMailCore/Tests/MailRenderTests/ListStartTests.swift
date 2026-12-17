@@ -10,7 +10,7 @@ import Testing
 
     @Test func aNumberedListKeepsItsFirstNumberInHTMLAndPlainText() {
         let html = ComposeSerializer.html(Self.fromThree, signature: nil)
-        #expect(html.contains("<ol start=\"3\"><li>third</li><li>fourth</li></ol>"), "\(html)")
+        #expect(html.contains("<ol start=\"3\"><li dir=\"auto\">third</li><li dir=\"auto\">fourth</li></ol>"), "\(html)")
         #expect(ComposeSerializer.plainText(Self.fromThree, signature: nil) == "3. third\n4. fourth")
         #expect(String(CalendarDescription.attributed(Self.fromThree).characters) == "3. third\n4. fourth")
     }
@@ -19,10 +19,10 @@ import Testing
         let item: [[Doc.Block]] = [[.paragraph([.text("a", [])])]]
         let one = Doc(blocks: [.list(ordered: true, items: item, start: 1)])
         #expect(one.normalized == Doc(blocks: [.list(ordered: true, items: item)]))
-        #expect(ComposeSerializer.html(one, signature: nil).contains("<ol><li>a</li></ol>"))
+        #expect(ComposeSerializer.html(one, signature: nil).contains("<ol><li dir=\"auto\">a</li></ol>"))
         let bullets = Doc(blocks: [.list(ordered: false, items: item, start: 4)])
         #expect(bullets.normalized == Doc(blocks: [.list(ordered: false, items: item)]))
-        #expect(ComposeSerializer.html(bullets, signature: nil).contains("<ul><li>a</li></ul>"))
+        #expect(ComposeSerializer.html(bullets, signature: nil).contains("<ul><li dir=\"auto\">a</li></ul>"))
         #expect(ComposeSerializer.plainText(bullets, signature: nil) == "- a")
     }
 

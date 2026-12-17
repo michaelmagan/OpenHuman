@@ -27,6 +27,12 @@ private let paragraph = "Lorem ipsum dolor sit amet, consectetur adipiscing elit
         #expect(encoded.suffix(3) == ["", "-- ", "Sam"], "the separator keeps its space and is never a soft break")
     }
 
+    @Test func aBareDoubleDashIsTextNotTheSignatureSeparator() {
+        let encoded = FlowedText.encode("Tips\n--\nmore\n\n-- \nSam").components(separatedBy: "\n")
+        #expect(encoded == ["Tips", "--", "more", "", "-- ", "Sam"], "only the exact separator keeps its space")
+        #expect(FlowedText.decode(encoded.joined(separator: "\n"), delSp: false) == "Tips\n--\nmore\n\n-- \nSam")
+    }
+
     @Test func aLongWordIsNeverCut() {
         let link = "https://example.com/" + String(repeating: "x", count: 120)
         let lines = FlowedText.encode("see \(link) now").components(separatedBy: "\n")

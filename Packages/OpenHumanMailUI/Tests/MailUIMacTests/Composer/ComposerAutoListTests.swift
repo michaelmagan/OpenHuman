@@ -125,7 +125,7 @@ func shownParagraphs(_ text: NSTextView) -> [NSAttributedString] {
         let document = text.document
         #expect(document == Doc(blocks: [.list(ordered: true, items: [item("three"), item("four")], start: 3)]))
         #expect(text.string.contains(marker(ordered: true, 4) + "four"))
-        #expect(ComposeSerializer.html(document, signature: nil).contains("<ol start=\"3\"><li>three</li><li>four</li></ol>"))
+        #expect(ComposeSerializer.html(document, signature: nil).contains("<ol start=\"3\"><li dir=\"auto\">three</li><li dir=\"auto\">four</li></ol>"))
         #expect(ComposeSerializer.plainText(document, signature: nil) == "3. three\n4. four")
     }
 
@@ -136,7 +136,7 @@ func shownParagraphs(_ text: NSTextView) -> [NSAttributedString] {
                                               .paragraph([.text("after", [])])]))
         #expect(text.formatState.list == nil)
         let html = ComposeSerializer.html(text.document, signature: nil)
-        #expect(html.contains("<ul><li>one</li><li>two</li></ul><p style=\"margin:0\">after</p>"), "\(html)")
+        #expect(html.contains("<ul><li dir=\"auto\">one</li><li dir=\"auto\">two</li></ul><p dir=\"auto\" style=\"margin:0\">after</p>"), "\(html)")
     }
 
     @Test func backspaceAtTheStartOfAnItemRemovesItsMarker() async {

@@ -16,7 +16,9 @@ public enum ComposeSerializer {
         return out
     }
 
-    static let paragraphOpen = "<p style=\"margin:0\">"
+    // Why: each block takes its own direction, as in the editor, so a right-to-left paragraph after a left-to-right one
+    // is not aligned and punctuated by the first paragraph's direction
+    static let paragraphOpen = "<p dir=\"auto\" style=\"margin:0\">"
     static let imageStyle = "max-width:100%;height:auto"
 
     static func styleAttribute(_ style: ComposeStyle) -> String {
@@ -42,7 +44,7 @@ public enum ComposeSerializer {
             if let first = RichTextDocument.listStart(start, ordered: ordered) { out += " start=\"\(first)\"" }
             out += ">"
             for item in items {
-                out += "<li>"
+                out += "<li dir=\"auto\">"
                 if item.count == 1, case .paragraph(let inlines) = item[0] {
                     let content = html(inlines)
                     out += content.isEmpty ? "<br>" : content
@@ -53,7 +55,7 @@ public enum ComposeSerializer {
             }
             return out + "</" + tag + ">"
         case .quote(let blocks):
-            return "<blockquote style=\"margin:0 0 0 0.8ex;border-left:1px solid #cccccc;padding-left:1ex\">"
+            return "<blockquote dir=\"auto\" style=\"margin:0 0 0 0.8ex;border-left:1px solid #cccccc;padding-left:1ex\">"
                 + blocks.map(html).joined() + "</blockquote>"
         case .image(let ref):
             var out = "<img src=\"" + escapeAttribute(cidURL(ref.contentID)) + "\" alt=\"" + escapeAttribute(ref.alt ?? "") + "\""
@@ -68,8 +70,11 @@ public enum ComposeSerializer {
         let flat = flatText(inlines)
         var keep = Set<Int>()
         let scalars = Array(flat.unicodeScalars)
+        // A space at a line's edge (the block's, or next to a line break) or after another space would collapse
         for (i, s) in scalars.enumerated() where s == " " {
-            if i == 0 || i == scalars.count - 1 || scalars[i - 1] == " " { keep.insert(i) }
+            if i == 0 || i == scalars.count - 1 || scalars[i - 1] == " " || scalars[i - 1] == "\n" || scalars[i + 1] == "\n" {
+                keep.insert(i)
+            }
         }
         var offset = 0
         return html(inlines, keep: keep, offset: &offset)
@@ -104,6 +109,7 @@ public enum ComposeSerializer {
                 }
             case .lineBreak:
                 out += "<br>"
+                offset += 1
             case .mention(let mention):
                 let label = mention.label
                 offset += label.unicodeScalars.count
@@ -118,7 +124,7 @@ public enum ComposeSerializer {
             switch inline {
             case .text(let s, _): return s
             case .link(_, let inner): return flatText(inner)
-            case .lineBreak: return ""
+            case .lineBreak: return "\n"
             case .mention(let m): return m.label
             }
         }.joined()
@@ -146,7 +152,10 @@ public enum ComposeSerializer {
     public static func plainText(_ doc: RichTextDocument, signature: SignatureHTML?) -> String {
         var lines: [String] = []
         for block in doc.blocks { lines += text(block, indent: "") }
-        var out = lines.map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }.joined(separator: "\n")
+        // The signature separator keeps its space, also when it is part of the text (a plain draft reopened from Gmail)
+        var out = lines.map { line in
+            line == "-- " ? line : line.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
+        }.joined(separator: "\n")
         if let signature {
             let sig = (signature.text ?? PlainTextExtractor.text(fromHTML: signature.html, keepQuotes: true))
                 .trimmingCharacters(in: .whitespacesAndNewlines)

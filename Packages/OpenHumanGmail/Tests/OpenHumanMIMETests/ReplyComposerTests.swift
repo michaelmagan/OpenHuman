@@ -258,6 +258,36 @@ private func skeleton(_ c: ReplyContext, _ mode: ReplyMode, me: [String] = ["me@
         #expect(reply.contains("Chart") && reply.contains("Note") && !reply.contains("<img"), "a reply loads nothing: \(reply)")
     }
 
+    @Test func quotesDropPicturesOnTheSendersMachineOrNetwork() throws {
+        var html = "<html><head><style>.x{background:url(smb://media/y.png);color:blue}</style></head><body>"
+        html += #"<p class="x">Styled</p><img src="file:///Users/sam/Desktop/local.png" alt="Local">"#
+        html += #"<img src="smb://media/share/b.png" alt="Share"><img src="\\files\share\c.png" alt="Network">"#
+        html += #"<img src="C:\pics\d.png" alt="Drive"><img src="afp://media/e.png" alt="Apple share">"#
+        html += #"<img src="https://cdn.example/ok.png" alt="Web"><img src="cid:chart@x">"#
+        html += #"<img srcset="file:///pics/a.png 1x, https://cdn.example/b.png 2x" src="https://cdn.example/b.png">"#
+        html += #"<table background="smb://media/bg.png"><tr><td>Cell</td></tr></table>"#
+        html += #"<div style="background:url(file:///pics/bg.png);color:red">Box</div>"#
+        html += #"<a href="file://server/share/plan.docx">plan</a></body></html>"#
+        for mode in [ReplyMode.reply, .forward] {
+            let q = skeleton(context(html: html, text: nil), mode).quotedHTML
+            for alt in ["Local", "Share", "Network", "Drive", "Apple share", "Cell", "Box", "Styled"] {
+                #expect(q.contains(alt), "\(mode): \(alt) missing from \(q)")
+            }
+            for source in ["file:///", "smb:", "afp:", #"\\files"#, #"c:\pics"#, #"C:\pics"#, "background=\""] {
+                #expect(!q.contains(source), "\(mode): \(source) in \(q)")
+            }
+            #expect(q.contains("href=\"file://server/share/plan.docx\""), "\(mode): a link is no picture and stays")
+        }
+        let forward = skeleton(context(html: html, text: nil), .forward).quotedHTML
+        #expect(forward.contains("<img src=\"https://cdn.example/ok.png\" alt=\"Web\">"), "\(forward)")
+        #expect(forward.contains("<img src=\"cid:chart@x\">") && forward.contains("<img src=\"https://cdn.example/b.png\">"))
+        #expect(forward.contains("<table>") && forward.contains("style=\"color:red\""), "\(forward)")
+        let open = try #require(forward.range(of: "<style>"))
+        let close = try #require(forward.range(of: "</style>"))
+        let css = String(forward[open.upperBound..<close.lowerBound])
+        #expect(css.contains("color:blue") && !css.contains("url("), "\(css)")
+    }
+
     @Test func forwardedStylesDropDeclarationsThatRunCode() throws {
         let html = """
             <html><head><style>.a{color:red;background:url(javascript:alert(1))} .b{width:expression(alert(1))}

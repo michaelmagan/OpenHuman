@@ -347,7 +347,7 @@ public final class ComposeSession: Identifiable {
             let ownText = ComposeSerializer.plainText(document, signature: signature)
             return DraftFields(from: from.address, to: to.tokens, cc: cc.tokens, bcc: bcc.tokens, subject: subject,
                                bodyHTML: "", bodyText: QuoteSplit.joinText(own: ownText, quote: quotedText),
-                               attachments: attachments.filter { !$0.isInline || $0.sourceAttachmentID != nil })
+                               attachments: Self.plainTextParts(attachments))
         }
         let parts = Set(attachments.compactMap { $0.isInline ? $0.contentID : nil })
         let shown = document.keepingImages(parts)
@@ -362,10 +362,17 @@ public final class ComposeSession: Identifiable {
     // Why: an inline part the HTML does not show still travels in multipart/related, and mail apps show it as an
     // attachment, so a picture deleted from the draft (a Gmail-side one included) would still reach the recipient
     public var outgoingAttachments: [DraftAttachmentInfo] {
+        if isPlainText { return Self.plainTextParts(attachments) }
         var shown = Set(document.inlineImageIDs.map { InlineParts.normalize($0).lowercased() })
         shown.formUnion(InlineParts.referencedContentIDs(inHTML: quotedHTML))
         if let signature { shown.formUnion(InlineParts.referencedContentIDs(inHTML: signature.html)) }
         return Self.shownParts(attachments, shown: shown)
+    }
+
+    // What a plain-text message carries: the files, and the inline parts that came with a forwarded message (a
+    // picture added here has no place without HTML)
+    static func plainTextParts(_ attachments: [DraftAttachmentInfo]) -> [DraftAttachmentInfo] {
+        attachments.filter { !$0.isInline || $0.sourceAttachmentID != nil }
     }
 
     // Keeps each file and, per shown Content-ID, the first inline part, so every cid: resolves to exactly one part

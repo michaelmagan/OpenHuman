@@ -151,6 +151,70 @@ struct PastedImageTests {
         #expect(PastedImage.prepared(jpeg, fileExtension: "jpg") == .init(data: jpeg, fileExtension: "jpg"))
     }
 
+    // Re-saves a synthetic picture with the location, camera and rotation a phone writes
+    static func withPhoneMetadata(_ data: Data, type: UTType, orientation: Int = 6) throws -> Data {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let gps: [CFString: Any] = [
+            kCGImagePropertyGPSLatitude: 48.8584, kCGImagePropertyGPSLatitudeRef: "N",
+            kCGImagePropertyGPSLongitude: 2.2945, kCGImagePropertyGPSLongitudeRef: "E",
+        ]
+        let tiff: [CFString: Any] = [kCGImagePropertyTIFFMake: "Synthetic", kCGImagePropertyTIFFModel: "Camera 1"]
+        let properties: [CFString: Any] = [
+            kCGImagePropertyGPSDictionary: gps, kCGImagePropertyTIFFDictionary: tiff,
+            kCGImagePropertyOrientation: orientation,
+        ]
+        let out = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(out as CFMutableData, type.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        #expect(CGImageDestinationFinalize(destination))
+        return out as Data
+    }
+
+    static func properties(_ data: Data) throws -> [CFString: Any] {
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        return try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+    }
+
+    @Test func aPhoneJPEGLosesItsLocationAndCameraDataAndIsTurnedUpright() throws {
+        let plain = SyntheticBitmap.photo(width: 1_200, height: 800, type: .jpeg)
+        let phone = try Self.withPhoneMetadata(plain, type: .jpeg)
+        let before = try Self.properties(phone)
+        #expect(before[kCGImagePropertyGPSDictionary] != nil, "the fixture carries a location")
+        #expect(PastedImage.carriesPersonalMetadata(before))
+
+        let prepared = PastedImage.prepared(phone, fileExtension: "jpg")
+        #expect(prepared.fileExtension == "jpg", "a JPEG stays a JPEG")
+        let after = try Self.properties(prepared.data)
+        #expect(after[kCGImagePropertyGPSDictionary] == nil)
+        let orientation = (after[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+        #expect(orientation == 1)
+        let tiff = after[kCGImagePropertyTIFFDictionary] as? [String: Any] ?? [:]
+        #expect(tiff[kCGImagePropertyTIFFMake as String] == nil && tiff[kCGImagePropertyTIFFModel as String] == nil)
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.width == 800 && info.height == 1_200, "the rotation is applied to the pixels")
+        #expect(!PastedImage.carriesPersonalMetadata(after), "preparing again keeps the bytes")
+        #expect(PastedImage.prepared(prepared.data, fileExtension: "jpg") == prepared)
+    }
+
+    @Test func aSmallPNGWithALocationIsResavedAsPNGWithoutIt() throws {
+        let png = try Self.withPhoneMetadata(SyntheticBitmap.screenshot(width: 400, height: 300, type: .png), type: .png,
+                                             orientation: 1)
+        let prepared = PastedImage.prepared(png, fileExtension: "png")
+        #expect(prepared.fileExtension == "png")
+        let after = try Self.properties(prepared.data)
+        #expect(after[kCGImagePropertyGPSDictionary] == nil)
+        let info = try #require(SyntheticBitmap.info(prepared.data))
+        #expect(info.width == 400 && info.height == 300)
+    }
+
+    @Test func aPictureWithoutPersonalMetadataIsNotFlagged() throws {
+        let jpeg = try Self.properties(SyntheticBitmap.photo(width: 600, height: 400, type: .jpeg))
+        #expect(!PastedImage.carriesPersonalMetadata(jpeg))
+        let png = try Self.properties(SyntheticBitmap.screenshot(width: 600, height: 400, type: .png))
+        #expect(!PastedImage.carriesPersonalMetadata(png))
+    }
+
     @Test func bytesThatAreNoPictureOrMoveAreLeftAlone() {
         let junk = Data([0x89, 0x50, 0x4E, 0x47])
         #expect(PastedImage.prepared(junk, fileExtension: "png") == .init(data: junk, fileExtension: "png"))
