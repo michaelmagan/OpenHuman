@@ -4,6 +4,7 @@ import OpenHumanCore
 
 extension MailStore {
     private static let originHeader = "X-OpenHuman-Origin"
+    static let draftSeenRefreshMillis: Int64 = 300_000
 
     // Returns the drafts whose scheduled send (or send) the reconcile stopped, with the error each was left with
     @discardableResult
@@ -39,6 +40,11 @@ extension MailStore {
                     continue
                 }
                 let uuid: String = row["draft_uuid"]
+                // Why: a later check for a copy sent from another Gmail client needs the last time the draft was known
+                // to exist, after sync has removed its message row. Recorded at most every few minutes
+                if (row["gmail_seen_at"] as Int64?).map({ $0 < now - Self.draftSeenRefreshMillis }) ?? true {
+                    try db.execute(sql: "UPDATE drafts SET gmail_seen_at = ? WHERE draft_uuid = ?", arguments: [now, uuid])
+                }
                 guard let state = DraftState(rawValue: row["state"]), [.editing, .scheduled, .failed].contains(state)
                 else { continue }
                 let dirty = (row["local_version"] as Int) > (row["synced_version"] as Int)
@@ -195,6 +201,7 @@ extension MailStore {
             ("last_error", schedule.lastError.databaseValue),
             ("local_version", 1.databaseValue), ("synced_version", 1.databaseValue),
             ("agent_snapshot_json", (origin == .user ? nil : DraftRowCodec.content(remote.content)).databaseValue),
+            ("gmail_seen_at", now.databaseValue),
             ("created_at", now.databaseValue), ("updated_at", now.databaseValue),
         ] + Self.contentColumns(remote.content)
         try db.execute(sql: """

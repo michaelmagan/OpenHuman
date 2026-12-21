@@ -45,8 +45,7 @@ private func draftRows(_ db: Database) throws -> [String] {
 
         let file = try DatabaseQueue(path: location.databaseURL.path)
         try file.writeWithoutTransaction { db in
-            try db.execute(sql: "ALTER TABLE drafts DROP COLUMN synced_digest")
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v4'")
+            try dropMigrationsAfterV3(db)
         }
         let v3Columns = try file.read(draftColumns)
         #expect(!v3Columns.contains("synced_digest"), "the file is now a v3 store")
@@ -56,12 +55,12 @@ private func draftRows(_ db: Database) throws -> [String] {
         #endif
 
         let (again, _) = try openTemp(dir: dir)
-        #expect(try again.read(draftColumns) == v3Columns + ["synced_digest"])
+        #expect(try again.read(draftColumns) == v3Columns + ["synced_digest"] + schemaV5DraftColumns)
         #expect(try again.read(facts) == before)
         #expect(try again.read(draftRows) == draftsBefore)
         let digests = try again.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM drafts WHERE synced_digest IS NOT NULL") }
         #expect(digests == 0)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4"])
+        #expect(try again.doctor().appliedMigrations == MailStore.migrator().migrations)
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")
         let backups = try FileManager.default.contentsOfDirectory(atPath: location.directory.path).filter { $0.contains(".pre-erase-") }

@@ -82,6 +82,7 @@ struct DraftUpload: Sendable {
                             return .init(.cancel(code: "target_gone", message: "the draft was kept unchanged meanwhile"))
                         }
                         draft = row
+                        if let held = try await heldAsSentElsewhere(draft, report: &report) { return held }
                         build = try await context.build(draft)
                         raw = try build.message.raw(forSend: false)
                         if unscheduled { event = .sendFailed(draft.id, MailStore.goneDraftUnscheduledError) }
@@ -91,6 +92,8 @@ struct DraftUpload: Sendable {
                     }
                 }
             } else {
+                // Why: the drafts sync may have cleared the ids of a draft whose Gmail copy is gone
+                if let held = try await heldAsSentElsewhere(draft, report: &report) { return held }
                 saved = try await create(raw, draft: draft, attempts: op.attempts, messageID: build.message.messageID,
                                          report: &report)
             }
@@ -117,6 +120,40 @@ struct DraftUpload: Sendable {
         } catch {
             return OperationDrainer.classify(error, now: now)
         }
+    }
+
+    // Why: a Gmail copy of this draft was found gone while it had edits here. It may have been sent from another Gmail
+    // client, which leaves the sent copy in its thread under new ids. Created in Gmail again, the draft would be back in
+    // Drafts on every device and could be sent a second time, so the gone copies' threads are read first, and a likely
+    // copy keeps the draft here, failed with a warning. A send waiting on this upload looks for itself, with what it
+    // knows of earlier sends, and the user's earlier warning is not repeated for a copy already looked for
+    private func heldAsSentElsewhere(_ draft: DraftListItem, report: inout OperationDrainer.PassReport) async throws
+        -> OperationDrainer.Decision? {
+        guard draft.state != .sending, let check = try context.store.goneDraftCheck(draft.id)?.unlooked,
+              !check.copies.isEmpty else { return nil }
+        let look = SentElsewhere(draft: draft, after: check.earliestSeen, threads: check.threadIDs,
+                                 threadUnknown: check.threadUnknown)
+        var copy: GmailMessage?
+        for thread in look.threads where copy == nil {
+            report.gmailCalls += 1
+            do {
+                let found = try await context.api.getThread(id: thread.rawValue, format: .metadata,
+                                                            metadataHeaders: SentElsewhere.headers, priority: .queue)
+                copy = found.messages?.first(where: look.matches)
+            } catch GmailError.notFound {
+                // No thread left: nothing was sent in it
+            }
+        }
+        guard let copy else {
+            // A send of the draft still looks, and holds when a thread was never known
+            try context.store.markGoneDraftLooked(draft.id)
+            return nil
+        }
+        // Not held when a send started, or the draft was saved, sent or discarded meanwhile: the send looks itself
+        guard try context.store.holdGoneDraftAsSentElsewhere(draft.id) else { return nil }
+        context.log.notice("draft \(draft.id.rawValue): \(copy.id) in a gone copy's thread has its subject and recipients; not creating it again")
+        return .init(.cancel(code: "target_gone", message: "a copy may already have been sent from another Gmail client"),
+                     event: .sendFailed(draft.id, MailStore.mayHaveBeenSentElsewhereError))
     }
 
     private func create(_ raw: Data, draft: DraftListItem, attempts: Int, messageID: String,

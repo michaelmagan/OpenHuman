@@ -41,12 +41,18 @@ public struct SendProgress: Hashable, Sendable {
     public var checkSentElsewhere: Bool
     // The user sent again after being told such a copy may already have been sent
     public var sentElsewhereConfirmed: Bool
+    // Where that copy is looked for: the threads of the Gmail drafts that were gone (`GoneDraftCheck`). Empty: the
+    // draft's own thread
+    public var elsewhereThreadIDs: [String]
+    // A gone Gmail draft's thread was never known, so the copy cannot be looked for and the send is held
+    public var elsewhereThreadUnknown: Bool
 
     public init(issuedAt: Date? = nil, sends: Int = 0, sentMessageID: String? = nil, wroteMessageIDs: [String] = [], wroteDates: [Int64] = [],
                 priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false,
                 emptyLooks: Int = 0, contentDigest: String? = nil, priorSentDigests: [String] = [],
                 priorSentMessageID: String? = nil, sentKnownAt: Date? = nil, draftSeenAt: Date? = nil,
-                checkSentElsewhere: Bool = false, sentElsewhereConfirmed: Bool = false) {
+                checkSentElsewhere: Bool = false, sentElsewhereConfirmed: Bool = false,
+                elsewhereThreadIDs: [String] = [], elsewhereThreadUnknown: Bool = false) {
         self.issuedAt = issuedAt
         self.sends = sends
         self.sentMessageID = sentMessageID
@@ -63,6 +69,8 @@ public struct SendProgress: Hashable, Sendable {
         self.draftSeenAt = draftSeenAt
         self.checkSentElsewhere = checkSentElsewhere
         self.sentElsewhereConfirmed = sentElsewhereConfirmed
+        self.elsewhereThreadIDs = elsewhereThreadIDs
+        self.elsewhereThreadUnknown = elsewhereThreadUnknown
     }
 
     // A drafts.send of this op may have reached Gmail, or Gmail confirmed one
@@ -73,6 +81,16 @@ public struct SendProgress: Hashable, Sendable {
 
     // Before sending, a copy sent from another Gmail client is looked for by thread, subject and recipients
     public var looksForSentElsewhere: Bool { (recreateGoneDraft || checkSentElsewhere) && !sentElsewhereConfirmed }
+
+    // Why: the Gmail copies were gone and the draft is created again, maybe in a new thread. The copy sent from another
+    // client is looked for in the gone copies' threads, dated after the earliest of them was last known to exist; the
+    // time the new copy was seen says nothing about it
+    public mutating func lookForSentElsewhere(_ check: GoneDraftCheck) {
+        checkSentElsewhere = true
+        elsewhereThreadIDs = check.threadIDs.map(\.rawValue)
+        elsewhereThreadUnknown = check.threadUnknown
+        draftSeenAt = check.earliestSeen
+    }
 
     // Keeps the later of the two times
     public mutating func noteDraftSeen(at date: Date?) {
@@ -102,7 +120,9 @@ extension SendProgress {
                   sentKnownAt: (d["sentKnownAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) },
                   draftSeenAt: (d["draftSeenAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) },
                   checkSentElsewhere: (d["checkSentElsewhere"] as? Bool) ?? false,
-                  sentElsewhereConfirmed: (d["sentElsewhereConfirmed"] as? Bool) ?? false)
+                  sentElsewhereConfirmed: (d["sentElsewhereConfirmed"] as? Bool) ?? false,
+                  elsewhereThreadIDs: d["elsewhereThreadIDs"] as? [String] ?? [],
+                  elsewhereThreadUnknown: (d["elsewhereThreadUnknown"] as? Bool) ?? false)
     }
 
     var json: [String: Any] {
@@ -122,6 +142,8 @@ extension SendProgress {
         if let draftSeenAt { d["draftSeenAt"] = MailStore.storeMillis(draftSeenAt) }
         if checkSentElsewhere { d["checkSentElsewhere"] = true }
         if sentElsewhereConfirmed { d["sentElsewhereConfirmed"] = true }
+        if !elsewhereThreadIDs.isEmpty { d["elsewhereThreadIDs"] = elsewhereThreadIDs }
+        if elsewhereThreadUnknown { d["elsewhereThreadUnknown"] = true }
         return d
     }
 }

@@ -295,7 +295,7 @@ extension MailStore {
             let old = try Int64.fetchOne(db, sql: "SELECT tid FROM drafts WHERE draft_uuid = ?", arguments: [draftID.rawValue])
             try db.execute(sql: """
                 UPDATE drafts SET state = 'sent', last_error = NULL, tid = COALESCE(?, tid),
-                    gmail_thread_id = ?, updated_at = ? WHERE draft_uuid = ?
+                    gmail_thread_id = ?, gone_check_json = NULL, updated_at = ? WHERE draft_uuid = ?
                 """, arguments: [tid, message.gmailThreadID.rawValue, nowMillis(), draftID.rawValue])
             for t in [tid, old].compactMap({ $0 }) { tids.insert(t) }
             finished = draftID.rawValue
@@ -399,10 +399,11 @@ extension MailStore {
         try db.execute(sql: """
             UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, synced_version = MAX(synced_version, ?),
                 remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END,
-                synced_digest = CASE WHEN synced_digest = ? THEN NULL ELSE synced_digest END, updated_at = ?
+                synced_digest = CASE WHEN synced_digest = ? THEN NULL ELSE synced_digest END, gmail_seen_at = ?,
+                updated_at = ?
             WHERE draft_uuid = ?
             """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, min(version, row.localVersion), dropConflict,
-                             DraftRow.goneAcknowledgedDigest, nowMillis(), row.uuid])
+                             DraftRow.goneAcknowledgedDigest, nowMillis(), nowMillis(), row.uuid])
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)

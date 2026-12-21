@@ -218,6 +218,136 @@ import Testing
         #expect(events.sent.isEmpty)
     }
 
+    // MARK: A draft created again after its Gmail copy was gone
+
+    private var edited: DraftContent {
+        DraftContent(to: [EmailAddress(email: "bob@example.com")], cc: [], bcc: [], subject: "Synthetic draft",
+                     bodyHTML: "<p>Edited here</p>", attachments: [])
+    }
+
+    // The compose window saves an edit after the phone sent the draft. Nothing is created in Gmail again, where the
+    // draft would be back in Drafts on every device; it stays here with the warning
+    @Test func anAutosaveAfterGmailsClientSentTheDraftKeepsItHereAndCreatesNothing() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let (copy, _) = try await sentFromGmailClient(h, drainer, id)
+
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+        let save = try h.store.saveDraftRemotely(id)
+        await drainer.drainOnce()
+
+        let status = try h.store.operation(save)?.status
+        #expect(status == .cancelled)
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError && !held.isDirty)
+        #expect(held.content.bodyHTML == edited.bodyHTML, "the edits are kept")
+        #expect(await h.gmail.callCount(.createDraft) == 1, "the Gmail draft was not created again")
+        let drafts = try await h.gmailDraftIDs()
+        #expect(drafts.isEmpty)
+        #expect(events.sendFailures.map(\.1) == [MailStore.mayHaveBeenSentElsewhereError])
+
+        try await h.syncer.refreshDrafts()
+        let kept = try h.draft(id)
+        #expect(kept.state == .failed && kept.lastError == MailStore.mayHaveBeenSentElsewhereError,
+                "the drafts sweep keeps the text")
+
+        // Sending after the warning is the user's confirmation: it is created again and sent once
+        let confirmed = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(confirmed)
+        try await drain(h, drainer, until: confirmed.sendOperationID)
+        let sentStatus = try h.store.operation(confirmed.sendOperationID)?.status
+        #expect(sentStatus == .succeeded)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent.count == 2 && sent.contains(copy))
+        let done = try h.draft(id)
+        #expect(done.state == .sent)
+    }
+
+    // The user was told the draft is gone, edited it, and an autosave created it again in a thread of its own (a new
+    // message answers nothing, so Gmail does not keep it in the old thread). A Send later still looks in the old thread,
+    // an edit after that warning asks again, and only sending right after the warning sends it
+    @Test func aDraftCreatedAgainAfterTheGoneWarningIsHeldAtSendAndAskedAgainAfterAnEdit() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let (copy, uploaded) = try await sentFromGmailClient(h, drainer, id)
+        try await sendFindsItGone(h, drainer, id)
+
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+        let recreated = try await h.upload(id, drainer: drainer)
+        #expect(recreated.state == .editing && recreated.lastError == nil, "no second notice that it is gone")
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        let oldThread = try #require(uploaded.gmailThreadID)
+        #expect(recreated.gmailThreadID != nil && recreated.gmailThreadID != oldThread)
+
+        let later = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let carried = try h.store.sendProgress(later.sendOperationID)
+        #expect(carried.looksForSentElsewhere && carried.elsewhereThreadIDs == [oldThread.rawValue])
+        h.advancePast(later)
+        try await drain(h, drainer, until: later.sendOperationID)
+        let code = try h.store.operation(later.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+
+        // An edit after the warning asks again
+        var rewritten = edited
+        rewritten.bodyHTML = "<p>Edited again</p>"
+        _ = try h.store.updateDraft(id, content: rewritten, expectedVersion: nil)
+        try await h.upload(id, drainer: drainer)
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let asked = try h.store.sendProgress(again.sendOperationID)
+        #expect(asked.looksForSentElsewhere && !asked.sentElsewhereConfirmed)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+        let againCode = try h.store.operation(again.sendOperationID)?.lastErrorCode
+        #expect(againCode == "sent_elsewhere")
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        let sentBefore = try await h.sentOnGmail()
+        #expect(sentBefore == [copy])
+
+        // Sending right after the warning sends it, once
+        let confirmed = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(confirmed)
+        try await drain(h, drainer, until: confirmed.sendOperationID)
+        let status = try h.store.operation(confirmed.sendOperationID)?.status
+        #expect(status == .succeeded)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        let sentAfter = try await h.sentOnGmail()
+        #expect(sentAfter.count == 2)
+        #expect(events.sent.map(\.0) == [id])
+    }
+
+    // The phone deleted the draft rather than sending it: the edit is created again quietly and sends at once
+    @Test func anAutosaveAfterTheDraftWasDeletedElsewhereCreatesItAgainAndItSends() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let uploaded = try await h.upload(id, drainer: drainer)
+        try await h.gmail.deleteDraft(id: try #require(uploaded.gmailDraftID).rawValue)
+
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+        let recreated = try await h.upload(id, drainer: drainer)
+        #expect(recreated.state == .editing && recreated.lastError == nil)
+        #expect(events.sendFailures.isEmpty)
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        try await drain(h, drainer, until: receipt.sendOperationID)
+        let status = try h.store.operation(receipt.sendOperationID)?.status
+        #expect(status == .succeeded)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent.count == 1)
+    }
+
     // MARK: Matching
 
     private func sentMessage(id: String = "m-sent", labels: [String] = ["SENT"], subject: String,
@@ -252,6 +382,9 @@ import Testing
         let skewed = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
                                  at: seen.addingTimeInterval(-60))
         #expect(check.matches(skewed), "a small clock difference still counts")
+        let quickFollowUp = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                        at: seen.addingTimeInterval(-SentElsewhere.clockMargin - 60))
+        #expect(!check.matches(quickFollowUp), "a reply sent a few minutes before the draft was saved is not its copy")
         let unbounded = SentElsewhere(content: content, after: nil)
         let old = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
                               at: Date(timeIntervalSince1970: 1_000_000_000))
@@ -285,6 +418,8 @@ import Testing
 
     @Test func subjectsAreComparedWithoutCaseSpacingOrReplyPrefixes() {
         #expect(SentElsewhere.normalizedSubject("Re: Fwd:  Hello   World ") == "hello world")
+        #expect(SentElsewhere.normalizedSubject("RE : Re[2]: hello world") == "hello world")
+        #expect(SentElsewhere.normalizedSubject("Reply: hello") == "reply: hello", "only whole prefixes go")
         #expect(SentElsewhere.normalizedSubject("hello world") == "hello world")
         #expect(SentElsewhere.normalizedSubject(nil).isEmpty)
         #expect(SentElsewhere.normalizedSubject("Hello") != SentElsewhere.normalizedSubject("Hello again"))

@@ -239,6 +239,8 @@ import Testing
             $0.draftSeenAt = Date(timeIntervalSince1970: 1_789_000_000)
             $0.checkSentElsewhere = true
             $0.sentElsewhereConfirmed = true
+            $0.elsewhereThreadIDs = ["t-gone", "t-gone-again"]
+            $0.elsewhereThreadUnknown = true
         }
         let readBack = try f.store.sendProgress(receipt.sendOperationID)
         #expect(readBack == written)

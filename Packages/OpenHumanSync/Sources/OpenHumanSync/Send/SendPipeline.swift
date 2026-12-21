@@ -126,7 +126,7 @@ struct SendPipeline: Sendable {
         // Why: a Gmail draft that was gone may have been sent from another Gmail client, which gives the copy new ids.
         // Before this send's own first drafts.send, that copy is looked for by thread, subject and recipients
         let elsewhere: SentElsewhere? = progress.looksForSentElsewhere && !sendIssued
-            ? SentElsewhere(draft: draft, after: progress.draftSeenAt) : nil
+            ? SentElsewhere(draft: draft, progress: progress) : nil
 
         // Why: Gmail's copy is looked at before every send. It may be gone, already sent by an earlier attempt whose
         // answer was lost, or changed on another device since this Mac saved it. A local copy that may lack a body
@@ -150,7 +150,10 @@ struct SendPipeline: Sendable {
         case .exists(let found):
             remote = found
             // Why: a check still to come keeps the time the gone draft was last seen, not the copy created again
-            if elsewhere == nil { noteDraftSeen(op, at: now, draft: draft) }
+            // A time recorded in the last minute is not written again
+            if elsewhere == nil, progress.draftSeenAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
+                noteDraftSeen(op, at: now, draft: draft)
+            }
         }
         known.messageIDs = Self.uniqueMessageIDs(known.messageIDs.map { Optional($0) } + [Self.header("Message-ID", of: remote)])
         known.gmailMessageIDs = Self.unique(known.gmailMessageIDs.map { Optional($0) } + [remote.message?.id])
@@ -625,6 +628,8 @@ struct SendPipeline: Sendable {
             try context.store.updateSendProgress(op.id) {
                 $0.wroteMessageIDs.append(returned.id)
                 $0.recreateGoneDraft = false
+                // The gone draft's threads were looked in just now, before creating it again
+                $0.checkSentElsewhere = false
             }
             context.log.notice("draft \(draft.id.rawValue): no sent copy found; created the Gmail draft again")
             return .init(.release(at: now))
@@ -638,7 +643,8 @@ struct SendPipeline: Sendable {
     // A look that fails makes the answer unknown, never "not sent".
     //
     // `elsewhere`, before a first send after the Gmail draft was gone: the thread is also read for a copy sent from
-    // another Gmail client, in the same request. With no thread to read the answer is `.elsewhere(nil)`.
+    // another Gmail client, in the same request, and so are the threads the gone Gmail drafts were in when the draft was
+    // created again in another one. With a gone draft's thread unknown the answer is `.elsewhere(nil)`.
     func findSent(_ known: Known, elsewhere: SentElsewhere? = nil,
                   report: inout OperationDrainer.PassReport) async -> SentCheck {
         var failure: Error?
@@ -660,9 +666,12 @@ struct SendPipeline: Sendable {
                 failure = failure ?? error
             }
         }
-        if let thread = known.threadID, !known.messageIDs.isEmpty || elsewhere != nil {
-            let wanted = Set(known.messageIDs.map { $0.lowercased() })
-            let headers = elsewhere == nil ? ["Message-ID"] : ["Message-ID"] + SentElsewhere.headers
+        var threads: [GmailThreadID] = []
+        if let thread = known.threadID, !known.messageIDs.isEmpty || elsewhere != nil { threads.append(thread) }
+        for thread in elsewhere?.threads ?? [] where !threads.contains(thread) { threads.append(thread) }
+        let wanted = Set(known.messageIDs.map { $0.lowercased() })
+        let headers = elsewhere == nil ? ["Message-ID"] : ["Message-ID"] + SentElsewhere.headers
+        for thread in threads {
             do {
                 report.gmailCalls += 1
                 let found = try await context.api.getThread(id: thread.rawValue, format: .metadata,
@@ -673,17 +682,17 @@ struct SendPipeline: Sendable {
                 }) {
                     return .sent(copy)
                 }
-                if let elsewhere { lookalike = found.messages?.first(where: elsewhere.matches) }
+                if let elsewhere, lookalike == nil { lookalike = found.messages?.first(where: elsewhere.matches) }
             } catch GmailError.notFound {
-                // No thread left: nothing was sent in it
+                // No thread left: nothing was sent in it. A copy sent from Gmail's own client stays in the draft's
+                // thread, so that thread cannot be gone while it holds one
             } catch {
                 failure = failure ?? error
             }
-        } else if elsewhere != nil {
-            return .elsewhere(nil)
         }
         // Why: a likely copy holds the send even when another look failed; either way nothing is sent
         if let lookalike { return .elsewhere(lookalike) }
+        if let elsewhere, elsewhere.cannotLook { return .elsewhere(nil) }
         if let failure { return .unknown(failure) }
         return .notFound
     }
