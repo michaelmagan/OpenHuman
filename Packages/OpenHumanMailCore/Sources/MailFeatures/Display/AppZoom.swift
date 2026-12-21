@@ -21,7 +21,9 @@ public final class AppZoom: Observable, Sendable {
     public static let shared = AppZoom(defaults: nil)
     #endif
 
-    private let defaults: UserDefaults?
+    // Why: UserDefaults is not marked Sendable, but Foundation documents it as thread-safe, and this reference is
+    // immutable and only used for get and set calls; the level itself lives in the Mutex
+    nonisolated(unsafe) private let defaults: UserDefaults?
     private let registrar = ObservationRegistrar()
     private let storage: Mutex<Double>
 
