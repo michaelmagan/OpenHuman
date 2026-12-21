@@ -1,0 +1,97 @@
+import Foundation
+import OpenHumanCore
+import OpenHumanGmail
+import OpenHumanGmailTesting
+import OpenHumanStore
+import Testing
+@testable import OpenHumanSync
+
+// A conversation moved to Trash or Spam on another device or in Gmail reaches Mail through sync. Its scheduled reply
+// must not go out, the draft must stay, and moving the conversation back after the time passed must not send it late
+@Suite struct SendLaterSpamTrashTests {
+    private func scheduleReply(_ h: EngineHarness, thread: String, at sendAt: Date) async throws -> String {
+        let draft = try await h.gmail.createDraft(rawRFC822: rawDraft(subject: "Re: Synthetic plan", sendAt: sendAt),
+                                                  threadID: thread)
+        let stamp = ScheduleLabel(kind: .scheduled, due: sendAt).name
+        var marker = await h.gmail.labelID(named: OHGmailLabels.scheduled)
+        if marker == nil { marker = await h.gmail.addUserLabel(OHGmailLabels.scheduled) }
+        var stampID = await h.gmail.labelID(named: stamp)
+        if stampID == nil { stampID = await h.gmail.addUserLabel(stamp) }
+        let message = try #require(draft.message?.id)
+        let markerID = try #require(marker)
+        let stampLabel = try #require(stampID)
+        await h.gmail.modifyLabels(messageID: message, add: [markerID, stampLabel])
+        return draft.id
+    }
+
+    private func sendOps(_ h: EngineHarness, _ draft: DraftID) throws -> [OperationItem] {
+        try h.ops().filter { if case let .sendDraft(id) = $0.payload { return id == draft } else { return false } }
+    }
+
+    private func conversationHidden(_ h: EngineHarness, _ ref: ThreadRef) throws -> Bool {
+        guard let detail = try h.store.threadDetail(ref.rowID) else { return false }
+        let mail = detail.messages.filter { !$0.isDraft }
+        return !mail.isEmpty && mail.allSatisfy { $0.inTrash || $0.inSpam }
+    }
+
+    private func anotherPass(_ scheduler: Scheduler) async throws {
+        let passes = await scheduler.passes
+        await scheduler.poke()
+        try await eventually("another pass") { await scheduler.passes > passes }
+    }
+
+    @Test(arguments: [false, true])
+    func aMoveInGmailHoldsTheScheduledReplyAndMovingItBackLateDoesNotSendIt(spam: Bool) async throws {
+        let h = try await EngineHarness()
+        let first = await h.gmail.deliver(subject: "Synthetic plan", body: "Synthetic question.")
+        let sendAt = h.clock.now.addingTimeInterval(600)
+        let gmailDraft = try await scheduleReply(h, thread: first.threadID, at: sendAt)
+        let engine = h.engine()
+        await engine.setTestSeams(jitter: .zero)
+        let events = EngineEvents(engine)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let id = try #require(try await engine.fetchDraft(account: h.account, gmailDraftID: GmailDraftID(gmailDraft)))
+        let synced = try #require(try h.store.draft(id))
+        #expect(synced.state == .scheduled)
+        let thread = try #require(synced.thread, "a reply in the synced conversation")
+        let scheduler = try #require(await engine.scheduler(for: h.account))
+
+        // Gmail web moves the whole conversation, the draft included
+        if spam {
+            await h.gmail.modifyLabels(messageID: first.messageID, add: ["SPAM"], remove: ["INBOX"])
+        } else {
+            _ = try await h.gmail.trashThread(id: first.threadID)
+        }
+        _ = try await engine.syncNow(h.account, reason: "test")
+        try await eventually("the move synced") { try conversationHidden(h, thread) }
+        try await anotherPass(scheduler)
+        try await eventually("held") { try h.store.draft(id)?.state == .failed }
+        let held = try #require(try h.store.draft(id))
+        #expect(held.lastError == (spam ? ScheduledSendHolds.spamError : ScheduledSendHolds.trashError))
+        #expect(held.sendAt == synced.sendAt, "the draft keeps its time")
+        #expect(events.needsConfirmation.contains(id))
+
+        h.clock.advance(to: sendAt.addingTimeInterval(1))
+        try await anotherPass(scheduler)
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+
+        // Moved back after its time: it stays a draft that needs the user, and is not sent late
+        if spam {
+            await h.gmail.modifyLabels(messageID: first.messageID, add: ["INBOX"], remove: ["SPAM"])
+        } else {
+            _ = try await h.gmail.untrashThread(id: first.threadID)
+        }
+        _ = try await engine.syncNow(h.account, reason: "test")
+        try await eventually("the move back synced") { try !conversationHidden(h, thread) }
+        try await anotherPass(scheduler)
+        try await eventually("flagged as passed") { try h.store.draft(id)?.lastError == ScheduledSendHolds.passedError }
+        let after = try #require(try h.store.draft(id))
+        #expect(after.state == .failed)
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(await h.gmail.callCount(.sendMessage) == 0)
+        await engine.stop()
+    }
+}
