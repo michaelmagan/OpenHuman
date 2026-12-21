@@ -693,10 +693,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes,
                            let html = tb.getFromStack(UTF8Arrays.html) {
-                            let htmlAttrs = html.getAttributes()!
-                            for attr in attrs.asList() where !htmlAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                htmlAttrs.put(attribute: attr)
-                            }
+                            // OpenHuman change, see Vendor/SwiftSoup/README.md: add only the keys that are missing
+                            // (ignoring case), in one step instead of one key-index rebuild per attribute.
+                            html.getAttributes()!.putClones(of: attrs, onlyMissingIgnoringCase: true)
                         }
                     }
                 case .body:
@@ -705,10 +704,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
                     if startTag.hasAnyAttributes() {
                         startTag.ensureAttributes()
                         if let attrs = startTag._attributes {
-                            let bodyAttrs = body.getAttributes()!
-                            for attr in attrs.asList() where !bodyAttrs.hasKeyIgnoreCase(key: attr.getKeyUTF8()) {
-                                bodyAttrs.put(attribute: attr)
-                            }
+                            // OpenHuman change, see Vendor/SwiftSoup/README.md: add only the keys that are missing
+                            // (ignoring case), in one step instead of one key-index rebuild per attribute.
+                            body.getAttributes()!.putClones(of: attrs, onlyMissingIgnoringCase: true)
                         }
                     }
                 case .input:
@@ -1162,7 +1160,9 @@ enum HtmlTreeBuilderState: String, HtmlTreeBuilderStateProtocol {
 
                         let adopter: Element = Element(formatEl!.tag(), tb.getBaseUri())
                         adopter.treeBuilder = tb
-                        adopter.getAttributes()?.addAll(incoming: formatEl!.getAttributes())
+                        // OpenHuman change, see Vendor/SwiftSoup/README.md: give the adopter its own copies of the
+                        // attributes (addAll shared them with formatEl, which stays in the tree) in one step.
+                        adopter.getAttributes()?.putClones(of: formatEl!.getAttributes())
                         let childNodes: [Node] = furthestBlock!.getChildNodes()
                         for childNode: Node in childNodes {
                             try adopter.appendChild(childNode) // append will reparent. thus the clone to avoid concurrent mod.

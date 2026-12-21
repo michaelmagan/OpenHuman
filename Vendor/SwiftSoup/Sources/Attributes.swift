@@ -1149,6 +1149,99 @@ open class Attributes: NSCopying {
         }
     }
     
+    // OpenHuman change, see Vendor/SwiftSoup/README.md: copies the attributes of `incoming` as new Attribute objects
+    // and stores them in one step. put(attribute:) invalidates the key index on every append and rebuilds it on the
+    // next put, so copying k attributes one by one costs k². Here the list changes once (one owner notification, one
+    // cache invalidation) and the key indexes are carried over and extended, so the cost is linear in the attributes
+    // added. An existing key (case-sensitive) is replaced, as put does. With `onlyMissingIgnoringCase`, keys this
+    // collection already has in any case are skipped instead, as the merge of repeated <html> and <body> start tags
+    // requires; that path only appends, so it never copies the existing list.
+    internal func putClones(of incoming: Attributes?, onlyMissingIgnoringCase: Bool = false) {
+        guard let incoming, incoming !== self else { return }
+        ensureMaterialized()
+        incoming.ensureMaterialized()
+        guard !incoming.attributes.isEmpty else { return }
+        let baseCount = attributes.count
+
+        // Take the current indexes (building them if the list is large enough) so they can be extended without a
+        // copy-on-write of the dictionaries.
+        func takeIndex(_ index: [ByteSlice: Int]?, key: (Attribute) -> ByteSlice) -> [ByteSlice: Int] {
+            if let index { return index }
+            var rebuilt: [ByteSlice: Int] = [:]
+            for (offset, attribute) in attributes.enumerated() where rebuilt[key(attribute)] == nil {
+                rebuilt[key(attribute)] = offset
+            }
+            return rebuilt
+        }
+        ensureKeyIndex()
+        var exactIndex = takeIndex(keyIndexDirty ? nil : keyIndex, key: { $0.keySlice })
+        keyIndex = nil
+        var lowerIndex: [ByteSlice: Int] = [:]
+        if onlyMissingIgnoringCase {
+            ensureLowercasedKeyIndex()
+            lowerIndex = takeIndex(lowercasedKeyIndexDirty ? nil : lowercasedKeyIndex, key: { $0.lowerKeySlice() })
+            lowercasedKeyIndex = nil
+        }
+
+        var appended: [Attribute] = []
+        var replacements: [(Int, Attribute)] = []
+        var addedUppercase = false
+        for attribute in incoming.attributes {
+            if onlyMissingIgnoringCase {
+                let lowerKey = attribute.lowerKeySlice()
+                guard lowerIndex[lowerKey] == nil else { continue }
+                lowerIndex[lowerKey] = baseCount + appended.count
+            }
+            let copy = attribute.clone()
+            if Self.containsAsciiUppercase(copy.keySlice) { addedUppercase = true }
+            if let index = exactIndex[copy.keySlice] {
+                if index >= baseCount {
+                    appended[index - baseCount] = copy
+                } else {
+                    replacements.append((index, copy))
+                }
+            } else {
+                exactIndex[copy.keySlice] = baseCount + appended.count
+                appended.append(copy)
+            }
+        }
+
+        if appended.isEmpty && replacements.isEmpty {
+            // Nothing changed: keep the indexes valid.
+            if attributes.count >= Self.keyIndexThreshold {
+                keyIndex = exactIndex
+                keyIndexDirty = false
+                if onlyMissingIgnoringCase {
+                    lowercasedKeyIndex = lowerIndex
+                    lowercasedKeyIndexDirty = false
+                }
+            } else {
+                keyIndexDirty = true
+                lowercasedKeyIndexDirty = true
+            }
+            return
+        }
+        if replacements.isEmpty {
+            attributes.append(contentsOf: appended)
+        } else {
+            var merged = attributes
+            for (index, copy) in replacements { merged[index] = copy }
+            merged.append(contentsOf: appended)
+            attributes = merged
+        }
+        if addedUppercase { hasUppercaseKeys = true }
+        if attributes.count >= Self.keyIndexThreshold {
+            keyIndex = exactIndex
+            keyIndexDirty = false
+            if onlyMissingIgnoringCase {
+                lowercasedKeyIndex = lowerIndex
+                lowercasedKeyIndexDirty = false
+            }
+        }
+        for copy in appended { copy.observeMutations(in: self) }
+        for (_, copy) in replacements { copy.observeMutations(in: self) }
+    }
+
     /**
      Get a snapshot of the attribute list containing live, mutable attribute references.
      Key and value changes update the containing collections; editing the returned array does not.

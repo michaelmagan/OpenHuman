@@ -1445,14 +1445,11 @@ class HtmlTreeBuilder: TreeBuilder {
             skip = false // can only skip increment from 4.
             let newEl: Element = try insertStartTag(entry!.nodeNameUTF8())
             // newEl.namespace(entry.namespace()) // todo: namespaces
-            // OpenHuman change, see Vendor/SwiftSoup/README.md: copy each attribute instead of sharing the instances
+            // OpenHuman change, see Vendor/SwiftSoup/README.md: copy the attributes instead of sharing the instances
             // through addAll. Shared instances gain one owner per reconstruction, and every later copy rescans that
-            // owner list, so parsing time grew with the square of the input size.
-            if let newAttributes = newEl.getAttributes(), let incoming = entry!.getAttributes() {
-                for attribute in incoming.asList() {
-                    newAttributes.put(attribute: attribute.clone())
-                }
-            }
+            // owner list, so parsing time grew with the square of the input size. putClones stores the copies in one
+            // step, so a wide element is not quadratic in its attribute count either.
+            newEl.getAttributes()?.putClones(of: entry!.getAttributes())
             
             // 10. replace entry with new entry
             formattingElements[pos] = newEl
