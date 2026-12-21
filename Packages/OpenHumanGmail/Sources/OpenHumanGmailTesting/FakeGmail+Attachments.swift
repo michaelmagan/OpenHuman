@@ -97,6 +97,25 @@ extension FakeGmail {
         return (draftID, messageID)
     }
 
+    // Sends a draft as Gmail's own clients (web, phone) do: the draft is removed and the sent copy stays in the draft's
+    // thread under a new message id, with a Message-ID header Gmail generates in place of the draft's. Returns the
+    // sent copy's id, or nil when there is no such draft.
+    @discardableResult
+    public func sendDraftFromGmailClient(id draftID: String, date: Date? = nil) -> String? {
+        guard let old = drafts.removeValue(forKey: draftID), var message = messages[old] else { return nil }
+        removeMessage(old)
+        message.id = nextID()
+        var headers = message.payload.headers ?? []
+        headers.removeAll { $0.name.lowercased() == "message-id" }
+        headers.append(GmailHeader(name: "Message-ID", value: "<client.\(message.id)@mail.fake.openhuman.invalid>"))
+        message.payload.headers = headers
+        message.labels = message.labels.subtracting(["DRAFT"]).union(["SENT"])
+        message.internalDate = nextDate(date)
+        insert(message)
+        recordDeliveries(messageID: message.id, raw: Self.rawRFC822(message.payload))
+        return message.id
+    }
+
     // A sent copy's HTML part is then given by attachment ID alone, as Gmail does for large parts, and attachments.get
     // serves `html` for it. Nil sends copies as they are.
     public func setSentHTMLByAttachmentID(_ html: String?) { sentHTMLByAttachmentID = html }

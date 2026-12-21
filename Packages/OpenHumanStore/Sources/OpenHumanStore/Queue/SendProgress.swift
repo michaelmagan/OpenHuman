@@ -34,11 +34,19 @@ public struct SendProgress: Hashable, Sendable {
     public var priorSentMessageID: String?
     // When this send's sent copy became known; recording it here is retried for a while from then
     public var sentKnownAt: Date?
+    // The latest time the Gmail draft was known to exist. A copy sent from another Gmail client is dated after it.
+    public var draftSeenAt: Date?
+    // The Gmail draft was gone and is created again for this send: before sending, a message sent in its thread with
+    // its subject and recipients is taken as a copy sent from another client
+    public var checkSentElsewhere: Bool
+    // The user sent again after being told such a copy may already have been sent
+    public var sentElsewhereConfirmed: Bool
 
     public init(issuedAt: Date? = nil, sends: Int = 0, sentMessageID: String? = nil, wroteMessageIDs: [String] = [], wroteDates: [Int64] = [],
                 priorMessageIDs: [String] = [], priorGmailMessageIDs: [String] = [], recreateGoneDraft: Bool = false,
                 emptyLooks: Int = 0, contentDigest: String? = nil, priorSentDigests: [String] = [],
-                priorSentMessageID: String? = nil, sentKnownAt: Date? = nil) {
+                priorSentMessageID: String? = nil, sentKnownAt: Date? = nil, draftSeenAt: Date? = nil,
+                checkSentElsewhere: Bool = false, sentElsewhereConfirmed: Bool = false) {
         self.issuedAt = issuedAt
         self.sends = sends
         self.sentMessageID = sentMessageID
@@ -52,6 +60,9 @@ public struct SendProgress: Hashable, Sendable {
         self.priorSentDigests = priorSentDigests
         self.priorSentMessageID = priorSentMessageID
         self.sentKnownAt = sentKnownAt
+        self.draftSeenAt = draftSeenAt
+        self.checkSentElsewhere = checkSentElsewhere
+        self.sentElsewhereConfirmed = sentElsewhereConfirmed
     }
 
     // A drafts.send of this op may have reached Gmail, or Gmail confirmed one
@@ -59,6 +70,16 @@ public struct SendProgress: Hashable, Sendable {
 
     // An earlier send of this draft may have delivered content other than what this send sends
     public var earlierVersionMayHaveGone: Bool { priorSentDigests.contains { $0 != contentDigest } }
+
+    // Before sending, a copy sent from another Gmail client is looked for by thread, subject and recipients
+    public var looksForSentElsewhere: Bool { (recreateGoneDraft || checkSentElsewhere) && !sentElsewhereConfirmed }
+
+    // Keeps the later of the two times
+    public mutating func noteDraftSeen(at date: Date?) {
+        guard let date else { return }
+        if let seen = draftSeenAt, seen >= date { return }
+        draftSeenAt = date
+    }
 }
 
 extension SendProgress {
@@ -78,7 +99,10 @@ extension SendProgress {
                   contentDigest: d["contentDigest"] as? String,
                   priorSentDigests: d["priorSentDigests"] as? [String] ?? [],
                   priorSentMessageID: d["priorSentMessageID"] as? String,
-                  sentKnownAt: (d["sentKnownAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) })
+                  sentKnownAt: (d["sentKnownAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) },
+                  draftSeenAt: (d["draftSeenAt"] as? NSNumber).map { MailStore.storeDate(millis: $0.int64Value) },
+                  checkSentElsewhere: (d["checkSentElsewhere"] as? Bool) ?? false,
+                  sentElsewhereConfirmed: (d["sentElsewhereConfirmed"] as? Bool) ?? false)
     }
 
     var json: [String: Any] {
@@ -95,6 +119,9 @@ extension SendProgress {
         if !priorSentDigests.isEmpty { d["priorSentDigests"] = priorSentDigests }
         if let priorSentMessageID { d["priorSentMessageID"] = priorSentMessageID }
         if let sentKnownAt { d["sentKnownAt"] = MailStore.storeMillis(sentKnownAt) }
+        if let draftSeenAt { d["draftSeenAt"] = MailStore.storeMillis(draftSeenAt) }
+        if checkSentElsewhere { d["checkSentElsewhere"] = true }
+        if sentElsewhereConfirmed { d["sentElsewhereConfirmed"] = true }
         return d
     }
 }

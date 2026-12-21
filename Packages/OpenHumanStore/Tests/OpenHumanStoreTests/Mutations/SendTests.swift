@@ -223,8 +223,10 @@ import Testing
         let id = try f.syncedDraft()
         let receipt = try f.store.send(id, undoWindow: .zero, origin: .app)
         let plain = try f.store.sendProgress(receipt.sendOperationID)
-        #expect(plain.contentDigest != nil && plain == SendProgress(contentDigest: plain.contentDigest),
-                "a first send records only what it sends")
+        let expected = SendProgress(contentDigest: plain.contentDigest, draftSeenAt: plain.draftSeenAt)
+        #expect(plain.contentDigest != nil && plain == expected,
+                "a first send records only what it sends, and when its Gmail draft was saved")
+        #expect(!plain.looksForSentElsewhere && !plain.sentElsewhereConfirmed)
         let issued = Date(timeIntervalSince1970: 1_790_000_000.25)
         let written = try f.store.updateSendProgress(receipt.sendOperationID) {
             $0.issuedAt = issued
@@ -234,8 +236,13 @@ import Testing
             $0.emptyLooks = 3
             $0.priorSentDigests = ["", "abc"]
             $0.priorSentMessageID = "sm-earlier"
+            $0.draftSeenAt = Date(timeIntervalSince1970: 1_789_000_000)
+            $0.checkSentElsewhere = true
+            $0.sentElsewhereConfirmed = true
         }
-        #expect(try f.store.sendProgress(receipt.sendOperationID) == written)
+        let readBack = try f.store.sendProgress(receipt.sendOperationID)
+        #expect(readBack == written)
+        #expect(readBack.checkSentElsewhere && readBack.sentElsewhereConfirmed && !readBack.looksForSentElsewhere)
         #expect(written.issuedAt == issued && written.sends == 2 && written.wroteDates == [1_790_000_000])
         #expect(written.emptyLooks == 3 && written.priorSentMessageID == "sm-earlier")
     }

@@ -52,7 +52,9 @@ enum SendMutations {
         // Why: saving or scheduling a draft already reported as gone clears its error but records the acknowledgement;
         // a send after that must still look for the copy that may have been sent elsewhere
         let goneBefore = (row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)) || row.goneAcknowledged
-        let prior = try earlierSends(of: row, recreate: goneBefore, in: db)
+        var prior = try earlierSends(of: row, recreate: goneBefore, in: db)
+        // Why: the user was told a copy may already have been sent from another client, and sent it again anyway
+        prior.sentElsewhereConfirmed = row.state == .failed && row.lastError == MailStore.mayHaveBeenSentElsewhereError
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)
         try MailStore.storeSendProgress(prior, op: send, in: db)
@@ -170,6 +172,14 @@ enum SendMutations {
             if progress.priorSentMessageID == nil {
                 progress.priorSentMessageID = earlier.sentMessageID ?? earlier.priorSentMessageID
             }
+            progress.noteDraftSeen(at: earlier.draftSeenAt)
+        }
+        // Why: Gmail dates a draft's message when it was saved, so the draft existed then; a copy of it sent from
+        // another client is dated later
+        if let message = row.gmailMessageID, let saved = try Int64.fetchOne(db, sql: """
+            SELECT internal_date FROM messages WHERE account_id = ? AND gmail_message_id = ?
+            """, arguments: [row.account, message]) {
+            progress.noteDraftSeen(at: MailStore.storeDate(millis: saved))
         }
         // The draft's message as it is now may be the one an earlier send left; its row may be gone by the next look
         if hasEarlier || recreate, let message = row.gmailMessageID {
@@ -226,9 +236,16 @@ extension MailStore {
     public static let thisOrEarlierVersionSentError =
         "This message or an earlier version of it may already have been sent. Check Sent before doing anything else."
 
+    // The error a send is failed with when a message with the draft's subject and recipients was sent in its thread
+    // after the draft was last seen: Gmail's own clients send a draft under new ids, so this may be it. Sending again
+    // after this error sends it.
+    public static let mayHaveBeenSentElsewhereError =
+        "This message may already have been sent from Gmail or another app. Check Sent. To send it anyway, send it again."
+
     // The Gmail draft is gone after a send: "Send again" looks for a sent copy once more, then creates it again
     public static func isGmailDraftGoneError(_ error: String?) -> Bool {
         error == gmailDraftGoneSendError || error == legacyGmailDraftGoneSendError || error == sentCopyMissingSendError
+            || error == mayHaveBeenSentElsewhereError
     }
 
     // A failed send whose text may be the only copy left: the drafts sweep keeps it even when its Gmail draft is gone

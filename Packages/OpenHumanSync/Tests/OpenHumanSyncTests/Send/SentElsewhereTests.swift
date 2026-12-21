@@ -1,0 +1,292 @@
+import Foundation
+import OpenHumanCore
+import OpenHumanGmail
+import OpenHumanGmailTesting
+import OpenHumanStore
+import Testing
+@testable import OpenHumanSync
+
+// A draft sent from Gmail's own client (web or phone) keeps its thread, but the sent copy gets a new message id and a
+// Message-ID header Gmail generates. Sending it again from here must not send a second copy without asking.
+@Suite struct SentElsewhereTests {
+    private func ownMessageID(_ h: WriteHarness, _ id: DraftID) throws -> String {
+        let account = try h.store.accounts().first { $0.id == h.account }
+        return DraftMessage.messageID(for: try h.draft(id), account: account)
+    }
+
+    private func drain(_ h: WriteHarness, _ drainer: OperationDrainer, until op: OperationID,
+                       passes limit: Int = 200) async throws {
+        var passes = 0
+        while try h.store.operation(op)?.status == .pending, passes < limit {
+            await drainer.drainOnce()
+            guard try h.store.operation(op)?.status == .pending,
+                  let wake = try h.store.nextWakeTime(account: h.account) else { break }
+            h.instant.advance(by: .seconds(max(0, wake.timeIntervalSince(h.clock.now)) + 0.01))
+            passes += 1
+        }
+    }
+
+    // Uploads a draft, then sends it from Gmail's own client a minute later. Returns the sent copy's id.
+    private func sentFromGmailClient(_ h: WriteHarness, _ drainer: OperationDrainer, _ id: DraftID) async throws
+        -> (copy: String, uploaded: DraftListItem) {
+        let uploaded = try await h.upload(id, drainer: drainer)
+        let gmailDraft = try #require(uploaded.gmailDraftID).rawValue
+        let sent = await h.gmail.sendDraftFromGmailClient(id: gmailDraft, date: h.clock.now.addingTimeInterval(60))
+        let copy = try #require(sent)
+        return (copy, uploaded)
+    }
+
+    // The first send finds the Gmail draft gone and nothing it can recognise: it fails as gone, sending nothing
+    private func sendFindsItGone(_ h: WriteHarness, _ drainer: OperationDrainer, _ id: DraftID) async throws {
+        let first = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(first)
+        try await drain(h, drainer, until: first.sendOperationID)
+        let code = try h.store.operation(first.sendOperationID)?.lastErrorCode
+        #expect(code == "draft_gone")
+        let failed = try h.draft(id)
+        #expect(failed.state == .failed && failed.lastError == MailStore.gmailDraftGoneSendError)
+    }
+
+    // MARK: What Gmail's own client does
+
+    @Test func gmailsOwnClientSendsADraftUnderNewIdsInTheSameThread() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft(cc: ["carol@example.com"])
+        let (copy, uploaded) = try await sentFromGmailClient(h, drainer, id)
+        let thread = try #require(uploaded.gmailThreadID).rawValue
+        #expect(copy != uploaded.gmailMessageID?.rawValue, "the sent copy has a new message id")
+        let members = await h.gmail.messageIDs(inThread: thread)
+        #expect(members == [copy], "it stays in the draft's thread, and the draft is gone")
+        let raw = try await h.rawOnGmail(copy)
+        let ours = SendPipeline.bare(try ownMessageID(h, id))
+        #expect(!raw.contains(ours), "Gmail replaced the draft's Message-ID")
+        let drafts = try await h.gmailDraftIDs()
+        #expect(drafts.isEmpty)
+    }
+
+    // MARK: Send again after the draft was sent from another client
+
+    @Test func sendAgainAfterADraftWasSentFromGmailsClientSendsNothingUntilTheUserConfirms() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft(cc: ["carol@example.com"])
+        let (copy, _) = try await sentFromGmailClient(h, drainer, id)
+        try await sendFindsItGone(h, drainer, id)
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let carried = try h.store.sendProgress(again.sendOperationID)
+        #expect(carried.recreateGoneDraft && carried.looksForSentElsewhere)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+
+        let code = try h.store.operation(again.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(await h.gmail.callCount(.createDraft) == 1, "the Gmail draft was not created again")
+        let sentBefore = try await h.sentOnGmail()
+        #expect(sentBefore == [copy], "no second copy went out")
+        #expect(events.sent.isEmpty)
+
+        try await h.syncer.refreshDrafts()
+        let kept = try h.draft(id)
+        #expect(kept.state == .failed && kept.lastError == MailStore.mayHaveBeenSentElsewhereError,
+                "the drafts sweep keeps the text")
+
+        // Sending again after the warning is the user's confirmation
+        let confirmed = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let progress = try h.store.sendProgress(confirmed.sendOperationID)
+        #expect(progress.sentElsewhereConfirmed && !progress.looksForSentElsewhere)
+        h.advancePast(confirmed)
+        try await drain(h, drainer, until: confirmed.sendOperationID)
+        let status = try h.store.operation(confirmed.sendOperationID)?.status
+        #expect(status == .succeeded)
+        #expect(await h.gmail.callCount(.createDraft) == 2)
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sentAfter = try await h.sentOnGmail()
+        #expect(sentAfter.count == 2)
+        let done = try h.draft(id)
+        #expect(done.state == .sent)
+    }
+
+    @Test(arguments: [true, false])
+    func anUnrelatedLaterSentMessageInTheThreadDoesNotHoldTheSend(differentSubject: Bool) async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let uploaded = try await h.upload(id, drainer: drainer)
+        let thread = try #require(uploaded.gmailThreadID).rawValue
+        try await h.gmail.deleteDraft(id: try #require(uploaded.gmailDraftID).rawValue)
+        let subject = differentSubject ? "Another topic" : "Synthetic draft"
+        let to = differentSubject ? "bob@example.com" : "carol@example.com"
+        let other = await h.gmail.deliver(from: h.gmail.accountEmail, to: to, subject: subject, labels: ["SENT"],
+                                          threadID: thread, date: h.clock.now.addingTimeInterval(60))
+        try await sendFindsItGone(h, drainer, id)
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+
+        let status = try h.store.operation(again.sendOperationID)?.status
+        #expect(status == .succeeded)
+        #expect(await h.gmail.callCount(.createDraft) == 2, "the Gmail draft was created again")
+        #expect(await h.gmail.callCount(.sendDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent.count == 2 && sent.contains(other.messageID))
+        let done = try h.draft(id)
+        #expect(done.state == .sent)
+        #expect(events.sent.map(\.0) == [id])
+    }
+
+    // MARK: Failing safe
+
+    @Test func aThreadThatCannotBeReadSendsNothing() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try h.newDraft()
+        let (copy, uploaded) = try await sentFromGmailClient(h, drainer, id)
+        try await sendFindsItGone(h, drainer, id)
+        let thread = try #require(uploaded.gmailThreadID).rawValue
+        await h.gmail.failThread(thread, with: .server(status: 503, message: nil))
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID, passes: 30)
+
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(await h.gmail.callCount(.createDraft) == 1, "the Gmail draft was not created again")
+        let sent = try await h.sentOnGmail()
+        #expect(sent == [copy])
+        let state = try h.draft(id).state
+        #expect(state == .sending || state == .failed)
+    }
+
+    @Test func aDraftWithNoKnownThreadIsHeldNotSent() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let probe = ProbeGmail(h.gmail)
+        probe.answerCreatedDraftsWithoutThread(true)
+        let drainer = h.drainer(api: probe, events: events)
+        let id = try h.newDraft()
+        let (copy, uploaded) = try await sentFromGmailClient(h, drainer, id)
+        #expect(uploaded.gmailThreadID == nil)
+        try await sendFindsItGone(h, drainer, id)
+
+        let again = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(again)
+        try await drain(h, drainer, until: again.sendOperationID)
+
+        let code = try h.store.operation(again.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(await h.gmail.callCount(.createDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent == [copy])
+        #expect(events.sent.isEmpty)
+    }
+
+    // MARK: An edit sent here after the Gmail draft was sent from another client
+
+    @Test func anEditSentAfterTheDraftWasSentFromGmailsClientIsHeldNotSentTwice() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let (copy, _) = try await sentFromGmailClient(h, drainer, id)
+        let edited = DraftContent(to: [EmailAddress(email: "bob@example.com")], cc: [], bcc: [],
+                                  subject: "Synthetic draft", bodyHTML: "<p>Edited here</p>", attachments: [])
+        _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(receipt)
+        try await drain(h, drainer, until: receipt.sendOperationID)
+
+        let code = try h.store.operation(receipt.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(held.content.bodyHTML == edited.bodyHTML, "the edits are kept")
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        let sent = try await h.sentOnGmail()
+        #expect(sent == [copy])
+        #expect(events.sent.isEmpty)
+    }
+
+    // MARK: Matching
+
+    private func sentMessage(id: String = "m-sent", labels: [String] = ["SENT"], subject: String,
+                             to: String, cc: String? = nil, bcc: String? = nil, at date: Date?) -> GmailMessage {
+        var headers = [GmailHeader(name: "Subject", value: subject), GmailHeader(name: "To", value: to)]
+        if let cc { headers.append(GmailHeader(name: "Cc", value: cc)) }
+        if let bcc { headers.append(GmailHeader(name: "Bcc", value: bcc)) }
+        let millis = date.map { String(Int64($0.timeIntervalSince1970 * 1000)) }
+        return GmailMessage(id: id, threadId: "t-1", labelIds: labels, internalDate: millis,
+                            payload: GmailMessagePart(headers: headers))
+    }
+
+    private let seen = Date(timeIntervalSince1970: 1_790_000_000)
+
+    private var content: DraftContent {
+        DraftContent(to: [EmailAddress(email: "Bob@Example.com")], cc: [EmailAddress(email: "carol@example.com")],
+                     bcc: [EmailAddress(email: "dan@example.com")], subject: "Re:  Quarterly  plan", bodyHTML: "",
+                     attachments: [])
+    }
+
+    @Test func aCopyWithTheSameSubjectAndRecipientsSentAfterTheDraftWasSeenMatches() {
+        let check = SentElsewhere(content: content, after: seen)
+        let later = seen.addingTimeInterval(60)
+        let all = sentMessage(subject: "RE: quarterly plan", to: "Bob <bob@example.com>", cc: "carol@example.com",
+                              bcc: "dan@example.com", at: later)
+        #expect(check.matches(all))
+        let bccDropped = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                     at: later)
+        #expect(check.matches(bccDropped), "a copy that does not show Bcc still matches")
+        let undated = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com", at: nil)
+        #expect(check.matches(undated), "a copy with no date counts")
+        let skewed = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                 at: seen.addingTimeInterval(-60))
+        #expect(check.matches(skewed), "a small clock difference still counts")
+        let unbounded = SentElsewhere(content: content, after: nil)
+        let old = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                              at: Date(timeIntervalSince1970: 1_000_000_000))
+        #expect(unbounded.matches(old), "with no time known, any such copy counts")
+    }
+
+    @Test func otherMessagesInTheThreadDoNotMatch() {
+        let check = SentElsewhere(content: content, after: seen, excluding: ["m-replied"])
+        let later = seen.addingTimeInterval(60)
+        let before = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                 at: seen.addingTimeInterval(-3_600))
+        #expect(!check.matches(before), "sent before the draft was last seen")
+        let otherSubject = sentMessage(subject: "Quarterly budget", to: "bob@example.com", cc: "carol@example.com",
+                                       at: later)
+        #expect(!check.matches(otherSubject))
+        let fewer = sentMessage(subject: "Quarterly plan", to: "bob@example.com", at: later)
+        #expect(!check.matches(fewer), "different recipients")
+        let more = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com, eve@example.com",
+                               at: later)
+        #expect(!check.matches(more))
+        let draft = sentMessage(labels: ["DRAFT"], subject: "Quarterly plan", to: "bob@example.com",
+                                cc: "carol@example.com", at: later)
+        #expect(!check.matches(draft), "a draft is not a sent copy")
+        let received = sentMessage(labels: ["INBOX"], subject: "Quarterly plan", to: "bob@example.com",
+                                   cc: "carol@example.com", at: later)
+        #expect(!check.matches(received))
+        let replied = sentMessage(id: "m-replied", subject: "Quarterly plan", to: "bob@example.com",
+                                  cc: "carol@example.com", at: later)
+        #expect(!check.matches(replied), "the message the draft replies to")
+    }
+
+    @Test func subjectsAreComparedWithoutCaseSpacingOrReplyPrefixes() {
+        #expect(SentElsewhere.normalizedSubject("Re: Fwd:  Hello   World ") == "hello world")
+        #expect(SentElsewhere.normalizedSubject("hello world") == "hello world")
+        #expect(SentElsewhere.normalizedSubject(nil).isEmpty)
+        #expect(SentElsewhere.normalizedSubject("Hello") != SentElsewhere.normalizedSubject("Hello again"))
+    }
+}

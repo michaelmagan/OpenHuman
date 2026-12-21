@@ -51,7 +51,10 @@ enum GoneDrafts {
         guard [.editing, .scheduled, .failed, .sending].contains(row.state), row.isDirty else { return .notDirty }
         // Why: the user was already told this draft is gone and acted on it anyway (scheduled it again, saved it):
         // it is created again as they left it, schedule included, and is not reported as gone a second time
-        if row.goneAcknowledged { return .recreate(unscheduled: false) }
+        if row.goneAcknowledged {
+            try lookForSentElsewhere(row, in: db)
+            return .recreate(unscheduled: false)
+        }
         let scheduled = row.state == .scheduled || row.sendAt != nil
             || DraftMutations.withoutSendAt(row.headers).count != row.headers.count
         if row.contentUnchangedSinceSync {
@@ -65,10 +68,23 @@ enum GoneDrafts {
             try DraftMutations.cancelPendingUpserts(of: row, in: db)
             return .kept(stoppedASend: scheduled || row.state == .sending)
         }
-        guard scheduled, row.state != .sending else { return .recreate(unscheduled: false) }
+        guard scheduled, row.state != .sending else {
+            try lookForSentElsewhere(row, in: db)
+            return .recreate(unscheduled: false)
+        }
         let sets = DraftMutations.unschedule(row).filter { $0.0 != "last_error" }
             + [("last_error", MailStore.goneDraftUnscheduledError.databaseValue)]
         _ = try DraftMutations.bump(row, sets: sets, in: db)
         return .recreate(unscheduled: true)
+    }
+
+    // Why: the copy that is gone may have been sent from another Gmail client, under ids this Mac never learns. A send
+    // waiting on this upload looks for it in the thread before sending the copy created now
+    static func lookForSentElsewhere(_ row: DraftRow, in db: Database) throws {
+        guard let op = try SendMutations.liveSendOp(for: row.uuid, in: db) else { return }
+        var progress = try MailStore.sendProgress(op, in: db)
+        guard !progress.checkSentElsewhere else { return }
+        progress.checkSentElsewhere = true
+        try MailStore.storeSendProgress(progress, op: op, in: db)
     }
 }
