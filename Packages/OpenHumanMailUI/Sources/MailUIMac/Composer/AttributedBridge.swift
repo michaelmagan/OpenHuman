@@ -82,9 +82,10 @@ public struct AttributedBridge {
 
     public init(font: NSFont, textColor: NSColor = .textColor, linkColor: NSColor = .linkColor,
                 placeholderColor: NSColor = .placeholderTextColor, lineHeight: CGFloat? = nil,
-                ghostColor: NSColor = .secondaryLabelColor, maxImageFraction: CGFloat = 1) {
+                ghostColor: NSColor = .secondaryLabelColor, maxImageFraction: CGFloat = 1, imageZoom: CGFloat = 1) {
         self.font = font
         self.maxImageFraction = maxImageFraction
+        self.imageZoom = imageZoom > 0 && imageZoom.isFinite ? imageZoom : 1
         self.textColor = textColor
         self.linkColor = linkColor
         self.placeholderColor = placeholderColor
