@@ -276,10 +276,18 @@ import Testing
         _ = try f.store.migrateLocalReminders(account: f.account)
         let id = try reminderID(f, "t1")
         let op = try #require(try journal(f)[id]?.opID)
+        // Only finished changes are garbage-collected, and finishing one already undid its local labels
         try f.store.write { db in
+            let linked = try MailStore.linkedMessages(op: op, in: db)
+            try db.execute(sql: "UPDATE pending_operations SET status = 'cancelled', updated_at = 0 WHERE op_id = ?",
+                           arguments: [op])
             try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [op])
-            try db.execute(sql: "DELETE FROM pending_operations WHERE op_id = ?", arguments: [op])
+            try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
+            try ThreadAggregator.refresh(tids: Set(linked.map(\.tid)), in: db)
         }
+        try f.store.garbageCollectOperations(now: Date())
+        let left = try f.ops()
+        #expect(left.allSatisfy { $0.id.rawValue != op })
         #expect(try f.store.migrateLocalReminders(account: f.account).failed == 1)
         #expect(try f.store.migrateLocalReminders(account: f.account).queued == 1)
         #expect(try journal(f)[id]?.status == .queued)
