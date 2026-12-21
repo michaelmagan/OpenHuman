@@ -503,7 +503,9 @@ final class MessageContainerView: NSView {
         case .rendered(.empty):
             views = [readerLabel("(No content)", theme.typeBody, theme.textTertiary)]
         case .rendered(.plain(let document)):
-            let view = PlainTextMessageView(document, theme: theme, quotesExpanded: quotesExpanded, zoom: controller.zoom)
+            // The email's text is at actual size and zoomed with the page, as an HTML body is
+            let view = PlainTextMessageView(document, theme: controller.contentTheme, quotesExpanded: quotesExpanded,
+                                            zoom: controller.zoom)
             let key = key
             view.onLink = { [weak controller, weak view] url in
                 if let view, let index = PlainTextMessageView.dateIndex(url) {

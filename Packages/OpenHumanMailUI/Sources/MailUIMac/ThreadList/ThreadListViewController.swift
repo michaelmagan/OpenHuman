@@ -14,7 +14,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     private var retryLabel: NSTextField?
     private(set) var style: ThreadRowStyle
     private var baseTheme: ThemeTokens
-    public let zoom: ReaderPreferences
+    public let zoom: AppZoom
     private var appliedZoom: Double
     private var zoomObservation: ObservationLoop?
     private let format = ThreadRowFormatting()
@@ -72,12 +72,13 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         }
     }
 
-    public init(theme: ThemeTokens, zoom: ReaderPreferences = .shared) {
+    public init(theme: ThemeTokens, zoom: AppZoom = .shared) {
         baseTheme = theme
         self.zoom = zoom
-        appliedZoom = zoom.textZoom
-        style = ThreadRowStyle(theme: theme.listZoomed(zoom.textZoom))
-        tipPresenter = KeycapTooltipPresenter(theme: theme)
+        appliedZoom = zoom.factor
+        let zoomed = theme.zoomed(zoom.factor)
+        style = ThreadRowStyle(theme: zoomed)
+        tipPresenter = KeycapTooltipPresenter(theme: zoomed)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -989,7 +990,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     }
 
     private func zoomChanged() {
-        let value = zoom.textZoom
+        let value = zoom.factor
         guard value != appliedZoom else { return }
         appliedZoom = value
         restyle()
@@ -997,8 +998,9 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     private func restyle() {
         let oldHeight = max(tableView.rowHeight, 1)
-        style = ThreadRowStyle(theme: baseTheme.listZoomed(appliedZoom))
-        tipPresenter.apply(theme: baseTheme)
+        let zoomed = baseTheme.zoomed(appliedZoom)
+        style = ThreadRowStyle(theme: zoomed)
+        tipPresenter.apply(theme: zoomed)
         guard isViewLoaded else { return }
         let clip = scrollView.contentView
         let top = clip.bounds.origin.y / oldHeight

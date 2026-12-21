@@ -266,7 +266,7 @@ import Testing
         }
         let key = try #require(thread)
         let controller = ReaderViewController(theme: .light, webKit: TestWebKit.noNetwork,
-                                              preferences: ReaderPreferences(defaults: nil))
+                                              zoom: AppZoom(defaults: nil))
         let host = StubHost(router)
         controller.host = host
         let readerWindow = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 1200, height: 900),

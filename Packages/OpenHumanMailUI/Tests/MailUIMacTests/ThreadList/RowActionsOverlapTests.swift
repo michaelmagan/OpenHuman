@@ -31,7 +31,7 @@ struct RowActionsOverlapTests {
                                                   appearance: darkThemeIDs.contains(themeID) ? .dark : .light,
                                                   preferences: ThemePreferences(density: density)).tokens
         tokens.density = density
-        return tokens.listZoomed(zoom)
+        return tokens.zoomed(zoom)
     }
 
     enum Content: CaseIterable {

@@ -21,7 +21,7 @@ public struct MainWindowRoot: View {
         let resolved = themes.resolved
         let calendarWindowOpen = environment.calendarWindow?.isOpen == true
         MailShellView(router: router, inspectorShown: inspectorShown(hidden: calendarWindowOpen),
-                      inspectorWidth: CGFloat(resolved.tokens.component.sidebar.width)) {
+                      inspectorWidth: CGFloat(themes.zoomedResolved.tokens.component.sidebar.width)) {
             MainContentRepresentable(router: router, theme: resolved.tokens, hidesMail: calendarWindowOpen, onMake: onAttach)
                 .overlay { ReviewHostView(environment: environment) }
                 .overlay { ComposerHostView(manager: environment.compose) }

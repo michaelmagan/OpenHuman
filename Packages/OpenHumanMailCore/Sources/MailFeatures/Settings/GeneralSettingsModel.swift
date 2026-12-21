@@ -138,8 +138,8 @@ public final class GeneralSettingsModel {
     }
     public static let accountCountsNote = "The number on each account picture and on All Inboxes. Important unread "
         + "follows your splits."
-    public static let zoomNote = "The size of the conversation list and of conversations on this Mac. In a conversation, "
-        + "⌘+ and ⌘- change it too."
+    public static let zoomNote = "The size of everything in Mail on this Mac. ⌘+ and ⌘- change it anywhere; ⌘0 "
+        + "returns to actual size."
 
     public static let snoozeNote = "Snoozed threads wake on your other Mac too, because a snooze is a label in Gmail. "
         + "Turning this off pauses waking on this Mac only."

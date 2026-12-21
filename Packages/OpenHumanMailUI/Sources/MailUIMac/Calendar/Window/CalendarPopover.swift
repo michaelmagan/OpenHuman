@@ -28,7 +28,7 @@ struct CalendarPopoverPlacement: Equatable {
     var arrow: ArrowEdge?
     var arrowY: CGFloat = 0
 
-    static let cornerRadius: CGFloat = NativeMetrics.Overlay.cornerRadius
+    static var cornerRadius: CGFloat { NativeMetrics.Overlay.cornerRadius }
     static let arrowSize: CGFloat = 9
     static let gap: CGFloat = 3
     static let topLead: CGFloat = 28

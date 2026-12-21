@@ -26,7 +26,7 @@ enum OverlayMetrics {
     static let rowPaddingX: CGFloat = panelInsetX - plateInsetX
     static let plateRadius: CGFloat = 8
     static let rowHeight: CGFloat = 32
-    static let paletteRowHeight: CGFloat = NativeMetrics.Overlay.paletteRowHeight
+    static var paletteRowHeight: CGFloat { NativeMetrics.Overlay.paletteRowHeight }
     static let headerHeight: CGFloat = 28
     static let sectionHeaderHeight: CGFloat = 26
     static let sectionHeaderBottom: CGFloat = 4

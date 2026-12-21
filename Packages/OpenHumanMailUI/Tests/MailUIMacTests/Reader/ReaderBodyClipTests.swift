@@ -24,7 +24,7 @@ struct ReaderBodyClipTests {
                                frame: NSRect(x: 0, y: size.height - toolbarHeight, width: size.width, height: toolbarHeight))
         root.addSubview(footer)
         root.addSubview(toolbar)
-        let reader = ReaderViewController(theme: theme, webKit: TestWebKit.noNetwork, preferences: ReaderPreferences(defaults: nil))
+        let reader = ReaderViewController(theme: theme, webKit: TestWebKit.noNetwork, zoom: AppZoom(defaults: nil))
         reader.view.frame = NSRect(x: 0, y: footerHeight, width: size.width, height: size.height - footerHeight - toolbarHeight)
         root.addSubview(reader.view)
 

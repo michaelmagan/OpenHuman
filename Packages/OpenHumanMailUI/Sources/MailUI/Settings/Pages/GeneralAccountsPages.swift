@@ -78,9 +78,8 @@ struct GeneralSettingsPage: View {
                 }
                 .disabled(!model.availability.canEditSettings)
                 SettingsRow("Zoom", detail: GeneralSettingsModel.zoomNote,
-                            selection: Binding(get: { ReaderPreferences.shared.textZoom },
-                                               set: { ReaderPreferences.shared.setZoom($0) })) {
-                    ForEach(ReaderPreferences.zoomSteps, id: \.self) { Text(ReaderPreferences.percent($0)).tag($0) }
+                            selection: Binding(get: { AppZoom.shared.factor }, set: { AppZoom.shared.set($0) })) {
+                    ForEach(AppZoom.steps, id: \.self) { Text(AppZoom.percent($0)).tag($0) }
                 }
             }
             SettingsSection("Move to") {

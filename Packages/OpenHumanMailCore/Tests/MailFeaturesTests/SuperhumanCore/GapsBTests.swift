@@ -164,7 +164,7 @@ import Testing
     }
 
     @Test func theZoomRowSaysWhatItChanges() {
-        #expect(GeneralSettingsModel.zoomNote.contains("conversation list"))
-        #expect(ReaderPreferences.zoomSteps.map(ReaderPreferences.percent) == ["90%", "100%", "110%", "125%", "150%"])
+        #expect(GeneralSettingsModel.zoomNote.contains("everything in Mail"))
+        #expect(AppZoom.steps.map(AppZoom.percent) == ["80%", "90%", "100%", "110%", "125%", "150%", "175%", "200%"])
     }
 }

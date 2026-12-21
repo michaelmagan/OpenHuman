@@ -478,7 +478,7 @@ struct ReaderViewTests {
         #expect(h.controller.findBar.isHidden)
     }
 
-    @Test func zoomKeysScaleHTMLAndPlainBodies() async throws {
+    @Test func theAppZoomScalesHTMLAndPlainBodies() async throws {
         let detail = F.conversation(10, count: 2, unread: [0, 1])
         let (a, b) = (detail.messages[0].id, detail.messages[1].id)
         let bodies = [a: MessageContent(html: String(repeating: "<p>Some text to zoom in on in the reader.</p>", count: 6), text: nil),
@@ -492,15 +492,17 @@ struct ReaderViewTests {
             return (h.container(b)?.plainBody?.measuredHeight ?? 0) > 22
         }
         let plainBase = try #require(h.container(b)?.plainBody?.measuredHeight)
-        #expect(h.controller.handleKeyEquivalent(Keys.event("=", code: 24, modifiers: .command)))
-        #expect(h.controller.handleKeyEquivalent(Keys.event("=", code: 24, modifiers: .command)))
-        #expect(h.controller.preferences.textZoom == 1.25)
+        #expect(!h.controller.handleKeyEquivalent(Keys.event("=", code: 24, modifiers: .command)),
+                "⌘= is the app's, through the key router, not the reader's")
+        h.controller.appZoom.zoomIn()
+        h.controller.appZoom.zoomIn()
+        #expect(h.controller.appZoom.factor == 1.25)
         try await until { web.pageZoom == 1.25 && (web.measuredHeight ?? 0) > base * 1.15 }
         try await until {
             h.window.contentView?.layoutSubtreeIfNeeded()
             return (h.container(b)?.plainBody?.measuredHeight ?? 0) > plainBase * 1.15
         }
-        #expect(h.controller.handleKeyEquivalent(Keys.event("0", code: 29, modifiers: .command)))
+        h.controller.appZoom.reset()
         try await until { web.pageZoom == 1 && abs((web.measuredHeight ?? 0) - base) <= 2 }
     }
 

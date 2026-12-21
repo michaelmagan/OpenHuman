@@ -1,3 +1,4 @@
+import MailFeatures
 import MailTheme
 import SwiftUI
 
@@ -6,12 +7,12 @@ public enum SettingsMetrics {
     public static let windowHeight: CGFloat = NativeMetrics.Settings.minHeight
     /// The page list's starting and narrowest width: the longest page title fits beside its symbol at the large
     /// sidebar size. Dragging the divider widens it up to `sidebarMaxWidth`.
-    public static let sidebarWidth: CGFloat = 220
-    public static let sidebarMaxWidth: CGFloat = 320
-    public static let sidebarIconSize: CGFloat = 14
-    public static let contentMaxWidth: CGFloat = 640
-    public static let rowMinHeight: CGFloat = NativeMetrics.Settings.rowMinHeight
-    public static let compactRowMinHeight: CGFloat = NativeMetrics.Settings.compactRowMinHeight
+    public static var sidebarWidth: CGFloat { AppZoom.scaled(220) }
+    public static var sidebarMaxWidth: CGFloat { AppZoom.scaled(320) }
+    public static var sidebarIconSize: CGFloat { AppZoom.scaled(14) }
+    public static var contentMaxWidth: CGFloat { AppZoom.scaled(640) }
+    public static var rowMinHeight: CGFloat { NativeMetrics.Settings.rowMinHeight }
+    public static var compactRowMinHeight: CGFloat { NativeMetrics.Settings.compactRowMinHeight }
 }
 
 public enum SettingsTone: Sendable, Hashable {
