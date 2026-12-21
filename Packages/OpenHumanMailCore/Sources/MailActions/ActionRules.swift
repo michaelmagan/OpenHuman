@@ -5,6 +5,7 @@ public enum ActionRules {
         guard isInScope(descriptor, context.scope) else { return .hidden }
         let state = stateRule(descriptor.id, context)
         if state == .hidden { return .hidden }
+        if blocksDraftRows(descriptor.id, context.location) { return .disabled(.unavailable(descriptor.title)) }
         if descriptor.changesMail, !context.canWrite { return .disabled(.unavailable(descriptor.title)) }
         switch descriptor.target {
         case .none:
@@ -39,6 +40,22 @@ public enum ActionRules {
         default:
             descriptor.id.accountPosition.flatMap(context.accountTitle(at:)).map { "Switch to \($0)" } ?? descriptor.title
         }
+    }
+
+    /// Conversation actions that the Drafts and Scheduled lists refuse: a row there is a draft, and these would
+    /// archive, file or mark the Gmail conversation behind it instead.
+    public static let draftListBlocked: Set<ActionID> = [
+        .markDone, .moveToInbox, .spam, .notSpam, .toggleRead, .toggleMute, .label, .move, .createLabel,
+        .removeLabel, .removeLabelAndDone, .snooze, .unsnooze, .remind, .clearReminder,
+        .unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash,
+    ]
+
+    public static func isDraftList(_ location: MailLocation?) -> Bool {
+        location == .system(.drafts) || location == .system(.scheduled)
+    }
+
+    static func blocksDraftRows(_ id: ActionID, _ location: MailLocation?) -> Bool {
+        isDraftList(location) && draftListBlocked.contains(id)
     }
 
     static func isSearch(_ location: MailLocation?) -> Bool {
