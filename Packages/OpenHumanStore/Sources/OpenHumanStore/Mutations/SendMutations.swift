@@ -243,11 +243,11 @@ extension MailStore {
 
     /// The send-later scheduler's send of a draft it found due at `sendAt`. Refused with a conflict unless the draft is
     /// still a synced scheduled draft due at exactly that time, and that time is not after `now`, and also when its
-    /// conversation is in Trash or Spam.
+    /// conversation is in Trash or Spam or a hold still marks it.
     public func sendScheduled(_ id: DraftID, dueAt sendAt: Date, now: Date) throws -> SendReceipt {
         try write { db in
-            if try ScheduledSendHolds.inTrashOrSpam(id, in: db) {
-                throw StoreError.conflict("its conversation is in Trash or Spam")
+            if try ScheduledSendHolds.refusesScheduledSend(id, in: db) {
+                throw StoreError.conflict("its conversation is in Trash or Spam, or was deleted")
             }
             try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
                                    due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)

@@ -63,7 +63,8 @@ struct SendLaterRunner: ScheduleRunner {
         let store = context.store
         let cutoff = now.addingTimeInterval(-context.jitter.timeInterval)
         // Why: a conversation moved to Trash or Spam on another device or in Gmail must not get its scheduled reply.
-        // Held drafts are no longer due; ones whose conversation came back are released or flagged if their time passed
+        // Held drafts are no longer due; ones whose conversation was moved back are released, or flagged if their time
+        // passed. A send already queued but not started is stopped too
         for id in try store.updateScheduledSendHolds(account: account, now: now) {
             log.notice("account \(account.rawValue): scheduled send \(id.rawValue) held: its conversation is in Trash or Spam")
             context.emit(.scheduledSendNeedsConfirmation(id))

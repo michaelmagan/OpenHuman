@@ -34,10 +34,15 @@ import Testing
         return !mail.isEmpty && mail.allSatisfy { $0.inTrash || $0.inSpam }
     }
 
+    // Why: `passes` counts a pass as it starts. The loop clears `nextFire` in the same step and sets it again only
+    // after the pass, so a later count with `nextFire` set means a whole pass ran after the poke
     private func anotherPass(_ scheduler: Scheduler) async throws {
         let passes = await scheduler.passes
         await scheduler.poke()
-        try await eventually("another pass") { await scheduler.passes > passes }
+        try await eventually("another whole pass") {
+            let idle = await scheduler.nextFire != nil
+            return await scheduler.passes > passes && idle
+        }
     }
 
     @Test(arguments: [false, true])
@@ -68,7 +73,7 @@ import Testing
         try await anotherPass(scheduler)
         try await eventually("held") { try h.store.draft(id)?.state == .failed }
         let held = try #require(try h.store.draft(id))
-        #expect(held.lastError == (spam ? ScheduledSendHolds.spamError : ScheduledSendHolds.trashError))
+        #expect(held.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason))
         #expect(held.sendAt == synced.sendAt, "the draft keeps its time")
         #expect(events.needsConfirmation.contains(id))
 
@@ -86,7 +91,7 @@ import Testing
         _ = try await engine.syncNow(h.account, reason: "test")
         try await eventually("the move back synced") { try !conversationHidden(h, thread) }
         try await anotherPass(scheduler)
-        try await eventually("flagged as passed") { try h.store.draft(id)?.lastError == ScheduledSendHolds.passedError }
+        try await eventually("flagged as passed") { try h.store.draft(id)?.lastError == ScheduledSendHold.passedReason }
         let after = try #require(try h.store.draft(id))
         #expect(after.state == .failed)
         #expect(try sendOps(h, id).isEmpty)

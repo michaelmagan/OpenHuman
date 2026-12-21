@@ -696,7 +696,20 @@ struct ComposerBanners: View {
                         .foregroundStyle(theme.textTertiary.color)
                 }
             }
-            if session.draftStatus == .failed, let error = session.draftError {
+            if session.draftStatus == .failed, let error = session.draftError, ScheduledSendHold.isHold(error),
+               let sendAt = session.sendAt {
+                // A reply held because its conversation is in Trash or Spam is still armed: say when it would go out,
+                // and offer to drop the schedule
+                HStack(spacing: theme.space3) {
+                    Banner(symbol: "pause.circle", text: heldText(error, sendAt: sendAt))
+                    TextButton(title: "Cancel", help: "Cancel send later", shortcut: .cancelSendLater) {
+                        manager.perform(.cancelSendLater, in: session)
+                    }
+                    TextButton(title: "Send now", help: "Send it now", strong: true, shortcut: .send, tipTitle: "Send it now") {
+                        manager.perform(.send, in: session)
+                    }
+                }
+            } else if session.draftStatus == .failed, let error = session.draftError {
                 HStack(spacing: theme.space3) {
                     Banner(symbol: "exclamationmark.triangle", text: String(localized: "Not sent: \(error)."))
                     TextButton(title: "Send now", help: "Send it now", strong: true, shortcut: .send, tipTitle: "Send it now") {
@@ -730,6 +743,14 @@ struct ComposerBanners: View {
         if case .localOnly = session.saveState { return true }
         return session.linkBanner != nil || session.sendAt != nil || session.draftStatus == .failed
             || (session.source != .user && session.review == .pending)
+    }
+
+    private func heldText(_ reason: String, sendAt: Date) -> String {
+        let time = manager.formatSendAt(sendAt)
+        if reason == ScheduledSendHold.deletedReason {
+            return String(localized: "Held: \(reason). It was set for \(time).")
+        }
+        return String(localized: "Held: \(reason). Sends at \(time) if it's moved back.")
     }
 
     private func localOnlyText(_ why: String) -> String {

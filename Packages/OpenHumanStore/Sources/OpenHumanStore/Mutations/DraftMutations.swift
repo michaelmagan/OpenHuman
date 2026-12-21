@@ -133,7 +133,7 @@ enum DraftMutations {
         }
         // Why: a send held while its conversation is in Trash or Spam is still scheduled, so a composer saving it
         // keeps the schedule that moving the conversation back restores
-        let failed = row.state == .failed && !ScheduledSendHolds.isHold(row.lastError)
+        let failed = row.state == .failed && !ScheduledSendHold.isHold(row.lastError)
         // Why: a save that repeats the stored content keeps the version, so it uploads nothing and starts no sync
         if !failed, DraftRow.normalized(content) == DraftRow.normalized(row.content) { return row.localVersion }
         var sets = MailStore.contentColumns(content)

@@ -64,7 +64,7 @@ import Testing
         let receipt = try move(f, refs, spam: spam)
         let held = try snapshot(f, id)
         #expect(held.state == DraftState.failed.rawValue)
-        #expect(held.lastError == (spam ? ScheduledSendHolds.spamError : ScheduledSendHolds.trashError))
+        #expect(held.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason))
         #expect(held.sendAt == before.sendAt && held.headers == before.headers && held.localVersion == before.localVersion,
                 "the draft and its schedule are kept as they were")
         #expect(try pendingUploads(f) == uploadsBefore, "nothing is uploaded for the hold")
@@ -102,7 +102,7 @@ import Testing
         _ = try #require(try f.store.undo(receipt, origin: .app))
         let row = try #require(try f.store.draft(id))
         #expect(row.state == .failed)
-        #expect(row.lastError == ScheduledSendHolds.passedError)
+        #expect(row.lastError == ScheduledSendHold.passedReason)
         #expect(row.sendAt != nil, "the time stays, so the user sees what was missed")
         let due = try isDue(f, id)
         #expect(!due, "nothing goes out late")
@@ -121,7 +121,7 @@ import Testing
             _ = try f.store.apply(spam ? .markNotSpam([refs[1]]) : .untrash([refs[1]]), origin: .app)
             let row = try #require(try f.store.draft(id))
             if passed {
-                #expect(row.state == .failed && row.lastError == ScheduledSendHolds.passedError)
+                #expect(row.state == .failed && row.lastError == ScheduledSendHold.passedReason)
                 let due = try isDue(f, id)
                 #expect(!due)
             } else {
@@ -163,7 +163,7 @@ import Testing
         let held = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
         #expect(held == [id])
         let heldRow = try f.store.draft(id)
-        #expect(heldRow?.lastError == (spam ? ScheduledSendHolds.spamError : ScheduledSendHolds.trashError))
+        #expect(heldRow?.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason))
         let again = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
         #expect(again.isEmpty, "a draft is reported once when it is held")
 
@@ -175,5 +175,120 @@ import Testing
         let released = try f.store.draft(id)
         #expect(released?.state == .scheduled && released?.sendAt == sendAt,
                 "moved back in Gmail before its time, the schedule is released")
+    }
+
+    // Emptying Spam or Trash, Delete forever or Gmail's purge removes the conversation's mail. The draft is left, and
+    // with nothing to move back it stays held, also when a change from Gmail derives it back to scheduled
+    @Test func deletingTheConversationKeepsTheReplyHeld() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        _ = try move(f, refs, spam: true)
+        try f.drain()
+        _ = try f.store.deleteMessages([GmailMessageID("m2")], account: f.account, historyID: HistoryID(50))
+
+        let held = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
+        #expect(held.isEmpty, "the draft was already held")
+        let row = try snapshot(f, id)
+        #expect(row.state == DraftState.failed.rawValue)
+        #expect(row.lastError == ScheduledSendHold.deletedReason)
+        #expect(row.sendAt == before.sendAt)
+        let due = try isDue(f, id)
+        #expect(!due)
+
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE drafts SET state = 'scheduled', last_error = NULL WHERE draft_uuid = ?",
+                           arguments: [id.rawValue])
+        }
+        let sendAt = try #require(try f.store.draft(id)?.sendAt)
+        #expect(throws: StoreError.self) {
+            _ = try f.store.sendScheduled(id, dueAt: sendAt, now: sendAt.addingTimeInterval(1))
+        }
+        let again = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
+        #expect(again.isEmpty, "held again without a second notice")
+        let reheld = try f.store.draft(id)
+        #expect(reheld?.state == .failed && reheld?.lastError == ScheduledSendHold.deletedReason)
+    }
+
+    // Gmail files the other side's next message in the Inbox while the rest of the conversation stays in Trash. That
+    // is not the user moving it back, so the reply stays held until Untrash
+    @Test(arguments: [false, true])
+    func aNewIncomingMessageDoesNotReleaseTheHold(spam: Bool) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        _ = try move(f, refs, spam: spam)
+        try f.drain()
+        let held = try snapshot(f, id)
+        try f.upsert([.fixture("m2-next", thread: "t2", minutes: 20, labels: ["INBOX", "UNREAD"])])
+
+        _ = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
+        let stillHeld = try snapshot(f, id)
+        #expect(stillHeld == held)
+        let due = try isDue(f, id)
+        #expect(!due)
+
+        _ = try f.store.apply(spam ? .markNotSpam([refs[1]]) : .untrash([refs[1]]), origin: .app)
+        let released = try snapshot(f, id)
+        #expect(released == before, "moving it back releases the schedule")
+    }
+
+    // The scheduler queued the send, and the queue has not started it when the user moves the conversation
+    @Test(arguments: [false, true])
+    func aMoveStopsASendTheSchedulerQueuedButTheQueueHasNotStarted(spam: Bool) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        try pastSendTime(f, id)
+        let sendAt = try #require(try f.store.draft(id)?.sendAt)
+        let receipt = try f.store.sendScheduled(id, dueAt: sendAt, now: Date())
+        let queued = try f.store.draft(id)
+        #expect(queued?.state == .sending)
+
+        _ = try move(f, refs, spam: spam)
+        let op = try f.op(receipt.sendOperationID)
+        #expect(op.status == .cancelled)
+        let row = try #require(try f.store.draft(id))
+        #expect(row.state == .failed)
+        #expect(row.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason))
+        let done = try f.drain()
+        let sent = done.filter { if case .sendDraft = $0.payload { return true } else { return false } }
+        #expect(sent.isEmpty)
+    }
+
+    @Test func aSendTheQueueStartedIsLeftAlone() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        try pastSendTime(f, id)
+        let sendAt = try #require(try f.store.draft(id)?.sendAt)
+        let receipt = try f.store.sendScheduled(id, dueAt: sendAt, now: Date())
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE pending_operations SET attempts = 1 WHERE op_id = ?",
+                           arguments: [receipt.sendOperationID.rawValue])
+        }
+        _ = try move(f, refs, spam: false)
+        let op = try f.op(receipt.sendOperationID)
+        #expect(op.status == .pending)
+        let row = try f.store.draft(id)
+        #expect(row?.state == .sending)
+    }
+
+    @Test func savingAHeldDraftKeepsItsScheduleAndSavingAnotherFailedDraftDropsIt() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        _ = try move(f, refs, spam: false)
+        let held = try snapshot(f, id)
+        _ = try f.store.updateDraft(id, content: MutationFixture.content("Changed"), expectedVersion: nil)
+        let saved = try snapshot(f, id)
+        #expect(saved.state == DraftState.failed.rawValue && saved.lastError == ScheduledSendHold.trashReason)
+        #expect(saved.sendAt == held.sendAt && saved.headers == held.headers)
+        #expect(saved.localVersion == held.localVersion + 1)
+
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE drafts SET last_error = 'missed' WHERE draft_uuid = ?", arguments: [id.rawValue])
+        }
+        _ = try f.store.updateDraft(id, content: MutationFixture.content("Again"), expectedVersion: nil)
+        let plain = try snapshot(f, id)
+        #expect(plain.state == DraftState.editing.rawValue)
+        #expect(plain.sendAt == nil && plain.lastError == nil)
     }
 }
