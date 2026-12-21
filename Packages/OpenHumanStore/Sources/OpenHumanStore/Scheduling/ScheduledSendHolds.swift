@@ -15,13 +15,19 @@ import OpenHumanCore
 // Gmail's purge): with no message left to move back, the draft stays held until the user acts on it.
 //
 // The marks live in the account's settings, keyed by draft, with the send time they were made for. Rescheduling or
-// cancelling the send changes that time, so an explicit choice of the user's is never held by an old mark.
+// cancelling the send removes the mark in the same write, so an explicit choice of the user's is never held by an old
+// mark, also when it is the same time again. A mark also records when the hold was made: a message moved back predates
+// the hold, while a new one, also one SQLite gives a reused id, does not.
 public enum ScheduledSendHolds {
+    // Why: the marks hold message ids, which mean something only in this store. If account settings are ever synced
+    // across devices, this key must stay device-local and be left out of that sync.
     static let marksKey = "scheduled_send_holds"
 
     struct Mark: Codable, Equatable {
         var mid: Int64
         var sendAt: Int64?
+        /// When the hold was made, in store milliseconds. Absent in marks written before it was recorded.
+        var at: Int64?
     }
 
     fileprivate struct Change {
@@ -118,7 +124,7 @@ public enum ScheduledSendHolds {
             }
             func setMark() throws {
                 let mid = try highestMessage()
-                plan.marks[account]?[uuid] = Mark(mid: mid, sendAt: sendAt)
+                plan.marks[account]?[uuid] = Mark(mid: mid, sendAt: sendAt, at: now)
                 plan.changedMarks.insert(account)
             }
             // Why: a new message's draft sits in a conversation of its own with no other mail; it is never held
@@ -211,8 +217,16 @@ public enum ScheduledSendHolds {
         guard let tid else { return false }
         return try Bool.fetchOne(db, sql: """
             SELECT EXISTS (SELECT 1 FROM messages WHERE tid = ? AND is_draft = 0 AND in_trash = 0 AND in_spam = 0
-                           AND mid <= ?)
-            """, arguments: [tid, mark.mid]) ?? false
+                           AND mid <= ? AND (? IS NULL OR internal_date <= ?))
+            """, arguments: [tid, mark.mid, mark.at, mark.at]) ?? false
+    }
+
+    /// Removes the draft's mark, when it has one. Scheduling, rescheduling and cancelling call this in the same write,
+    /// so the user's new choice starts with no hold.
+    static func clearMark(draft uuid: String, account: Int64, in db: Database) throws {
+        var current = try marks(account: account, in: db)
+        guard current.removeValue(forKey: uuid) != nil else { return }
+        try store(current, account: account, in: db)
     }
 
     static func marks(account: Int64, in db: Database) throws -> [String: Mark] {

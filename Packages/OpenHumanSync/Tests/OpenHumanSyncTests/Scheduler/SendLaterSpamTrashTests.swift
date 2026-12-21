@@ -35,13 +35,15 @@ import Testing
     }
 
     // Why: `passes` counts a pass as it starts. The loop clears `nextFire` in the same step and sets it again only
-    // after the pass, so a later count with `nextFire` set means a whole pass ran after the poke
+    // after the pass, so a later count with `nextFire` set means a whole pass ran after the poke. `passes` is read
+    // first: read the other way round, a stale `nextFire` from before the pass could pair with the new count
     private func anotherPass(_ scheduler: Scheduler) async throws {
         let passes = await scheduler.passes
         await scheduler.poke()
         try await eventually("another whole pass") {
+            let count = await scheduler.passes
             let idle = await scheduler.nextFire != nil
-            return await scheduler.passes > passes && idle
+            return count > passes && idle
         }
     }
 

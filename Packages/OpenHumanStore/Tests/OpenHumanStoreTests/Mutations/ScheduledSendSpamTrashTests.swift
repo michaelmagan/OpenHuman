@@ -291,4 +291,67 @@ import Testing
         #expect(plain.state == DraftState.editing.rawValue)
         #expect(plain.sendAt == nil && plain.lastError == nil)
     }
+
+    // Cancelling a held reply and scheduling it again for the same time is the user's new choice; the old hold must
+    // not take it back, neither when the other side's next message makes the conversation visible nor after Untrash
+    @Test func cancellingAndReschedulingAHeldReplyDropsItsHold() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let sendAt = try #require(try f.store.draft(id)?.sendAt)
+        _ = try move(f, refs, spam: false)
+        try f.drain()
+        let held = try f.store.draft(id)
+        #expect(held?.state == .failed)
+
+        try f.store.cancelScheduledSend(id)
+        try f.store.scheduleSend(id, at: sendAt)
+        let marks = try f.store.read { db in try ScheduledSendHolds.marks(account: f.account.rawValue, in: db) }
+        #expect(marks[id.rawValue] == nil, "the new schedule starts with no hold")
+
+        try f.upsert([.fixture("m2-next", thread: "t2", minutes: 20, labels: ["INBOX", "UNREAD"])])
+        let newlyHeld = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
+        #expect(newlyHeld.isEmpty)
+        let afterPass = try f.store.draft(id)
+        #expect(afterPass?.state == .scheduled && afterPass?.sendAt == sendAt, "the visible conversation does not hold it")
+
+        _ = try f.store.apply(.untrash([refs[1]]), origin: .app)
+        let movedBack = try f.store.draft(id)
+        #expect(movedBack?.state == .scheduled && movedBack?.sendAt == sendAt && movedBack?.lastError == nil,
+                "moving the conversation back does not hold it again")
+    }
+
+    // SQLite gives a new row the id of the newest row deleted before it, so a new message can have an id at or below
+    // the hold's. Its date is after the hold, so it does not count as the conversation moved back
+    @Test func aNewMessageWithAReusedIdDoesNotReleaseTheHold() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        _ = try move(f, refs, spam: false)
+        try f.drain()
+        let held = try snapshot(f, id)
+        try f.upsert([.fixture("m2-next", thread: "t2", minutes: 20, labels: ["INBOX", "UNREAD"])])
+        let newMid = try f.store.read { db in
+            try Int64.fetchOne(db, sql: "SELECT mid FROM messages WHERE gmail_message_id = 'm2-next'")
+        }
+        let reused = try #require(newMid)
+        let stored = try f.store.read { db in try ScheduledSendHolds.marks(account: f.account.rawValue, in: db) }
+        var mark = try #require(stored[id.rawValue])
+        #expect(mark.at != nil, "the hold records when it was made")
+        mark.mid = reused
+        var marks = stored
+        marks[id.rawValue] = mark
+        let json = String(decoding: try JSONEncoder().encode(marks), as: UTF8.self)
+        let later = epochMillis(Date().addingTimeInterval(3_600))
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE messages SET internal_date = ? WHERE gmail_message_id = 'm2-next'",
+                           arguments: [later])
+            try db.execute(sql: "UPDATE settings SET value_json = ? WHERE key = ?",
+                           arguments: [json, ScheduledSendHolds.marksKey])
+        }
+
+        _ = try f.store.updateScheduledSendHolds(account: f.account, now: Date())
+        let after = try snapshot(f, id)
+        #expect(after == held, "the reused id does not release the hold")
+        let due = try isDue(f, id)
+        #expect(!due)
+    }
 }
