@@ -15,9 +15,9 @@ public struct AIComposerPanel: View {
         self.center = center
     }
 
-    public static let width: CGFloat = 480
-    static let minWidth: CGFloat = 320
-    static let previewMaxHeight: CGFloat = 240
+    public static var width: CGFloat { AppZoom.scaled(480) }
+    static var minWidth: CGFloat { AppZoom.scaled(320) }
+    static var previewMaxHeight: CGFloat { AppZoom.scaled(240) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: theme.space3) {
@@ -309,11 +309,11 @@ public struct AIComposerPanel: View {
 }
 
 enum AIComposerMetrics {
-    static let promptHeight: CGFloat = 38
-    static let fieldHeight: CGFloat = 32
-    static let sendButton: CGFloat = 22
-    static let sendTarget: CGFloat = 28
-    static let sideBySideWidth: CGFloat = 620
+    static var promptHeight: CGFloat { AppZoom.scaled(38) }
+    static var fieldHeight: CGFloat { AppZoom.scaled(32) }
+    static var sendButton: CGFloat { AppZoom.scaled(22) }
+    static var sendTarget: CGFloat { AppZoom.scaled(28) }
+    static var sideBySideWidth: CGFloat { AppZoom.scaled(620) }
     static let stackedOriginalLines = 3
 
     static func examplesWidth(boxWidth: CGFloat) -> CGFloat {

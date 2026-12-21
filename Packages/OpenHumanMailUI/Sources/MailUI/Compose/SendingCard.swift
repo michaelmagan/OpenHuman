@@ -193,8 +193,8 @@ public struct SendingCard: View {
                 Text("Close")
                     .font(theme.typeBody.swiftUIFont)
                     .foregroundStyle(theme.textSecondary.color)
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
+                    .padding(.vertical, AppZoom.scaled(6))
+                    .padding(.horizontal, AppZoom.scaled(10))
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -206,10 +206,10 @@ public struct SendingCard: View {
 }
 
 enum SendingCardMetrics {
-    static let titleGlyph: CGFloat = 15
+    static var titleGlyph: CGFloat { AppZoom.scaled(15) }
     static let stepGlyph: CGFloat = 12
     static let stepDot: CGFloat = 8
-    static let connector: CGFloat = 24
-    static let labelWidth: CGFloat = 56
+    static var connector: CGFloat { AppZoom.scaled(24) }
+    static var labelWidth: CGFloat { AppZoom.scaled(56) }
     static let bodyLines = 12
 }

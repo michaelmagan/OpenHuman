@@ -1,3 +1,4 @@
+import MailFeatures
 import MailTheme
 import SwiftUI
 
@@ -213,9 +214,9 @@ private struct StartupDetailsStyle: DisclosureGroupStyle {
 }
 
 enum StartupMetrics {
-    static let chevronSize: CGFloat = 10
-    static let spinnerSize: CGFloat = 16
-    static let spinnerLine: CGFloat = 2
-    static let columnWidth: CGFloat = 440
-    static let detailsMaxHeight: CGFloat = 160
+    static var chevronSize: CGFloat { AppZoom.scaled(10) }
+    static var spinnerSize: CGFloat { AppZoom.scaled(16) }
+    static var spinnerLine: CGFloat { AppZoom.scaled(2) }
+    static var columnWidth: CGFloat { AppZoom.scaled(440) }
+    static var detailsMaxHeight: CGFloat { AppZoom.scaled(160) }
 }

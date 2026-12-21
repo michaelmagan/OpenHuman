@@ -344,7 +344,7 @@ struct AccountsSettingsPage: View {
                           prompt: Text("Work").settingsPrompt(theme))
                     .labelsHidden()
                     .settingsTextField()
-                    .frame(width: 180)
+                    .frame(width: AppZoom.scaled(180))
                     .onSubmit { Task { await model.setAlias(aliasDrafts[row.id] ?? row.alias, for: row.id) } }
             }
             SettingsRow("New mail is sent from",

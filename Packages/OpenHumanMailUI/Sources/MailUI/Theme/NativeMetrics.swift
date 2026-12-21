@@ -2,7 +2,7 @@ import CoreGraphics
 import MailFeatures
 
 /// Sizes for the native window chrome. Content sizes (row heights, reader type) stay in the theme tokens. Lengths
-/// follow the app zoom; opacities, hairlines and the Settings window's own size do not.
+/// follow the app zoom; opacities and hairlines do not. Window sizes follow it only as far as a screen allows.
 public enum NativeMetrics {
     public enum Text {
         public static var body: CGFloat { AppZoom.scaled(13) }
@@ -41,9 +41,19 @@ public enum NativeMetrics {
         public static let strokeWidth: CGFloat = 1
     }
 
+    /// The main window's smallest size and its side columns. They follow the zoom fully only up to 125% (the side
+    /// columns' starting widths up to 150%), so at 175-200% the window still fits a laptop screen and the mail column
+    /// keeps its room. Their text and controls follow the full zoom; hiding the sidebar gives the mail column the rest.
+    public enum Window {
+        public static var paneScale: CGFloat { CGFloat(min(AppZoom.shared.factor, 1.25)) }
+        public static var sideColumnScale: CGFloat { CGFloat(min(AppZoom.shared.factor, 1.5)) }
+        public static var minWidth: CGFloat { (960 * paneScale).rounded() }
+        public static var minHeight: CGFloat { (600 * paneScale).rounded() }
+    }
+
     public enum Sidebar {
-        public static var minWidth: CGFloat { AppZoom.scaled(180) }
-        public static var idealWidth: CGFloat { AppZoom.scaled(220) }
+        public static var minWidth: CGFloat { (180 * Window.paneScale).rounded() }
+        public static var idealWidth: CGFloat { (220 * Window.sideColumnScale).rounded() }
         public static var maxWidth: CGFloat { AppZoom.scaled(320) }
         /// The account picture beside each account's section title.
         public static var avatarSize: CGFloat { AppZoom.scaled(18) }
@@ -95,9 +105,13 @@ public enum NativeMetrics {
         public static var panelPlateRadius: CGFloat { AppZoom.scaled(6) }
     }
 
+    /// The Settings window. Its smallest size follows the zoom up to 125%, so it always fits the screen; the window
+    /// itself grows and shrinks with each zoom step (`SettingsWindowHook`).
     public enum Settings {
-        public static let minWidth: CGFloat = 800
-        public static let minHeight: CGFloat = 560
+        public static var minWidth: CGFloat { (800 * Window.paneScale).rounded() }
+        public static var minHeight: CGFloat { (560 * Window.paneScale).rounded() }
+        public static var idealWidth: CGFloat { AppZoom.scaled(800) }
+        public static var idealHeight: CGFloat { AppZoom.scaled(560) }
         /// The height of a regular switch or pop-up button, so rows without a control line up with rows that have one.
         public static var rowMinHeight: CGFloat { AppZoom.scaled(22) }
         public static var compactRowMinHeight: CGFloat { AppZoom.scaled(16) }

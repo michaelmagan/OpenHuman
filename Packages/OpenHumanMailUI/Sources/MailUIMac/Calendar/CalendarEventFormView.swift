@@ -67,7 +67,7 @@ struct CalendarEventFormView: View {
                 CalendarFormSection(identifier: "\(idPrefix).section.updates") { sendUpdatesRow(sendUpdates) }
             }
         }
-        .font(.body)
+        .font(.zoomed(.body))
         .environment(\.timeZone, timeZone)
         .onAppear {
             if firstNotes == nil {
@@ -110,7 +110,7 @@ struct CalendarEventFormView: View {
             HStack(spacing: CalendarFormMetrics.iconGap) {
                 TextField("Add title", text: $form.title)
                     .textFieldStyle(.plain)
-                    .font(.title3.weight(.semibold))
+                    .font(.zoomed(.title3).weight(.semibold))
                     // A long title ends in an ellipsis until it is edited
                     .lineLimit(1)
                     .truncationMode(.tail)
@@ -126,12 +126,12 @@ struct CalendarEventFormView: View {
                 }
             }
             .calendarFormRowPadding()
-            .padding(.vertical, 2)
+            .padding(.vertical, AppZoom.scaled(2))
         } else {
-            Text(form.title).font(.title3.weight(.semibold)).foregroundStyle(theme.textPrimary.color)
+            Text(form.title).font(.zoomed(.title3).weight(.semibold)).foregroundStyle(theme.textPrimary.color)
                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 .calendarFormRowPadding()
-                .padding(.vertical, 2)
+                .padding(.vertical, AppZoom.scaled(2))
                 .lockedReason(access.reason)
                 .accessibilityIdentifier("\(idPrefix).title")
         }
@@ -290,7 +290,7 @@ struct CalendarEventFormView: View {
         }
         if let note = shownGuestNote {
             Label(note, systemImage: "exclamationmark.triangle")
-                .font(.subheadline).foregroundStyle(theme.textWarning.color)
+                .font(.zoomed(.subheadline)).foregroundStyle(theme.textWarning.color)
                 .calendarFormRowPadding()
                 .accessibilityIdentifier("\(idPrefix).guestNote")
         }
@@ -360,21 +360,21 @@ struct CalendarEventFormView: View {
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(1).truncationMode(.middle)
                 if let second = Self.secondLine(guest) {
-                    Text(verbatim: second).font(.subheadline).foregroundStyle(theme.textSecondary.color)
+                    Text(verbatim: second).font(.zoomed(.subheadline)).foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer(minLength: theme.space2)
             Toggle("Optional", isOn: Binding(get: { guest.isOptional }, set: { form.setOptional(guest.email, $0) }))
-                .toggleStyle(.checkbox).controlSize(.small).font(.subheadline)
+                .toggleStyle(.checkbox).controlSize(.small).font(.zoomed(.subheadline))
                 .foregroundStyle(theme.textSecondary.color)
                 .disabled(access != .editable)
                 .help("An optional guest doesn't have to come")
                 .accessibilityIdentifier("\(idPrefix).optional")
             if access == .editable {
                 Button { form.removeGuest(guest.email) } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 13))
-                        .frame(width: 20, height: 20).contentShape(Rectangle())
+                    Image(systemName: "xmark.circle.fill").font(.zoomedSystem(size: 13))
+                        .frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20)).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless).foregroundStyle(theme.textTertiary.color)
                 .help("Remove \(guest.email)")

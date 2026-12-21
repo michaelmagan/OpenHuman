@@ -21,7 +21,7 @@ struct SuperhumanRemindersSection: View {
                             status: model.sendersError, statusTone: .danger) {
                     TextField(SuperhumanRemindersSettingsModel.senderTitle, text: $model.sendersText)
                         .labelsHidden()
-                        .frame(minWidth: 220)
+                        .frame(minWidth: AppZoom.scaled(220))
                         .onSubmit { Task { await model.commitSenders() } }
                 }
                 .disabled(!model.availability.canEditSettings || !model.hide.value)

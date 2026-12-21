@@ -203,7 +203,7 @@ struct CalendarAvailabilityZones: View {
             Text(verbatim: short).fontWeight(.semibold)
             if zones.count > 1 {
                 Button { Task { await model.removeAvailabilityZone(zone.identifier) } } label: {
-                    Image(systemName: "xmark").font(.system(size: 8, weight: .bold))
+                    Image(systemName: "xmark").font(.zoomedSystem(size: 8, weight: .bold))
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(theme.textTertiary.color)
@@ -213,7 +213,7 @@ struct CalendarAvailabilityZones: View {
         }
         .themeFont(theme.typeCaption)
         .foregroundStyle(theme.textSecondary.color)
-        .padding(.horizontal, theme.space2).padding(.vertical, 2)
+        .padding(.horizontal, theme.space2).padding(.vertical, AppZoom.scaled(2))
         .background(Capsule().fill(theme.bgSunken.color))
         .help("\(city) (\(zone.identifier))")
         .accessibilityElement(children: .contain)
@@ -253,7 +253,7 @@ struct CalendarZoneSearch: View {
             }
         }
         .padding(theme.space4)
-        .frame(width: 260, alignment: .topLeading)
+        .frame(width: AppZoom.scaled(260), alignment: .topLeading)
         .onAppear { focused = true }
         .accessibilityIdentifier("calendar.zoneSearch")
     }

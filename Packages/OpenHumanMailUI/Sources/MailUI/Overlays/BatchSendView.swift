@@ -5,13 +5,13 @@ import SwiftUI
 /// and why, and the "remind me if no reply" switch for this batch. ↵ sends, R flips the switch, Esc cancels. When
 /// nothing can go it only explains why, with a single OK.
 struct BatchSendView: View {
-    static let width: CGFloat = 480
-    static let lineHeight: CGFloat = 40
-    static let sectionHeight: CGFloat = OverlayMetrics.sectionHeaderHeight
+    static var width: CGFloat { AppZoom.scaled(480) }
+    static var lineHeight: CGFloat { AppZoom.scaled(40) }
+    static var sectionHeight: CGFloat { OverlayMetrics.sectionHeaderHeight }
     /// The panel's own rows around the list (header, switch, buttons and footer) until the first layout measures them.
-    static let estimatedChromeHeight: CGFloat = 210
+    static var estimatedChromeHeight: CGFloat { AppZoom.scaled(210) }
     /// Space kept between the panel and the bottom of the window.
-    static let bottomMargin: CGFloat = 24
+    static var bottomMargin: CGFloat { AppZoom.scaled(24) }
     static let minListHeight: CGFloat = 2 * lineHeight
 
     let model: BatchSendModel
@@ -88,7 +88,7 @@ struct BatchSendView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: OverlayMetrics.symbolColumn)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: AppZoom.scaled(2)) {
                 Text(model.title)
                     .font(.system(size: NativeMetrics.Overlay.paletteFieldTextSize))
                     .foregroundStyle(.primary)
@@ -171,7 +171,7 @@ struct BatchSendView: View {
     /// The title and what it does on the left, the system switch on the right, as in Settings.
     private var reminderRow: some View {
         HStack(alignment: .top, spacing: OverlayMetrics.rowSpacing) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: AppZoom.scaled(2)) {
                 Text(model.reminderTitle)
                     .font(.system(size: NativeMetrics.Text.body))
                     .foregroundStyle(.primary)

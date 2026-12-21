@@ -56,6 +56,7 @@ struct SchedulingSlotRoot: View {
             }
         }
             .environment(\.theme, theme)
+            .appZoomDefaults()
             .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
             .tint(theme.accentFill.color)
     }

@@ -81,7 +81,7 @@ struct CalendarRightPanel: View {
             Text(verbatim: model.dayHeader(day).number)
                 .themeFont(shown ? theme.typeBodyStrong : theme.typeMeta)
                 .foregroundStyle((today ? theme.accentText : inMonth ? theme.textPrimary : theme.textTertiary).color)
-                .frame(width: 24, height: 24)
+                .frame(width: AppZoom.scaled(24), height: AppZoom.scaled(24))
                 .overlay { if today { Circle().strokeBorder(theme.accentFill.color, lineWidth: 1.5) } }
                 .frame(maxWidth: .infinity)
                 .background {
@@ -101,7 +101,7 @@ struct CalendarRightPanel: View {
             let target = calendar.date(byAdding: .month, value: delta, to: month) ?? month
             Task { await model.show(day: target) }
         } label: {
-            Image(systemName: symbol).font(.system(size: 11)).frame(width: 20, height: 20).contentShape(Rectangle())
+            Image(systemName: symbol).font(.zoomedSystem(size: 11)).frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20)).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .foregroundStyle(theme.textSecondary.color)
@@ -144,11 +144,11 @@ struct CalendarRightPanel: View {
                 .accessibilityHint("Finds a free half hour on your calendars and opens the event with them.")
                 .accessibilityIdentifier("calendar.window.meet")
             if let note = model.meetNote {
-                Text(note).font(.subheadline).foregroundStyle(theme.textWarning.color)
+                Text(note).font(.zoomed(.subheadline)).foregroundStyle(theme.textWarning.color)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("Finds a free half hour and opens the event.")
-                    .font(.subheadline).foregroundStyle(theme.textTertiary.color)
+                    .font(.zoomed(.subheadline)).foregroundStyle(theme.textTertiary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -168,7 +168,7 @@ struct CalendarRightPanel: View {
 
     private func sectionHeading(_ title: LocalizedStringKey) -> some View {
         Text(title)
-            .font(.subheadline.weight(.semibold))
+            .font(.zoomed(.subheadline).weight(.semibold))
             .foregroundStyle(theme.textSecondary.color)
             .accessibilityAddTraits(.isHeader)
     }
@@ -179,7 +179,7 @@ struct CalendarRightPanel: View {
             sectionHeading("Calendars")
             if model.sources.isEmpty, model.state != .loading {
                 Text("No calendar is connected. Connect one in Settings › Calendar.")
-                    .font(.subheadline).foregroundStyle(theme.textSecondary.color)
+                    .font(.zoomed(.subheadline)).foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -244,13 +244,13 @@ struct CalendarSourceRow: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             Text(verbatim: title)
-                .font(.body)
+                .font(.zoomed(.body))
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1).truncationMode(.middle)
         }
         .toggleStyle(CalendarColorCheckboxStyle(color: color))
         .padding(.horizontal, theme.space2)
-        .frame(height: 28)
+        .frame(height: AppZoom.scaled(28))
         .background(RoundedRectangle(cornerRadius: theme.radiusMD, style: .continuous)
             .fill(hovered ? theme.bgRowHover.color : Color.clear))
         .onHover { hovered = $0 }

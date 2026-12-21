@@ -26,9 +26,11 @@ struct SettingsRoot: View {
             }
         }
         .themed(by: AppThemes.store)
-        .frame(minWidth: SettingsMetrics.windowWidth, idealWidth: SettingsMetrics.windowWidth,
-               minHeight: SettingsMetrics.windowHeight, idealHeight: SettingsMetrics.windowHeight)
-        .background(SettingsWindowHook())
+        .frame(minWidth: SettingsMetrics.windowWidth, idealWidth: SettingsMetrics.idealWindowWidth,
+               minHeight: SettingsMetrics.windowHeight, idealHeight: SettingsMetrics.idealWindowHeight)
+        .background(SettingsWindowHook(zoom: AppZoom.shared.factor,
+                                       minimum: NSSize(width: SettingsMetrics.windowWidth,
+                                                       height: SettingsMetrics.windowHeight)))
     }
 
     static func showsDeveloperItems(_ options: DeveloperOptions) -> Bool { options.showsDeveloperItems }

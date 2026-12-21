@@ -13,7 +13,7 @@ public struct SignInWaitingPanel: View {
         self.model = model
     }
 
-    public static let width: CGFloat = 440
+    public static var width: CGFloat { AppZoom.scaled(440) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: theme.space4) {

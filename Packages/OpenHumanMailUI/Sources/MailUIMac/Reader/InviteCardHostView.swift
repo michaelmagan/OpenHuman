@@ -63,6 +63,7 @@ struct InviteCardRoot: View {
     var body: some View {
         InviteCardView(center: center, message: message, openLink: openLink)
             .environment(\.theme, theme)
+            .appZoomDefaults()
             .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
             .tint(theme.accentFill.color)
     }

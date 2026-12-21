@@ -3,8 +3,10 @@ import MailTheme
 import SwiftUI
 
 public enum SettingsMetrics {
-    public static let windowWidth: CGFloat = NativeMetrics.Settings.minWidth
-    public static let windowHeight: CGFloat = NativeMetrics.Settings.minHeight
+    public static var windowWidth: CGFloat { NativeMetrics.Settings.minWidth }
+    public static var windowHeight: CGFloat { NativeMetrics.Settings.minHeight }
+    public static var idealWindowWidth: CGFloat { NativeMetrics.Settings.idealWidth }
+    public static var idealWindowHeight: CGFloat { NativeMetrics.Settings.idealHeight }
     /// The page list's starting and narrowest width: the longest page title fits beside its symbol at the large
     /// sidebar size. Dragging the divider widens it up to `sidebarMaxWidth`.
     public static var sidebarWidth: CGFloat { AppZoom.scaled(220) }
@@ -351,7 +353,7 @@ extension Text {
 
 // Why: a fixed width keeps neighbouring fields aligned and stops one from widening as it is typed in
 struct SettingsTextArea: View {
-    static let width: CGFloat = 320
+    static var width: CGFloat { AppZoom.scaled(320) }
 
     let title: String
     let prompt: String

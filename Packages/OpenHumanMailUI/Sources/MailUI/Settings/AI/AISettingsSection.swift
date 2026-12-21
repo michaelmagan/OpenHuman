@@ -44,7 +44,7 @@ public struct AISettingsSection: View {
                             AIProviderBadgeView(badge: row.badge)
                         } else {
                             Image(systemName: row.badge.symbol)
-                                .font(.system(size: 10))
+                                .font(.zoomedSystem(size: 10))
                                 .foregroundStyle((row.badge.leavesMac ? theme.textWarning : theme.textTertiary).color)
                                 .help(row.badge.help)
                                 .accessibilityLabel(row.badge.title)

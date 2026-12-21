@@ -141,14 +141,14 @@ struct SearchWeightRow: View {
             HStack(spacing: theme.space3) {
                 Slider(value: Binding(get: { model.shownWeights[field] }, set: { model.setWeight(field, $0) }),
                        in: field.range, step: field.step)
-                    .frame(width: 150)
+                    .frame(width: AppZoom.scaled(150))
                     .accessibilityLabel(field.title)
                     .accessibilityValue(text)
                 Text(text)
                     .font(.system(size: NativeMetrics.Text.secondary))
                     .monospacedDigit()
                     .foregroundStyle(.secondary)
-                    .frame(minWidth: 56, alignment: .trailing)
+                    .frame(minWidth: AppZoom.scaled(56), alignment: .trailing)
                     .accessibilityHidden(true)
                 Button("Reset") { model.resetWeight(field) }
                     .ohLinkButtonStyle()

@@ -174,11 +174,11 @@ public final class CompletionListModel {
 }
 
 public enum CompletionListMetrics {
-    public static let rowHeight: CGFloat = 36
-    public static let inset: CGFloat = 5
-    public static let cornerRadius: CGFloat = 10
-    public static let rowRadius: CGFloat = 6
-    public static let minWidth: CGFloat = 220
+    public static var rowHeight: CGFloat { AppZoom.scaled(36) }
+    public static var inset: CGFloat { AppZoom.scaled(5) }
+    public static var cornerRadius: CGFloat { AppZoom.scaled(10) }
+    public static var rowRadius: CGFloat { AppZoom.scaled(6) }
+    public static var minWidth: CGFloat { AppZoom.scaled(220) }
 
     public static func height(rows: Int) -> CGFloat {
         CGFloat(min(max(rows, 0), CompletionListModel.visibleRows)) * rowHeight + 2 * inset
@@ -234,14 +234,14 @@ public struct CompletionListView: View {
         let detail = CompletionListModel.detail(address)
         let extra = chosen ? accessory?(address) : nil
         return Button { accept(address) } label: {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: AppZoom.scaled(8)) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: title)
-                        .font(.body)
+                        .font(.zoomed(.body))
                         .foregroundStyle(theme.textPrimary.color)
                     if let detail {
                         Text(verbatim: detail)
-                            .font(.subheadline)
+                            .font(.zoomed(.subheadline))
                             .foregroundStyle(theme.textSecondary.color)
                     }
                 }
@@ -250,14 +250,14 @@ public struct CompletionListView: View {
                 Spacer(minLength: 0)
                 if let extra {
                     Text(verbatim: extra)
-                        .font(.subheadline)
+                        .font(.zoomed(.subheadline))
                         .monospacedDigit()
                         .foregroundStyle(theme.textSecondary.color)
                         .lineLimit(1)
                         .layoutPriority(-1)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, AppZoom.scaled(8))
             .frame(maxWidth: .infinity, minHeight: CompletionListMetrics.rowHeight,
                    maxHeight: CompletionListMetrics.rowHeight, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: CompletionListMetrics.rowRadius, style: .continuous)

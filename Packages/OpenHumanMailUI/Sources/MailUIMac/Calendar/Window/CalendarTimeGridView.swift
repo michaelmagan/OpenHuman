@@ -15,10 +15,10 @@ struct CalendarTimeGridView: View {
     @State private var userScrolled = false
     @State private var hoveredBlock: String?
 
-    static let hourHeight: CGFloat = 44
-    static let blockRadius: CGFloat = 5
-    static let axisWidth: CGFloat = 56
-    static let laneHeight: CGFloat = 20
+    static var hourHeight: CGFloat { AppZoom.scaled(44) }
+    static var blockRadius: CGFloat { AppZoom.scaled(5) }
+    static var axisWidth: CGFloat { AppZoom.scaled(56) }
+    static var laneHeight: CGFloat { AppZoom.scaled(20) }
     static let scrollAnchor = "calendar.window.scroll"
     static let gridSpace = "calendar.window.gridSpace"
 
@@ -108,7 +108,7 @@ struct CalendarTimeGridView: View {
                             .foregroundStyle((today ? theme.accentText : theme.textTertiary).color)
                         Text(verbatim: header.number).themeFont(theme.typeHeadline)
                             .foregroundStyle((today ? theme.accentOnFill : theme.textPrimary).color)
-                            .frame(minWidth: 28, minHeight: 28)
+                            .frame(minWidth: AppZoom.scaled(28), minHeight: AppZoom.scaled(28))
                             .background { if today { Circle().fill(theme.accentFill.color) } }
                     }
                     .frame(maxWidth: .infinity)
@@ -388,7 +388,7 @@ struct CalendarTimeGridView: View {
     }
 
     private func eventBlock(_ block: CalendarTimeGrid.Block, grid: CalendarTimeGrid, columnWidth: CGFloat) -> some View {
-        let gap: CGFloat = 2
+        let gap = AppZoom.scaled(2)
         let inner = columnWidth - 4
         let width = (inner - gap * CGFloat(block.columns - 1)) / CGFloat(max(block.columns, 1))
         var x = CGFloat(block.dayIndex) * columnWidth + 2 + CGFloat(block.column) * (width + gap)
@@ -471,11 +471,11 @@ struct CalendarTimeGridView: View {
     private func resizeHandle(_ kind: GridDrag.Kind, label: LocalizedStringKey, shown: Bool,
                               ended: @escaping (CGFloat) -> Void) -> some View {
         Rectangle().fill(Color.clear)
-            .frame(height: 6)
+            .frame(height: AppZoom.scaled(6))
             .overlay {
                 if shown {
                     Capsule().fill(theme.textPrimary.color.opacity(0.35))
-                        .frame(width: 18, height: 3)
+                        .frame(width: AppZoom.scaled(18), height: AppZoom.scaled(3))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -490,10 +490,10 @@ struct CalendarTimeGridView: View {
 
     private func nowLine(_ now: CalendarTimeGrid.NowMark, columnWidth: CGFloat) -> some View {
         ZStack(alignment: .leading) {
-            Rectangle().fill(theme.textDanger.color).frame(width: columnWidth, height: 1.5)
-            Circle().fill(theme.textDanger.color).frame(width: 9, height: 9).offset(x: -4.5)
+            Rectangle().fill(theme.textDanger.color).frame(width: columnWidth, height: AppZoom.scaled(1.5))
+            Circle().fill(theme.textDanger.color).frame(width: AppZoom.scaled(9), height: AppZoom.scaled(9)).offset(x: AppZoom.scaled(-4.5))
         }
-        .frame(width: columnWidth, height: 9)
+        .frame(width: columnWidth, height: AppZoom.scaled(9))
         .offset(x: CGFloat(now.dayIndex) * columnWidth, y: CGFloat(now.offset) * height - 4.5)
         .allowsHitTesting(false)
         .accessibilityLabel("Now")
@@ -518,7 +518,7 @@ struct CalendarEventBlockView: View {
         let content = CalendarPalette.content(height: Double(height))
         let shape = RoundedRectangle(cornerRadius: CalendarTimeGridView.blockRadius, style: .continuous)
         HStack(alignment: .top, spacing: 0) {
-            Rectangle().fill(colors.bar.color).frame(width: 3)
+            Rectangle().fill(colors.bar.color).frame(width: AppZoom.scaled(3))
             Group {
                 if content == .oneLine {
                     oneLine(event, ink: colors.text)
@@ -531,9 +531,9 @@ struct CalendarEventBlockView: View {
             Spacer(minLength: 0)
             if event.isMerged, height > 20 { otherCalendars(event) }
             if let link = event.meetLink, height > 20 {
-                Button { openURL(link) } label: { Image(systemName: "video").font(.system(size: 10)) }
+                Button { openURL(link) } label: { Image(systemName: "video").font(.zoomedSystem(size: 10)) }
                     .buttonStyle(.plain).foregroundStyle(colors.text.color)
-                    .padding(.top, 3).padding(.trailing, theme.space1)
+                    .padding(.top, AppZoom.scaled(3)).padding(.trailing, theme.space1)
                     .help("Join Google Meet").accessibilityLabel("Join Google Meet")
             }
         }
@@ -609,11 +609,11 @@ struct CalendarEventBlockView: View {
     private func otherCalendars(_ event: CalendarEvent) -> some View {
         HStack(spacing: 1) {
             ForEach(event.copies.dropFirst(), id: \.copyKey) { copy in
-                Image(systemName: "circle.fill").font(.system(size: 6))
+                Image(systemName: "circle.fill").font(.zoomedSystem(size: 6))
                     .foregroundStyle(CalendarPalette.ink(model.colorIndex(for: copy), tokens: theme.tokens).color)
             }
         }
-        .padding(.top, 4).padding(.trailing, theme.space1)
+        .padding(.top, AppZoom.scaled(4)).padding(.trailing, theme.space1)
         .accessibilityHidden(true)
         .accessibilityIdentifier("calendar.window.event.otherCalendars")
     }

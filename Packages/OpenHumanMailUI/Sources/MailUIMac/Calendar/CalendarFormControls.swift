@@ -6,17 +6,17 @@ import MailUI
 import SwiftUI
 
 enum CalendarFormMetrics {
-    static let sectionSpacing: CGFloat = 10
-    static let iconGap: CGFloat = 8
-    static let rowPaddingX: CGFloat = 10
-    static let rowPaddingY: CGFloat = 5
-    static let rowMinHeight: CGFloat = 30
-    static let sectionRadius: CGFloat = 10
+    static var sectionSpacing: CGFloat { AppZoom.scaled(10) }
+    static var iconGap: CGFloat { AppZoom.scaled(8) }
+    static var rowPaddingX: CGFloat { AppZoom.scaled(10) }
+    static var rowPaddingY: CGFloat { AppZoom.scaled(5) }
+    static var rowMinHeight: CGFloat { AppZoom.scaled(30) }
+    static var sectionRadius: CGFloat { AppZoom.scaled(10) }
     static let sectionFillOpacity: Double = 0.045
-    static let symbolWidth: CGFloat = 18
-    static let avatarSize: CGFloat = 24
-    static let badgeSize: CGFloat = 12
-    static let dateFieldWidth: CGFloat = 92
+    static var symbolWidth: CGFloat { AppZoom.scaled(18) }
+    static var avatarSize: CGFloat { AppZoom.scaled(24) }
+    static var badgeSize: CGFloat { AppZoom.scaled(12) }
+    static var dateFieldWidth: CGFloat { AppZoom.scaled(92) }
 }
 
 // One group of rows on a rounded plate, as in a grouped form; rows are split by inset separators. Draws nothing
@@ -69,7 +69,7 @@ struct CalendarFormRow<Control: View>: View {
                     .foregroundStyle((quiet ? theme.textSecondary : theme.textPrimary).color)
                     .lineLimit(1)
                 if let detail {
-                    Text(verbatim: detail).font(.subheadline).foregroundStyle(theme.textTertiary.color)
+                    Text(verbatim: detail).font(.zoomed(.subheadline)).foregroundStyle(theme.textTertiary.color)
                         .lineLimit(1)
                 }
             }
@@ -104,7 +104,7 @@ struct CalendarFormSymbol: View {
     var body: some View {
         Image(systemName: symbol)
             .symbolRenderingMode(.hierarchical)
-            .font(.system(size: 13))
+            .font(.zoomedSystem(size: 13))
             .foregroundStyle(theme.textSecondary.color)
             .frame(width: CalendarFormMetrics.symbolWidth)
             .accessibilityHidden(true)
@@ -177,14 +177,14 @@ struct CalendarGuestAvatar: View {
             .frame(width: side, height: side)
             .background(Circle().fill(avatar.bg.color))
             .overlay(Circle().strokeBorder(avatar.ring.color, lineWidth: theme.borderWidthHairline))
-            .overlay(alignment: .bottomTrailing) { badge.offset(x: 3, y: 3) }
+            .overlay(alignment: .bottomTrailing) { badge.offset(x: AppZoom.scaled(3), y: AppZoom.scaled(3)) }
             .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private var badge: some View {
         if let style = badgeStyle {
-            Image(systemName: style.symbol).font(.system(size: 6, weight: .heavy)).foregroundStyle(theme.bgElevated.color)
+            Image(systemName: style.symbol).font(.zoomedSystem(size: 6, weight: .heavy)).foregroundStyle(theme.bgElevated.color)
                 .frame(width: CalendarFormMetrics.badgeSize, height: CalendarFormMetrics.badgeSize)
                 .background(Circle().fill(style.color.color))
                 .overlay(Circle().strokeBorder(theme.bgElevated.color, lineWidth: 1.5))
@@ -213,11 +213,12 @@ struct CalendarTextAreaModifier: ViewModifier {
     static let restingLines = 1
     static let minLines = 3
     static let maxLines = 10
-    static let textInset: CGFloat = 5
-    static let radius: CGFloat = 6
+    static var textInset: CGFloat { AppZoom.scaled(5) }
+    static var radius: CGFloat { AppZoom.scaled(6) }
 
-    @MainActor static let lineHeight: CGFloat = NSLayoutManager().defaultLineHeight(
+    @MainActor private static let actualLineHeight: CGFloat = NSLayoutManager().defaultLineHeight(
         for: .systemFont(ofSize: NSFont.systemFontSize))
+    @MainActor static var lineHeight: CGFloat { AppZoom.scaled(actualLineHeight) }
 
     static func minimumLines(text: String, focused: Bool) -> Int {
         text.isEmpty && !focused ? restingLines : minLines
@@ -226,15 +227,15 @@ struct CalendarTextAreaModifier: ViewModifier {
     func body(content: Content) -> some View {
         if framed {
             area(content: content)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 3)
+                .padding(.horizontal, AppZoom.scaled(3))
+                .padding(.vertical, AppZoom.scaled(3))
                 .background(shape.fill(Color(nsColor: .textBackgroundColor)))
                 .overlay(shape.strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
                 .overlay {
                     if focused {
                         RoundedRectangle(cornerRadius: Self.radius + 1.5, style: .continuous)
                             .stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3)
-                            .padding(-1.5)
+                            .padding(AppZoom.scaled(-1.5))
                             .allowsHitTesting(false)
                     }
                 }
@@ -249,23 +250,23 @@ struct CalendarTextAreaModifier: ViewModifier {
     private func area(content: Content) -> some View {
         let lines = Self.minimumLines(text: text, focused: focused)
         return Text(verbatim: text + " ")
-            .font(.body)
+            .font(.zoomed(.body))
             .lineLimit(Self.maxLines)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, minHeight: CGFloat(lines) * Self.lineHeight, alignment: .topLeading)
             .padding(.horizontal, Self.textInset)
-            .padding(.vertical, 2)
+            .padding(.vertical, AppZoom.scaled(2))
             .hidden()
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
                 content
-                    .font(.body)
+                    .font(.zoomed(.body))
                     .textEditorStyle(.plain)
                     .scrollContentBackground(.hidden)
             }
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
-                    Text(prompt).font(.body).foregroundStyle(.tertiary)
+                    Text(prompt).font(.zoomed(.body)).foregroundStyle(.tertiary)
                         .padding(.horizontal, Self.textInset)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -290,19 +291,19 @@ struct CalendarColorCheckboxStyle: ToggleStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let fill = color.color
-        let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: AppZoom.scaled(4), style: .continuous)
         Button { configuration.isOn.toggle() } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: AppZoom.scaled(10)) {
                 shape.fill(configuration.isOn ? fill : Color.clear)
                     .overlay(shape.strokeBorder(fill, lineWidth: 1.5))
                     .overlay {
                         if configuration.isOn {
                             Image(systemName: "checkmark")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.zoomedSystem(size: 9, weight: .bold))
                                 .foregroundStyle(Self.checkReadsDark(on: color) ? Color.black.opacity(0.8) : Color.white)
                         }
                     }
-                    .frame(width: 14, height: 14)
+                    .frame(width: AppZoom.scaled(14), height: AppZoom.scaled(14))
                 configuration.label
                 Spacer(minLength: 0)
             }

@@ -143,7 +143,7 @@ struct FromMenuButton: NSViewRepresentable {
     func makeNSView(context: Context) -> NSPopUpButton {
         let button = NSPopUpButton(frame: .zero, pullsDown: false)
         button.controlSize = .regular
-        button.font = .systemFont(ofSize: NSFont.systemFontSize)
+        button.font = .systemFont(ofSize: AppZoom.scaled(NSFont.systemFontSize))
         // Borderless like the From field of the Mac's Mail: the address and the pop-up arrows, no bezel in the row
         button.isBordered = Self.isBordered
         (button.cell as? NSPopUpButtonCell)?.arrowPosition = .arrowAtBottom
@@ -266,7 +266,7 @@ struct RecipientRow<Trailing: View>: View {
                         .autocorrectionDisabled(true)
                         // Why: SwiftUI sized the AppKit field to its line or to the whole band between passes, jittering the text
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(minWidth: 120, minHeight: ComposerMetrics.lineBand, maxHeight: ComposerMetrics.lineBand)
+                        .frame(minWidth: AppZoom.scaled(120), minHeight: ComposerMetrics.lineBand, maxHeight: ComposerMetrics.lineBand)
                         .focused($focused)
                         .onSubmit { field.commit() }
                         .onKeyPress(.downArrow) { field.suggestions.isEmpty ? .ignored : (field.moveSuggestion(by: 1), .handled).1 }
@@ -466,9 +466,9 @@ struct RecipientToken: View {
     @State private var hovered = false
     @State private var removeHovered = false
 
-    static let removeHitWidth: CGFloat = 20
-    static let removeGlyphSize: CGFloat = 8
-    static let removePlateSize: CGFloat = 14
+    static var removeHitWidth: CGFloat { AppZoom.scaled(20) }
+    static var removeGlyphSize: CGFloat { AppZoom.scaled(8) }
+    static var removePlateSize: CGFloat { AppZoom.scaled(14) }
 
     struct RemoveStyle: Equatable {
         let opacity: Double
@@ -527,7 +527,7 @@ struct RecipientToken: View {
             .help("Remove \(address.email)")
             .accessibilityHidden(true)
         }
-        .padding(.trailing, 2)
+        .padding(.trailing, AppZoom.scaled(2))
         .frame(height: token.height)
         .background(shape.fill(fill(look).color))
         .overlay {
@@ -751,7 +751,7 @@ struct CompactBanner: View {
 
     var body: some View {
         HStack(spacing: theme.space2 + 2) {
-            Image(systemName: symbol).font(.system(size: 11, weight: .medium))
+            Image(systemName: symbol).font(.zoomedSystem(size: 11, weight: .medium))
             Text(text)
                 .font(theme.typeMeta.swiftUIFont)
                 .lineLimit(1)
@@ -826,8 +826,8 @@ struct SignatureAndQuote: View {
                         session.isQuoteExpanded.toggle()
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 11, weight: .bold))
-                            .frame(width: 24, height: 14)
+                            .font(.zoomedSystem(size: 11, weight: .bold))
+                            .frame(width: AppZoom.scaled(24), height: AppZoom.scaled(14))
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
@@ -839,7 +839,7 @@ struct SignatureAndQuote: View {
                         if inline {
                             quote
                         } else {
-                            ScrollView { quote }.frame(maxHeight: 240)
+                            ScrollView { quote }.frame(maxHeight: AppZoom.scaled(240))
                         }
                     }
                 }
@@ -861,7 +861,7 @@ struct SignatureAndQuote: View {
                 HStack(alignment: .top, spacing: theme.space4) {
                     RoundedRectangle(cornerRadius: 1)
                         .fill(theme.borderControl.color)
-                        .frame(width: 2)
+                        .frame(width: AppZoom.scaled(2))
                     Text(preview.body)
                         .font(theme.typeMeta.swiftUIFont)
                         .foregroundStyle(theme.textSecondary.color)
@@ -931,7 +931,7 @@ struct AttachmentTile: View {
         let size = ByteCountFormatter.string(fromByteCount: Int64(attachment.size), countStyle: .file)
         HStack(spacing: theme.space3) {
             Image(systemName: AttachmentChips.symbol(filename: attachment.filename, mimeType: attachment.mimeType))
-                .font(.system(size: 15, weight: .regular))
+                .font(.zoomedSystem(size: 15, weight: .regular))
                 .foregroundStyle(theme.accentText.color)
                 .frame(width: ComposerMetrics.attachmentIcon, height: ComposerMetrics.attachmentIcon)
                 .background(RoundedRectangle(cornerRadius: CGFloat(theme.radiusLG), style: .continuous)
@@ -951,17 +951,17 @@ struct AttachmentTile: View {
             .layoutPriority(1)
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 14))
+                    .font(.zoomedSystem(size: 14))
                     .symbolRenderingMode(.hierarchical)
                     .foregroundStyle((hovered ? theme.textSecondary : theme.textTertiary).color)
-                    .frame(width: 22, height: 22)
+                    .frame(width: AppZoom.scaled(22), height: AppZoom.scaled(22))
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .help("Remove \(attachment.filename)")
             .accessibilityLabel("Remove \(attachment.filename)")
         }
-        .padding(.leading, 7)
+        .padding(.leading, AppZoom.scaled(7))
         .padding(.trailing, theme.space2)
         .frame(height: ComposerMetrics.attachmentTileHeight)
         .frame(maxWidth: ComposerMetrics.attachmentTileMaxWidth, alignment: .leading)
@@ -1009,8 +1009,8 @@ struct NoticeLine: View {
                     .accessibilityIdentifier("composer.notice.takeTheirs")
             } else {
                 Button(action: dismiss) {
-                    Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
-                        .frame(width: 20, height: 20)
+                    Image(systemName: "xmark").font(.zoomedSystem(size: 9, weight: .semibold))
+                        .frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1246,7 +1246,7 @@ struct SendButton: View {
                     Text("Send")
                     if marksDone {
                         Text(verbatim: "+").font(.system(size: NativeMetrics.Text.caption)).opacity(0.8)
-                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                        Image(systemName: "checkmark").font(.zoomedSystem(size: 11, weight: .bold))
                     }
                 }
                 .fontWeight(.semibold)
@@ -1342,8 +1342,8 @@ struct AIWordButton: View {
                 Image(systemName: Self.pencilSymbol)
                     .font(.system(size: ComposerMetrics.toolGlyph, weight: .regular))
                 Image(systemName: Self.sparkleSymbol)
-                    .font(.system(size: 7, weight: .semibold))
-                    .offset(x: -4, y: -3)
+                    .font(.zoomedSystem(size: 7, weight: .semibold))
+                    .offset(x: AppZoom.scaled(-4), y: AppZoom.scaled(-3))
             }
         }
         .buttonStyle(ComposerToolStyle())
@@ -1445,7 +1445,7 @@ struct LinkConfirmationCard: View {
                 }
             }
             .padding(theme.space6)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: AppZoom.scaled(420))
             .background(RoundedRectangle(cornerRadius: theme.radiusLG).fill(theme.bgElevated.color))
             .themeShadow(theme.shadow3)
         }
@@ -1481,7 +1481,7 @@ struct SendConfirmationCard: View {
                 }
             }
             .padding(theme.space6)
-            .frame(maxWidth: 440)
+            .frame(maxWidth: AppZoom.scaled(440))
             .background(RoundedRectangle(cornerRadius: theme.radiusLG).fill(theme.bgElevated.color))
             .overlay(RoundedRectangle(cornerRadius: theme.radiusLG)
                 .strokeBorder(theme.borderHairline.color, lineWidth: theme.borderWidthHairline))

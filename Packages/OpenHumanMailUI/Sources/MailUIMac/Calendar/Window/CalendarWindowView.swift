@@ -105,7 +105,7 @@ public struct CalendarWindowView: View {
                 }
             }
             .padding(theme.space5)
-            .frame(width: 460)
+            .frame(width: AppZoom.scaled(460))
             .calendarDialogChrome()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("calendar.scopeQuestion")
@@ -157,7 +157,7 @@ struct CalendarRemovalQuestionView: View {
                 }
             }
             .padding(theme.space5)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: AppZoom.scaled(420))
             .calendarDialogChrome()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("calendar.removeQuestion")
@@ -179,12 +179,12 @@ struct CalendarWindowHeader: View {
     @Bindable var model: CalendarWindowModel
     @Environment(\.theme) private var theme
 
-    static let height: CGFloat = 48
+    static var height: CGFloat { AppZoom.scaled(48) }
 
     var body: some View {
         HStack(alignment: .center, spacing: theme.space4) {
             Text(model.title)
-                .font(.system(size: 22, weight: .bold))
+                .font(.zoomedSystem(size: 22, weight: .bold))
                 .foregroundStyle(theme.textPrimary.color)
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)

@@ -57,7 +57,7 @@ public struct ContextSidebarView: View {
             Text(person.initials)
                 .themeFont(theme.typeBodyStrong)
                 .foregroundStyle(theme.textSecondary.color)
-                .frame(width: 36, height: 36)
+                .frame(width: AppZoom.scaled(36), height: AppZoom.scaled(36))
                 .background(Circle().fill(theme.bgSunken.color))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: theme.space1) {

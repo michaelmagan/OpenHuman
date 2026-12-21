@@ -1,6 +1,7 @@
 import MailFeatures
 import MailModel
 import MailTheme
+import MailUI
 import SwiftUI
 
 // One meeting on several connected calendars: which account holds which copy, where changes are saved, and an answer
@@ -10,7 +11,7 @@ struct CalendarEventCardCopiesView: View {
     let model: CalendarWindowModel
     @Environment(\.theme) private var theme
 
-    static let dotSize: CGFloat = 8
+    static var dotSize: CGFloat { AppZoom.scaled(8) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: theme.space3) {
@@ -22,7 +23,7 @@ struct CalendarEventCardCopiesView: View {
             }
             if let note = card.copiesNote {
                 HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
-                    Image(systemName: "clock.badge.exclamationmark").font(.system(size: 11))
+                    Image(systemName: "clock.badge.exclamationmark").font(.zoomedSystem(size: 11))
                         .foregroundStyle(theme.textWarning.color)
                         .accessibilityHidden(true)
                     Text(verbatim: note).themeFont(theme.typeCaption).foregroundStyle(theme.textSecondary.color)

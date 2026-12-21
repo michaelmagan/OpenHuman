@@ -1,3 +1,4 @@
+import MailFeatures
 import MailTheme
 import SwiftUI
 import UniformTypeIdentifiers
@@ -94,7 +95,7 @@ public struct AppearanceSettingsView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 240)
+            .frame(width: AppZoom.scaled(240))
         }
     }
 
@@ -176,7 +177,7 @@ public struct AppearanceSettingsView: View {
                     let name = Self.accentName(id)
                     Button { store.preferences.accentID = id } label: {
                         HStack(spacing: theme.space2) {
-                            Circle().fill(accentTheme.accentFill.color).frame(width: 24, height: 24)
+                            Circle().fill(accentTheme.accentFill.color).frame(width: AppZoom.scaled(24), height: AppZoom.scaled(24))
                                 .overlay(Circle().stroke(isSelected ? theme.accentRing.color : .clear, lineWidth: theme.borderWidthFocus)
                                     .padding(-theme.borderWidthFocusOffset))
                             Text(name)
@@ -198,24 +199,24 @@ public struct AppearanceSettingsView: View {
                 Text("Default").tag(ThemeDensity.default)
                 Text("Comfortable").tag(ThemeDensity.comfortable)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 300)
+            .pickerStyle(.segmented).labelsHidden().frame(width: AppZoom.scaled(300))
         }
     }
 
     private var readerSizeRow: some View {
         SettingsRow("Reader text") {
             HStack(spacing: theme.space3) {
-                Text("A").font(.system(size: 11)).accessibilityHidden(true)
+                Text("A").font(.zoomedSystem(size: 11)).accessibilityHidden(true)
                 Slider(value: Binding(get: { store.resolved.typeReader.size },
                                       set: { store.preferences.readerTextSize = $0.rounded() }),
                        in: ThemePreferences.readerTextSizeRange, step: 1)
-                    .frame(width: 160)
+                    .frame(width: AppZoom.scaled(160))
                     .accessibilityLabel("Reader text size")
                     .accessibilityValue("\(Int(store.resolved.typeReader.size)) points")
-                Text("A").font(.system(size: 17)).accessibilityHidden(true)
+                Text("A").font(.zoomedSystem(size: 17)).accessibilityHidden(true)
                 Text("\(Int(store.resolved.typeReader.size)) pt").font(.system(size: NativeMetrics.Text.secondary))
                     .monospacedDigit()
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: AppZoom.scaled(36), alignment: .trailing)
                     .accessibilityHidden(true)
             }
             .foregroundStyle(.secondary)

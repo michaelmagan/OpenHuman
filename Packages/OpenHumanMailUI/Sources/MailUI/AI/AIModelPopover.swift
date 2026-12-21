@@ -25,10 +25,10 @@ struct AIComposerModelBadgeLabel: View {
     @Environment(\.theme) private var theme
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: AppZoom.scaled(3)) {
             AIProviderBadgeView(badge: badge, short: true)
             Image(systemName: "chevron.down")
-                .font(.system(size: 8, weight: .semibold))
+                .font(.zoomedSystem(size: 8, weight: .semibold))
                 .foregroundStyle(theme.textTertiary.color)
         }
     }
@@ -162,10 +162,10 @@ struct AIModelOptionRow: View {
         Button(action: choose) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space3) {
                 Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.zoomedSystem(size: 11, weight: .semibold))
                     .foregroundStyle(theme.accentText.color)
                     .opacity(chosen ? 1 : 0)
-                    .frame(width: 14)
+                    .frame(width: AppZoom.scaled(14))
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: theme.space2) {
                         Text(verbatim: option.name).themeFont(theme.typeBody).foregroundStyle(theme.textPrimary.color)
@@ -180,7 +180,7 @@ struct AIModelOptionRow: View {
                 }
                 Spacer(minLength: theme.space2)
                 Image(systemName: option.badge.symbol)
-                    .font(.system(size: 10))
+                    .font(.zoomedSystem(size: 10))
                     .foregroundStyle((option.badge.leavesMac ? theme.textWarning : theme.textTertiary).color)
                     .help(option.badge.title)
             }
@@ -212,7 +212,7 @@ struct AIDefaultTag: View {
         Text("Default")
             .themeFont(theme.typeCaption)
             .foregroundStyle(theme.accentText.color)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, AppZoom.scaled(6))
             .padding(.vertical, 1)
             .background(Capsule().fill(theme.accentSubtle.color))
             .overlay(Capsule().strokeBorder(theme.accentText.color.opacity(0.35), lineWidth: theme.borderWidthHairline))

@@ -29,14 +29,14 @@ public struct WelcomeGuideView: View {
                     }
                     stepContent
                 }
-                .frame(maxWidth: 440, alignment: .leading)
+                .frame(maxWidth: AppZoom.scaled(440), alignment: .leading)
                 .padding(theme.space8)
                 .frame(maxWidth: .infinity)
             }
             Divider()
             footer
         }
-        .frame(width: 720, height: 520)
+        .frame(width: AppZoom.scaled(720), height: AppZoom.scaled(520))
         .background(theme.bgWindow.color)
         .task { await model.enter() }
         .onChange(of: model.isFinished) { _, done in if done { onClose() } }
@@ -104,7 +104,7 @@ public struct WelcomeGuideView: View {
     private var dots: some View {
         HStack(spacing: theme.space3) {
             ForEach(model.steps, id: \.self) { step in
-                Circle().fill(step == model.step ? theme.accentRing.color : theme.borderControl.color).frame(width: 6, height: 6)
+                Circle().fill(step == model.step ? theme.accentRing.color : theme.borderControl.color).frame(width: AppZoom.scaled(6), height: AppZoom.scaled(6))
             }
         }
         .accessibilityElement(children: .ignore)
@@ -238,7 +238,7 @@ private struct CalendarStep: View {
                 Button { showsDetails.toggle() } label: {
                     HStack(spacing: theme.space2) {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
+                            .font(.zoomedSystem(size: 10, weight: .semibold))
                             .rotationEffect(.degrees(showsDetails ? 90 : 0))
                             .accessibilityHidden(true)
                         Text("What Mail does with it").themeFont(theme.typeBody)
@@ -314,7 +314,7 @@ private struct ConnectEmailStep: View {
                 }
             } else {
                 Button { signIn.signIn() } label: {
-                    Text("Sign in with Google").themeFont(theme.typeBodyStrong).frame(minHeight: 24)
+                    Text("Sign in with Google").themeFont(theme.typeBodyStrong).frame(minHeight: AppZoom.scaled(24))
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
                 .disabled(!signIn.canSignIn)
@@ -438,8 +438,8 @@ private struct LookStep: View {
                     let isSelected = store.resolved.accentID == id
                     Button { store.preferences.accentID = id } label: {
                         VStack(spacing: theme.space2) {
-                            Circle().fill(accent.accentFill.color).frame(width: 24, height: 24)
-                                .overlay(Circle().stroke(isSelected ? theme.accentRing.color : .clear, lineWidth: 2).padding(-3))
+                            Circle().fill(accent.accentFill.color).frame(width: AppZoom.scaled(24), height: AppZoom.scaled(24))
+                                .overlay(Circle().stroke(isSelected ? theme.accentRing.color : .clear, lineWidth: 2).padding(AppZoom.scaled(-3)))
                             Text(id.prefix(1).uppercased() + id.dropFirst()).themeFont(theme.typeMeta)
                                 .foregroundStyle(theme.textSecondary.color)
                         }
@@ -470,7 +470,7 @@ private struct KeysStep: View {
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(tutorial.rows.enumerated()), id: \.offset) { index, row in
                     Text(row).themeFont(theme.typeBody).foregroundStyle(theme.textPrimary.color)
-                        .padding(.horizontal, theme.space3).frame(height: 32, alignment: .leading)
+                        .padding(.horizontal, theme.space3).frame(height: AppZoom.scaled(32), alignment: .leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(index == tutorial.cursor ? theme.accentFill.color.opacity(0.14) : .clear)
                 }
@@ -527,7 +527,7 @@ private struct AIStep: View {
                         Spacer(minLength: 0)
                     }
                     .padding(theme.space3)
-                    .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: AppZoom.scaled(56), alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: theme.radiusMD).fill(theme.bgSunken.color))
                 }
                 .buttonStyle(.plain)
@@ -578,7 +578,7 @@ private struct AIStep: View {
         HStack(spacing: theme.space3) {
             Image(systemName: option.choice == .localModel ? "arrow.down.circle" : "arrow.up.right")
                 .foregroundStyle((option.isEnabled ? theme.textSecondary : theme.textTertiary).color)
-                .frame(width: 16)
+                .frame(width: AppZoom.scaled(16))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: theme.space1) {
                 Text(option.title).themeFont(theme.typeBodyStrong)

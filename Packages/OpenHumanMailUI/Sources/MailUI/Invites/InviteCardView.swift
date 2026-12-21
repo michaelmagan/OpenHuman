@@ -274,7 +274,7 @@ public struct InviteCardView: View {
                 .font(theme.typeCaption.swiftUIFont.weight(.semibold))
                 .textCase(.uppercase)
                 .foregroundStyle(theme.textTertiary.color)
-                .frame(width: 52, alignment: .leading)
+                .frame(width: AppZoom.scaled(52), alignment: .leading)
             content()
         }
         .accessibilityElement(children: .combine)
@@ -307,7 +307,7 @@ public struct InviteCardView: View {
                     Image(systemName: Self.symbol(guest.response))
                         .font(theme.typeCaption.swiftUIFont)
                         .foregroundStyle(Self.tint(guest.response, theme).color)
-                        .frame(width: 12)
+                        .frame(width: AppZoom.scaled(12))
                         .accessibilityHidden(true)
                     Text(guest.title).font(theme.typeBody.swiftUIFont).foregroundStyle(theme.textPrimary.color)
                         .lineLimit(1).truncationMode(.middle)

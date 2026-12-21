@@ -175,7 +175,7 @@ struct ToastView: View {
 }
 
 enum ToastMetrics {
-    static let closeTarget: CGFloat = 24
-    static let closeGlyph: CGFloat = 9
-    static let closeInset: CGFloat = 4
+    static var closeTarget: CGFloat { AppZoom.scaled(24) }
+    static var closeGlyph: CGFloat { AppZoom.scaled(9) }
+    static var closeInset: CGFloat { AppZoom.scaled(4) }
 }

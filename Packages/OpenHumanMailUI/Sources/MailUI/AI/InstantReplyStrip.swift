@@ -45,7 +45,7 @@ public struct InstantReplyStrip: View {
         let showsHint = revealsHint && !model.hint.isEmpty
         return InstantReplyRowLayout(spacing: theme.space3, showsHint: showsHint) {
             Image(systemName: "sparkle")
-                .font(.system(size: 11))
+                .font(.zoomedSystem(size: 11))
                 .foregroundStyle(theme.textSecondary.color)
                 .accessibilityLabel(String(localized: "Quick replies"))
             Text(String(localized: "Quick replies"))
@@ -123,7 +123,7 @@ public struct InstantReplyStrip: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    Image(systemName: "chevron.down").font(.zoomedSystem(size: 9, weight: .semibold))
                         .foregroundStyle(theme.textTertiary.color)
                 }
                 .ohBorderlessMenuStyle()
@@ -256,15 +256,15 @@ public struct InstantReplyStrip: View {
 }
 
 public enum InstantReplyMetrics {
-    public static let rowHeight: CGFloat = 32
-    static let chipMaxWidth: CGFloat = 180
-    static let chipMinWidth: CGFloat = 40
-    static let narrowChipMinWidth: CGFloat = 32
-    static let placeholderWidth: CGFloat = 96
-    static let chipCorner: CGFloat = 4
-    static let hideGlyph: CGFloat = 10
-    static let hideTarget: CGFloat = 24
-    static let suspiciousGlyph: CGFloat = 12
+    public static var rowHeight: CGFloat { AppZoom.scaled(32) }
+    static var chipMaxWidth: CGFloat { AppZoom.scaled(180) }
+    static var chipMinWidth: CGFloat { AppZoom.scaled(40) }
+    static var narrowChipMinWidth: CGFloat { AppZoom.scaled(32) }
+    static var placeholderWidth: CGFloat { AppZoom.scaled(96) }
+    static var chipCorner: CGFloat { AppZoom.scaled(4) }
+    static var hideGlyph: CGFloat { AppZoom.scaled(10) }
+    static var hideTarget: CGFloat { AppZoom.scaled(24) }
+    static var suspiciousGlyph: CGFloat { AppZoom.scaled(12) }
 }
 
 struct ChipShape: InsettableShape {

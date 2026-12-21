@@ -107,7 +107,7 @@ struct CalendarEventDetailsView: View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
             RoundedRectangle(cornerRadius: theme.radiusXS)
                 .fill(CalendarDayView.calendarColor(details.colorIndex, theme: theme))
-                .frame(width: 10, height: 10)
+                .frame(width: AppZoom.scaled(10), height: AppZoom.scaled(10))
                 .frame(width: CalendarDraftEditor.iconColumn - theme.space2, alignment: .leading)
                 .accessibilityHidden(true)
             Text(verbatim: details.title).themeFont(theme.typeHeadline).foregroundStyle(theme.textPrimary.color)
@@ -118,8 +118,8 @@ struct CalendarEventDetailsView: View {
                 .accessibilityIdentifier("calendar.details.title")
             Spacer(minLength: 0)
             Button { onClose(false) } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 24, height: 24).contentShape(Rectangle())
+                Image(systemName: "xmark").font(.zoomedSystem(size: 11, weight: .semibold))
+                    .frame(width: AppZoom.scaled(24), height: AppZoom.scaled(24)).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .foregroundStyle(theme.textSecondary.color)
@@ -268,7 +268,7 @@ struct CalendarEventDetailRows: View {
         row(symbol: "calendar") {
             HStack(spacing: theme.space2) {
                 Circle().fill(CalendarDayView.calendarColor(colorIndex, theme: theme))
-                    .frame(width: 8, height: 8)
+                    .frame(width: AppZoom.scaled(8), height: AppZoom.scaled(8))
                     .accessibilityHidden(true)
                 Text(verbatim: details.calendarName).foregroundStyle(theme.textSecondary.color)
                     .lineLimit(1).truncationMode(.middle)
@@ -281,7 +281,7 @@ struct CalendarEventDetailRows: View {
 
     private func row<Content: View>(symbol: String, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
-            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(theme.textTertiary.color)
+            Image(systemName: symbol).font(.zoomedSystem(size: 12)).foregroundStyle(theme.textTertiary.color)
                 .frame(width: CalendarDraftEditor.iconColumn - theme.space2, alignment: .leading)
                 .accessibilityHidden(true)
             content()
@@ -294,7 +294,7 @@ struct CalendarGuestRow: View {
     let guest: CalendarEventDetails.Guest
     @Environment(\.theme) private var theme
 
-    static let avatarSize: CGFloat = 24
+    static var avatarSize: CGFloat { AppZoom.scaled(24) }
 
     var body: some View {
         HStack(alignment: .center, spacing: theme.space2) {
@@ -330,15 +330,15 @@ struct CalendarGuestRow: View {
             .frame(width: Self.avatarSize, height: Self.avatarSize)
             .background(Circle().fill(theme.component.avatar.bg.color))
             .overlay(Circle().strokeBorder(theme.component.avatar.ring.color, lineWidth: theme.borderWidthHairline))
-            .overlay(alignment: .bottomTrailing) { badge.offset(x: 3, y: 3) }
+            .overlay(alignment: .bottomTrailing) { badge.offset(x: AppZoom.scaled(3), y: AppZoom.scaled(3)) }
             .accessibilityHidden(true)
     }
 
     @ViewBuilder
     private var badge: some View {
         if let style = badgeStyle {
-            Image(systemName: style.symbol).font(.system(size: 6, weight: .heavy)).foregroundStyle(theme.bgWindow.color)
-                .frame(width: 12, height: 12)
+            Image(systemName: style.symbol).font(.zoomedSystem(size: 6, weight: .heavy)).foregroundStyle(theme.bgWindow.color)
+                .frame(width: AppZoom.scaled(12), height: AppZoom.scaled(12))
                 .background(Circle().fill(style.color.color))
                 .overlay(Circle().strokeBorder(theme.bgWindow.color, lineWidth: 1.5))
         }
@@ -365,7 +365,7 @@ struct CalendarJoinButtonStyle: ButtonStyle {
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, theme.space4)
-            .frame(height: 26)
+            .frame(height: AppZoom.scaled(26))
             .background(Capsule().fill((configuration.isPressed ? theme.accentFillHover : theme.accentFill).color))
             .contentShape(Capsule())
     }

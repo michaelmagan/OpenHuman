@@ -3,7 +3,7 @@ import MailTheme
 import SwiftUI
 
 struct SearchFieldView: View {
-    static let minTextWidth: CGFloat = 48
+    static var minTextWidth: CGFloat { AppZoom.scaled(48) }
 
     let search: SearchModel
     @Environment(\.theme) private var theme
@@ -280,7 +280,7 @@ struct InterpretationWaitingRow: View {
         HStack(spacing: theme.space4) {
             Image(systemName: "sparkle")
                 .font(.system(size: ShellMetrics.rowIconSize))
-                .frame(width: 18)
+                .frame(width: AppZoom.scaled(18))
                 .foregroundStyle(theme.textAI.color)
             Text("Understanding your search…")
                 .font(theme.typeBody.swiftUIFont)
@@ -289,10 +289,10 @@ struct InterpretationWaitingRow: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, theme.space4)
-        .frame(height: 32)
+        .frame(height: AppZoom.scaled(32))
         .overlay(alignment: .bottom) {
             if showsLine {
-                Rectangle().fill(theme.textAI.color.opacity(0.6)).frame(height: 2).padding(.horizontal, theme.space4)
+                Rectangle().fill(theme.textAI.color.opacity(0.6)).frame(height: AppZoom.scaled(2)).padding(.horizontal, theme.space4)
             }
         }
         .task {
@@ -314,7 +314,7 @@ struct InterpretationRow: View {
             HStack(spacing: theme.space4) {
                 Image(systemName: "sparkle")
                     .font(.system(size: ShellMetrics.rowIconSize))
-                    .frame(width: 18)
+                    .frame(width: AppZoom.scaled(18))
                     .foregroundStyle(theme.textAI.color)
                 HStack(spacing: theme.space2) {
                     ForEach(Array(plan.chips.enumerated()), id: \.offset) { _, chip in
@@ -323,7 +323,7 @@ struct InterpretationRow: View {
                             .foregroundStyle(chip.kind == .note ? theme.textWarning.color : theme.textPrimary.color)
                             .lineLimit(1)
                             .padding(.horizontal, theme.space3)
-                            .frame(height: 20)
+                            .frame(height: AppZoom.scaled(20))
                             .background(RoundedRectangle(cornerRadius: theme.radiusPill)
                                 .fill(chip.kind == .note ? theme.bgWarningSubtle.color : theme.bgAISubtle.color))
                     }
@@ -335,7 +335,7 @@ struct InterpretationRow: View {
                     .foregroundStyle(theme.textTertiary.color)
             }
             .padding(.horizontal, theme.space4)
-            .frame(height: 32)
+            .frame(height: AppZoom.scaled(32))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -362,7 +362,7 @@ struct SearchResultsHeader: View {
                     .font(theme.typeLabel.swiftUIFont)
                     .foregroundStyle(theme.textPrimary.color)
                     .padding(.horizontal, theme.space2)
-                    .frame(maxWidth: 240, minHeight: 20)
+                    .frame(maxWidth: AppZoom.scaled(240), minHeight: AppZoom.scaled(20))
                     .background(RoundedRectangle(cornerRadius: theme.radiusMD).fill(theme.bgSunken.color))
                     .focused($nameFocused)
                     .onAppear {

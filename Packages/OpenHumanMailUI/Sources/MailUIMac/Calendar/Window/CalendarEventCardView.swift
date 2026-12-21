@@ -15,8 +15,8 @@ struct CalendarEventCardView: View {
     @State private var editing = false
     @FocusState private var notesFocused: Bool
 
-    static let headerHeight: CGFloat = 44
-    static let footerHeight: CGFloat = 52
+    static var headerHeight: CGFloat { AppZoom.scaled(44) }
+    static var footerHeight: CGFloat { AppZoom.scaled(52) }
 
     var body: some View {
         if let card = model.card {
@@ -50,7 +50,7 @@ struct CalendarEventCardView: View {
 
     private func header(_ card: CalendarEventCard, _ mode: CalendarCardMode) -> some View {
         HStack(alignment: .center, spacing: theme.space3) {
-            Circle().fill(color(card)).frame(width: 10, height: 10)
+            Circle().fill(color(card)).frame(width: AppZoom.scaled(10), height: AppZoom.scaled(10))
                 .accessibilityHidden(true)
             Text(verbatim: headerTitle(card, mode))
                 .themeFont(theme.typeLabel).foregroundStyle(theme.textSecondary.color)
@@ -58,8 +58,8 @@ struct CalendarEventCardView: View {
             Spacer(minLength: theme.space2)
             moreMenu(card, mode)
             Button { model.closeCard() } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
+                Image(systemName: "xmark").font(.zoomedSystem(size: 11, weight: .semibold))
+                    .frame(width: AppZoom.scaled(22), height: AppZoom.scaled(22))
                     .background(Circle().fill(theme.textPrimary.color.opacity(CalendarFormMetrics.sectionFillOpacity * 2)))
                     .contentShape(Circle())
             }
@@ -118,8 +118,8 @@ struct CalendarEventCardView: View {
                     }
                 }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold))
-                    .frame(width: 28, height: 28).contentShape(Rectangle())
+                Image(systemName: "ellipsis").font(.zoomedSystem(size: 13, weight: .semibold))
+                    .frame(width: AppZoom.scaled(28), height: AppZoom.scaled(28)).contentShape(Rectangle())
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
@@ -282,7 +282,7 @@ struct CalendarEventCardView: View {
             TextField("Title", text: binding(\.title, card))
                 .textFieldStyle(.roundedBorder)
                 .controlSize(.large)
-                .font(.title3.weight(.semibold))
+                .font(.zoomed(.title3).weight(.semibold))
                 .accessibilityIdentifier("calendar.card.title")
         } else {
             Text(card.event.title).themeFont(theme.typeTitle).foregroundStyle(theme.textPrimary.color)
@@ -443,7 +443,7 @@ struct CalendarEventCardView: View {
 
     private func fieldRow<Content: View>(symbol: String, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
-            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(theme.textTertiary.color)
+            Image(systemName: symbol).font(.zoomedSystem(size: 12)).foregroundStyle(theme.textTertiary.color)
                 .frame(width: CalendarDraftEditor.iconColumn - theme.space2, alignment: .leading)
                 .accessibilityHidden(true)
             content()
@@ -481,7 +481,7 @@ struct CalendarAnswerPill: View {
                 .themeFont(chosen ? theme.typeBodyStrong : theme.typeBody)
                 .foregroundStyle(textColor.color)
                 .padding(.horizontal, theme.space4)
-                .frame(minWidth: 52, minHeight: 28)
+                .frame(minWidth: AppZoom.scaled(52), minHeight: AppZoom.scaled(28))
                 .background(Capsule().fill(fillColor))
                 .contentShape(Capsule())
         }

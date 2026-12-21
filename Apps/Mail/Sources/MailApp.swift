@@ -23,7 +23,7 @@ struct MailApp: App {
     var body: some Scene {
         Window("OpenHuman Mail", id: DevFeedbackRuntime.mainWindowID) {
             RootView(app: Self.app)
-                .frame(minWidth: 960, minHeight: 600)
+                .frame(minWidth: NativeMetrics.Window.minWidth, minHeight: NativeMetrics.Window.minHeight)
                 #if OH_DEV_TOOLS
                 .devFeedbackSheet(Self.devFeedback)
                 #endif

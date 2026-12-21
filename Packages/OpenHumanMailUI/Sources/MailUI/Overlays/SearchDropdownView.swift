@@ -241,7 +241,7 @@ struct SearchSectionHeader: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
             .padding(.horizontal, NativeMetrics.Search.panelPlateInsetX + 8)
-            .padding(.bottom, 4)
+            .padding(.bottom, AppZoom.scaled(4))
             .frame(maxWidth: .infinity, minHeight: SearchDropdownLayout.headerHeight,
                    maxHeight: SearchDropdownLayout.headerHeight, alignment: .bottomLeading)
             .accessibilityAddTraits(.isHeader)
@@ -269,12 +269,12 @@ struct SearchSuggestionRow: View {
 
     var body: some View {
         Button(action: accept) {
-            HStack(spacing: 8) {
+            HStack(spacing: AppZoom.scaled(8)) {
                 Image(systemName: Self.symbol(suggestion.kind))
                     .font(.system(size: NativeMetrics.Text.body))
                     .symbolRenderingMode(.monochrome)
                     .foregroundStyle(isSelected ? AnyShapeStyle(Color.white) : AnyShapeStyle(HierarchicalShapeStyle.secondary))
-                    .frame(width: 18)
+                    .frame(width: AppZoom.scaled(18))
                     .accessibilityHidden(true)
                 Text(suggestion.title)
                     .font(.system(size: NativeMetrics.Text.body))
@@ -296,7 +296,7 @@ struct SearchSuggestionRow: View {
                         .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, AppZoom.scaled(8))
             .frame(maxWidth: .infinity, minHeight: SearchDropdownLayout.rowHeight, maxHeight: SearchDropdownLayout.rowHeight,
                    alignment: .leading)
             .background(SearchSelectionPlate(isSelected: isSelected))
@@ -332,11 +332,11 @@ struct SearchAskAIRow: View {
 
     var body: some View {
         Button(action: ask) {
-            HStack(spacing: 8) {
+            HStack(spacing: AppZoom.scaled(8)) {
                 Image(systemName: "sparkle")
                     .font(.system(size: NativeMetrics.Text.body))
                     .foregroundStyle(theme.textAI.color)
-                    .frame(width: 18)
+                    .frame(width: AppZoom.scaled(18))
                     .accessibilityHidden(true)
                 Text("Ask AI")
                     .font(.system(size: NativeMetrics.Text.body, weight: .medium))
@@ -354,7 +354,7 @@ struct SearchAskAIRow: View {
                     .fixedSize()
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, AppZoom.scaled(8))
             .frame(maxWidth: .infinity, minHeight: SearchDropdownLayout.rowHeight, maxHeight: SearchDropdownLayout.rowHeight,
                    alignment: .leading)
             .contentShape(Rectangle())
@@ -390,7 +390,7 @@ struct SearchTipsView: View {
         .accessibilityIdentifier("search.tips")
     }
 
-    static let insetX: CGFloat = 14
+    static var insetX: CGFloat { AppZoom.scaled(14) }
 
     static func example(_ tip: SearchTips.Tip) -> some View {
         Text(tip.example)
@@ -415,7 +415,7 @@ struct SearchTipsView: View {
 // the cells at the column's width within one layout pass. Nothing is measured, stored and given back to a later pass.
 // A row that does not fit whole, and every row after it, is placed outside the column, which clips.
 struct SearchTipsLayout: Layout {
-    static let columnSpacing: CGFloat = 10
+    static var columnSpacing: CGFloat { AppZoom.scaled(10) }
 
     var minRowHeight: CGFloat
 
@@ -506,9 +506,9 @@ struct SearchContactPreviewView: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(contact.title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.zoomedSystem(size: 15, weight: .semibold))
                     .lineLimit(2)
-                    .padding(.top, 10)
+                    .padding(.top, AppZoom.scaled(10))
                     .accessibilityAddTraits(.isHeader)
                 if contact.name != nil {
                     Text(contact.email)
@@ -516,7 +516,7 @@ struct SearchContactPreviewView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .padding(.top, 2)
+                        .padding(.top, AppZoom.scaled(2))
                 }
                 conversations
                 if let domain = contact.domain {
@@ -524,7 +524,7 @@ struct SearchContactPreviewView: View {
                         .font(.system(size: NativeMetrics.Text.secondary))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
-                        .padding(.top, 10)
+                        .padding(.top, AppZoom.scaled(10))
                         .accessibilityLabel("Domain \(domain)")
                 }
             }
@@ -549,7 +549,7 @@ struct SearchContactPreviewView: View {
         case let found? where !found.isEmpty:
             SideHeader(title: String(localized: "Recent mail"))
             ForEach(Array(found.enumerated()), id: \.offset) { _, conversation in
-                HStack(spacing: 8) {
+                HStack(spacing: AppZoom.scaled(8)) {
                     Text(conversation.subject)
                         .font(.system(size: NativeMetrics.Text.secondary))
                         .lineLimit(1)
@@ -577,7 +577,7 @@ private struct SideHeader: View {
             .font(.system(size: NativeMetrics.Text.caption, weight: .semibold))
             .foregroundStyle(.secondary)
             .lineLimit(1)
-            .padding(.bottom, 4)
+            .padding(.bottom, AppZoom.scaled(4))
             .frame(maxWidth: .infinity, minHeight: SearchDropdownLayout.headerHeight,
                    maxHeight: SearchDropdownLayout.headerHeight, alignment: .bottomLeading)
             .accessibilityAddTraits(.isHeader)

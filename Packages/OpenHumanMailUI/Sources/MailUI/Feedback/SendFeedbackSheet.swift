@@ -14,37 +14,37 @@ public struct SendFeedbackSheet: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: SendFeedbackCenter.sheetTitle).font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: AppZoom.scaled(14)) {
+            Text(verbatim: SendFeedbackCenter.sheetTitle).font(.zoomed(.title2).weight(.semibold))
             note
             options
             destination
             result
             buttons
         }
-        .padding(20)
-        .frame(width: 480)
+        .padding(AppZoom.scaled(20))
+        .frame(width: AppZoom.scaled(480))
     }
 
     private var note: some View {
         ZStack(alignment: .topLeading) {
             TextEditor(text: $model.note)
-                .font(.body)
-                .frame(height: 84)
-                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                .font(.zoomed(.body))
+                .frame(height: AppZoom.scaled(84))
+                .overlay(RoundedRectangle(cornerRadius: AppZoom.scaled(6)).stroke(Color.secondary.opacity(0.3)))
                 .accessibilityLabel("Note (optional)")
             if model.note.isEmpty {
                 Text(verbatim: "Add a note (optional)")
                     .foregroundStyle(.tertiary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, AppZoom.scaled(6))
+                    .padding(.vertical, AppZoom.scaled(2))
                     .allowsHitTesting(false)
             }
         }
     }
 
     private var options: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
             Toggle("Include diagnostics (scrubbed)", isOn: $model.includeDiagnostics)
             Toggle(isOn: $model.includeScreenshot) {
                 label("Include a screenshot of this window", warning: "may show email", unavailable: model.canIncludeScreenshot ? nil : "not available")
@@ -73,19 +73,19 @@ public struct SendFeedbackSheet: View {
             Image(nsImage: image)
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: .infinity, maxHeight: 150)
-                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.secondary.opacity(0.3)))
-                .padding(.leading, 20)
+                .frame(maxWidth: .infinity, maxHeight: AppZoom.scaled(150))
+                .overlay(RoundedRectangle(cornerRadius: AppZoom.scaled(4)).stroke(Color.secondary.opacity(0.3)))
+                .padding(.leading, AppZoom.scaled(20))
                 .accessibilityLabel("Screenshot that will be sent")
         }
         #endif
     }
 
     private func label(_ title: String, warning: String?, unavailable: String?) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: AppZoom.scaled(6)) {
             Text(verbatim: title)
-            if let warning { Text(verbatim: warning).font(.caption.weight(.semibold)).foregroundStyle(.orange) }
-            if let unavailable { Text(verbatim: "(\(unavailable))").font(.caption).foregroundStyle(.secondary) }
+            if let warning { Text(verbatim: warning).font(.zoomed(.caption).weight(.semibold)).foregroundStyle(.orange) }
+            if let unavailable { Text(verbatim: "(\(unavailable))").font(.zoomed(.caption)).foregroundStyle(.secondary) }
         }
     }
 
@@ -93,11 +93,11 @@ public struct SendFeedbackSheet: View {
         switch model.deviceState {
         case .noCLI:
             Text(verbatim: "Tailscale isn't installed on this Mac. Save or share the file instead.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .font(.zoomed(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .loading:
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(verbatim: "Looking for your devices…").foregroundStyle(.secondary) }
+            HStack(spacing: AppZoom.scaled(8)) { ProgressView().controlSize(.small); Text(verbatim: "Looking for your devices…").foregroundStyle(.secondary) }
         case .unavailable(let reason):
-            Text(verbatim: reason).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: reason).font(.zoomed(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .ready:
             Picker("Send to", selection: $model.selectedDevice) {
                 if model.selectedDevice == nil { Text(verbatim: "Choose a device").tag(String?.none) }
@@ -110,13 +110,13 @@ public struct SendFeedbackSheet: View {
     @ViewBuilder private var result: some View {
         switch model.phase {
         case .sending:
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text(verbatim: "Sending…").foregroundStyle(.secondary) }
+            HStack(spacing: AppZoom.scaled(8)) { ProgressView().controlSize(.small); Text(verbatim: "Sending…").foregroundStyle(.secondary) }
         case .sent(let device):
             Label { Text(verbatim: "Sent to \(device)") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
         case .saved(let name):
             Label { Text(verbatim: "Saved \(name)") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
         case .failed(let message):
-            Text(verbatim: message).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            Text(verbatim: message).font(.zoomed(.callout)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         case .editing:
             EmptyView()
         }

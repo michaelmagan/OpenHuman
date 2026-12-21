@@ -14,7 +14,12 @@ public final class AppZoom: Observable, Sendable {
     /// app zoom the first time this build runs.
     public static let earlierReaderKey = "dev.openhuman.mail.reader.textZoom"
 
+    #if os(macOS)
     public static let shared = AppZoom(defaults: .standard)
+    #else
+    // Why: iOS follows Dynamic Type and has no zoom commands, so a level saved by an earlier build never applies there
+    public static let shared = AppZoom(defaults: nil)
+    #endif
 
     private let defaults: UserDefaults?
     private let registrar = ObservationRegistrar()

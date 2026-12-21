@@ -53,7 +53,7 @@ final class FormatBarPanel {
 
     static func origin(for size: NSSize, over selection: NSRect, in window: NSWindow) -> NSPoint {
         let room = FormatBarRoot.shadowRoom
-        let gap: CGFloat = 6
+        let gap = AppZoom.scaled(6)
         let screen = window.screen?.visibleFrame ?? window.frame
         var x = selection.minX - room
         x = min(max(x, screen.minX), max(screen.minX, screen.maxX - size.width))
@@ -101,7 +101,7 @@ final class FormatBarModel {
 }
 
 struct FormatBarRoot: View {
-    static let shadowRoom: CGFloat = 8
+    static var shadowRoom: CGFloat { AppZoom.scaled(8) }
 
     let model: FormatBarModel
 
@@ -110,6 +110,7 @@ struct FormatBarRoot: View {
             .fixedSize()
             .padding(Self.shadowRoom)
             .environment(\.theme, model.theme)
+            .appZoomDefaults()
             .environment(\.colorScheme, model.theme.appearance == .dark ? .dark : .light)
             .tint(model.theme.accentFill.color)
     }

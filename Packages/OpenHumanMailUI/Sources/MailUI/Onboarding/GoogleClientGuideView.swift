@@ -177,8 +177,8 @@ struct GoogleClientGuideView: View {
 }
 
 enum GoogleClientGuideMetrics {
-    static let column: CGFloat = 520
-    static let checkSize: CGFloat = 16
+    static var column: CGFloat { AppZoom.scaled(520) }
+    static var checkSize: CGFloat { AppZoom.scaled(16) }
 }
 
 @MainActor

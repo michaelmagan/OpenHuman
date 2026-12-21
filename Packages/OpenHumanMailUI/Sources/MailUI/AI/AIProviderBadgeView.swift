@@ -17,7 +17,7 @@ public struct AIProviderBadgeView: View {
 
     public var body: some View {
         HStack(spacing: theme.space2) {
-            Image(systemName: badge.symbol).font(.system(size: 10))
+            Image(systemName: badge.symbol).font(.zoomedSystem(size: 10))
             Text(verbatim: short ? badge.short : badge.title).font(theme.typeCaption.swiftUIFont)
         }
         .foregroundStyle((badge.leavesMac ? theme.textWarning : theme.textTertiary).color)
@@ -48,10 +48,10 @@ struct AIProgressLine: View {
             let width = proxy.size.width
             Capsule()
                 .fill(theme.textAI.color)
-                .frame(width: width * 0.3, height: 2)
+                .frame(width: width * 0.3, height: AppZoom.scaled(2))
                 .offset(x: loop.loops ? -width * 0.3 + phase * width * 1.3 : 0)
         }
-        .frame(height: 2)
+        .frame(height: AppZoom.scaled(2))
         .clipped()
         .onAppear {
             guard loop.loops else { return }

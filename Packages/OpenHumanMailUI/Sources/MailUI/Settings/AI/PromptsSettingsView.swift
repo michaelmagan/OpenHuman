@@ -84,7 +84,7 @@ struct PromptEditorView: View {
                 .ohLinkButtonStyle()
                 .accessibilityIdentifier("settings.ai.prompts.back")
             if let row = model.selected {
-                Text(row.info.title).font(.title3).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                Text(row.info.title).font(.zoomed(.title3)).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
                 Text(row.info.usedBy).font(.system(size: NativeMetrics.Text.secondary)).foregroundStyle(.secondary)
                 Text(model.identity).font(.system(size: NativeMetrics.Text.secondary).monospaced()).foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -102,7 +102,7 @@ struct PromptEditorView: View {
                 .themeFont(theme.typeMono)
                 .scrollContentBackground(.hidden)
                 .padding(theme.space2)
-                .frame(minHeight: 200, maxHeight: 320)
+                .frame(minHeight: AppZoom.scaled(200), maxHeight: AppZoom.scaled(320))
                 .background(.background, in: RoundedRectangle(cornerRadius: theme.radiusMD))
                 .overlay(RoundedRectangle(cornerRadius: theme.radiusMD).strokeBorder(.quaternary))
                 .accessibilityLabel(String(localized: "Prompt text"))

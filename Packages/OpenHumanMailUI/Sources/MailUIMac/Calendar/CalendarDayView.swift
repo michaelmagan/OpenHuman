@@ -17,14 +17,14 @@ struct CalendarDayView: View {
     @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let hourHeight: CGFloat = 44
-    static let axisWidth: CGFloat = 46
+    static var hourHeight: CGFloat { AppZoom.scaled(44) }
+    static var axisWidth: CGFloat { AppZoom.scaled(46) }
     static let focusAnchor = "calendar.day.focus"
     static let eventAnchor = "calendar.day.event"
-    static let labelRoom: CGFloat = 8
-    static let hoursMinHeight: CGFloat = 220
-    static let hoursIdealHeight: CGFloat = 360
-    static let hoursMaxHeight: CGFloat = 420
+    static var labelRoom: CGFloat { AppZoom.scaled(8) }
+    static var hoursMinHeight: CGFloat { AppZoom.scaled(220) }
+    static var hoursIdealHeight: CGFloat { AppZoom.scaled(360) }
+    static var hoursMaxHeight: CGFloat { AppZoom.scaled(420) }
     // How much of their ideal height the hours give up in the sidebar so the free times under them stay in view
     static let hoursGiveUp: CGFloat = hoursIdealHeight - hoursMinHeight
     // With a clicked time over events, the events keep this share of the column on the left
@@ -59,19 +59,19 @@ struct CalendarDayView: View {
     private var header: some View {
         HStack(spacing: theme.space2) {
             Button { takeKeys(); model.moveDayInstantly(by: -1) } label: {
-                Image(systemName: "chevron.left").frame(width: 20, height: 20).contentShape(Rectangle())
+                Image(systemName: "chevron.left").frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20)).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(theme.textSecondary.color)
             .dayKeyTip(.previousDay).accessibilityLabel("Previous day")
             Text(model.dayHeader(day)).themeFont(theme.typeBodyStrong).foregroundStyle(theme.textPrimary.color)
                 .accessibilityAddTraits(.isHeader)
             Button { takeKeys(); model.moveDayInstantly(by: 1) } label: {
-                Image(systemName: "chevron.right").frame(width: 20, height: 20).contentShape(Rectangle())
+                Image(systemName: "chevron.right").frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20)).contentShape(Rectangle())
             }
             .buttonStyle(.plain).foregroundStyle(theme.textSecondary.color)
             .dayKeyTip(.nextDay).accessibilityLabel("Next day")
             if day.isMentioned {
-                Image(systemName: "text.bubble").font(.system(size: 11)).foregroundStyle(theme.textTertiary.color)
+                Image(systemName: "text.bubble").font(.zoomedSystem(size: 11)).foregroundStyle(theme.textTertiary.color)
                     .help("Mentioned in this conversation").accessibilityLabel("Mentioned in this conversation")
             }
             Spacer(minLength: 0)
@@ -90,7 +90,7 @@ struct CalendarDayView: View {
                 Text(event.title).themeFont(theme.typeCaption).fontWeight(.semibold)
                     .foregroundStyle(colors.text.color)
                     .lineLimit(1).truncationMode(.tail)
-                    .padding(.horizontal, theme.space2).padding(.vertical, 2)
+                    .padding(.horizontal, theme.space2).padding(.vertical, AppZoom.scaled(2))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: theme.radiusSM).fill(colors.fill.color))
                     .overlay { if model.isFocused(event) { focusRing } }
@@ -115,7 +115,7 @@ struct CalendarDayView: View {
     }
 
     private var focusRing: some View {
-        RoundedRectangle(cornerRadius: 5).strokeBorder(theme.accentFill.color, lineWidth: 2).padding(-1)
+        RoundedRectangle(cornerRadius: AppZoom.scaled(5)).strokeBorder(theme.accentFill.color, lineWidth: 2).padding(-1)
             .allowsHitTesting(false)
     }
 
@@ -259,7 +259,7 @@ struct CalendarDayView: View {
         reduceMotion ? .opacity : .scale(scale: 0.96, anchor: .center).combined(with: .opacity)
     }
 
-    private static let laneGap: CGFloat = 3
+    private static var laneGap: CGFloat { AppZoom.scaled(3) }
 
     private func eventLane(_ width: CGFloat) -> CGFloat {
         (width * Self.besidePickedShare).rounded(.down)
@@ -282,7 +282,7 @@ struct CalendarDayView: View {
     }
 
     private func eventBlock(_ block: CalendarDayTimeline.Block, width: CGFloat, height: CGFloat, now: Date) -> some View {
-        let gap: CGFloat = 2
+        let gap = AppZoom.scaled(2)
         let columnWidth = (width - gap * CGFloat(block.columns - 1)) / CGFloat(max(block.columns, 1))
         let struck = strikesConflicts && block.isConflict
         let opened = model.isOpened(block.event)
@@ -296,7 +296,7 @@ struct CalendarDayView: View {
         let blockHeight = max(CGFloat(block.height) * height - 1, 14)
         let shape = RoundedRectangle(cornerRadius: theme.radiusSM)
         return HStack(alignment: .top, spacing: theme.space1) {
-            Rectangle().fill(colors.bar.color).frame(width: 3)
+            Rectangle().fill(colors.bar.color).frame(width: AppZoom.scaled(3))
             VStack(alignment: .leading, spacing: 0) {
                 Text(block.event.title)
                     .themeFont(theme.typeCaption).fontWeight(.semibold)
@@ -315,12 +315,12 @@ struct CalendarDayView: View {
                         .accessibilityLabel("Calendar of \(account)")
                 }
             }
-            .padding(.top, 2)
+            .padding(.top, AppZoom.scaled(2))
             Spacer(minLength: 0)
             if let link = block.event.meetLink, blockHeight > 18 {
-                Button { openURL(link) } label: { Image(systemName: "video").font(.system(size: 10)) }
+                Button { openURL(link) } label: { Image(systemName: "video").font(.zoomedSystem(size: 10)) }
                     .buttonStyle(.plain).foregroundStyle(ink.color)
-                    .padding(.top, 2)
+                    .padding(.top, AppZoom.scaled(2))
                     .help("Join Google Meet").accessibilityLabel("Join Google Meet")
                     .accessibilityIdentifier("calendar.event.meet")
             }
@@ -360,10 +360,10 @@ struct CalendarDayView: View {
     private func nowLine(at offset: Double, width: CGFloat, height: CGFloat) -> some View {
         let y = CGFloat(offset) * height
         return ZStack(alignment: .leading) {
-            Rectangle().fill(theme.textDanger.color).frame(width: width, height: 1.5)
-            Circle().fill(theme.textDanger.color).frame(width: 8, height: 8).offset(x: -4)
+            Rectangle().fill(theme.textDanger.color).frame(width: width, height: AppZoom.scaled(1.5))
+            Circle().fill(theme.textDanger.color).frame(width: AppZoom.scaled(8), height: AppZoom.scaled(8)).offset(x: AppZoom.scaled(-4))
         }
-        .frame(width: width, height: 8)
+        .frame(width: width, height: AppZoom.scaled(8))
         .offset(y: y - 4)
         .accessibilityLabel("Now")
         .accessibilityIdentifier("calendar.dayView.now")
@@ -387,14 +387,14 @@ struct CalendarPickedBlock: View {
         let shape = RoundedRectangle(cornerRadius: theme.radiusSM + 1, style: .continuous)
         Button(action: create) {
             HStack(alignment: tall ? .top : .center, spacing: theme.space2) {
-                Capsule().fill(accent).frame(width: 3).padding(.vertical, 3)
+                Capsule().fill(accent).frame(width: AppZoom.scaled(3)).padding(.vertical, AppZoom.scaled(3))
                 if tall {
                     VStack(alignment: .leading, spacing: 1) {
                         title
                         Text(verbatim: time).themeFont(theme.typeCaption).foregroundStyle(theme.textSecondary.color)
                             .lineLimit(1)
                     }
-                    .padding(.top, 3)
+                    .padding(.top, AppZoom.scaled(3))
                 } else {
                     HStack(spacing: theme.space2) {
                         title
@@ -404,7 +404,7 @@ struct CalendarPickedBlock: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.trailing, 20)
+            .padding(.trailing, AppZoom.scaled(20))
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(shape.fill(accent.opacity(hovered ? 0.22 : 0.14)))
             .background(shape.fill(theme.component.sidebar.bg.color))
@@ -416,12 +416,12 @@ struct CalendarPickedBlock: View {
         .buttonStyle(.plain)
         .overlay(alignment: tall ? .topTrailing : .trailing) {
             Button(action: dismiss) {
-                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "xmark").font(.zoomedSystem(size: 9, weight: .semibold))
                     .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: 18, height: 18).contentShape(Rectangle())
+                    .frame(width: AppZoom.scaled(18), height: AppZoom.scaled(18)).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.trailing, 2).padding(.top, tall ? 2 : 0)
+            .padding(.trailing, AppZoom.scaled(2)).padding(.top, tall ? 2 : 0)
             .help("Hide this time")
             .accessibilityLabel("Hide this time")
             .accessibilityIdentifier("calendar.dayView.pickedTime.dismiss")
@@ -440,7 +440,7 @@ struct CalendarPickedBlock: View {
             Text("Create event").themeFont(theme.typeCaption).fontWeight(.semibold)
                 .foregroundStyle(theme.textPrimary.color)
         } icon: {
-            Image(systemName: "plus").font(.system(size: 9, weight: .bold)).foregroundStyle(theme.accentFill.color)
+            Image(systemName: "plus").font(.zoomedSystem(size: 9, weight: .bold)).foregroundStyle(theme.accentFill.color)
         }
         .labelStyle(.titleAndIcon)
         .lineLimit(1)
@@ -459,7 +459,7 @@ struct CalendarPickedTimeChip: View {
         CalendarPickedBlock(time: time, tall: false,
                             create: { takeKeys(); Task { await model.createEventAtPickedTime() } },
                             dismiss: { takeKeys(); model.dismissPickedTime() })
-            .frame(height: 26)
+            .frame(height: AppZoom.scaled(26))
             .padding(.leading, CalendarDayView.axisWidth)
             .accessibilityIdentifier("calendar.dayView.pickedTime")
     }

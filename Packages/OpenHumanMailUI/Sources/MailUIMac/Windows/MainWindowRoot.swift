@@ -21,7 +21,7 @@ public struct MainWindowRoot: View {
         let resolved = themes.resolved
         let calendarWindowOpen = environment.calendarWindow?.isOpen == true
         MailShellView(router: router, inspectorShown: inspectorShown(hidden: calendarWindowOpen),
-                      inspectorWidth: CGFloat(themes.zoomedResolved.tokens.component.sidebar.width)) {
+                      inspectorWidth: Self.inspectorWidth(resolved)) {
             MainContentRepresentable(router: router, theme: resolved.tokens, hidesMail: calendarWindowOpen, onMake: onAttach)
                 .overlay { ReviewHostView(environment: environment) }
                 .overlay { ComposerHostView(manager: environment.compose) }
@@ -44,6 +44,12 @@ public struct MainWindowRoot: View {
         .task { await environment.status.run() }
         .task { await environment.failedOperationNotices.run() }
         .modifier(ThemeAccentCommands(actions: environment.actions, themes: themes))
+    }
+
+    /// The calendar or contact column: the theme's width, grown with the zoom only up to 150% so the mail column
+    /// keeps its room at 175-200%.
+    static func inspectorWidth(_ theme: ResolvedTheme) -> CGFloat {
+        (CGFloat(theme.tokens.component.sidebar.width) * NativeMetrics.Window.sideColumnScale).rounded()
     }
 
     private func inspectorShown(hidden: Bool) -> Binding<Bool> {
@@ -107,6 +113,10 @@ struct WindowHooks: NSViewRepresentable {
     func updateNSView(_ view: WindowHookView, context: Context) {
         view.theme = theme
         view.applyToWindow()
+        if let window = view.window {
+            WindowZoomFit.grow(window, toContentMinimum: NSSize(width: NativeMetrics.Window.minWidth,
+                                                                height: NativeMetrics.Window.minHeight))
+        }
     }
 }
 

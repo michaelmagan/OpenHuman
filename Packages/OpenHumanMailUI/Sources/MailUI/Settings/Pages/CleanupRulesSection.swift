@@ -11,7 +11,7 @@ struct CleanupRulesSection: View {
         SettingsSection(CleanupRulesModel.sectionTitle, footnote: CleanupRulesModel.note) {
             ForEach(model.entries) { entry in
                 SettingsRow(entry.title, labelsControl: false) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: AppZoom.scaled(8)) {
                         Picker(entry.title, selection: Binding(get: { entry.choice },
                                                                set: { choice in Task { await model.set(entry.target, choice) } })) {
                             ForEach([ArchiveSuggestionOverride.always, .never], id: \.self) {

@@ -81,7 +81,7 @@ public struct QuickReplyMessageRow: View {
     @ViewBuilder private var spinner: some View {
         if reduceMotion {
             Image(systemName: "ellipsis")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.zoomedSystem(size: 11, weight: .semibold))
                 .foregroundStyle(theme.textSecondary.color)
         } else {
             ProgressView()
@@ -140,7 +140,7 @@ public struct QuickReplyMessageRow: View {
             HStack(spacing: theme.space1) {
                 if item.kind == .createEvent || item.kind == .suggestTimes {
                     Image(systemName: "calendar")
-                        .font(.system(size: 10))
+                        .font(.zoomedSystem(size: 10))
                         .foregroundStyle(theme.textTertiary.color)
                         .accessibilityHidden(true)
                 }
