@@ -178,13 +178,13 @@ import Testing
         #expect(status == .cancelled)
         let held = try h.draft(id)
         #expect(held.state == .failed && held.sendAt == nil && !held.isDirty)
-        #expect(held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(held.lastError == MailStore.heldAsSentElsewhereError)
         #expect(held.content.bodyHTML == "<p>Edited here</p>", "the edits are kept")
         #expect(held.extraHeaders[OHGmailLabels.sendAtHeader] == nil)
         #expect(await h.gmail.callCount(.createDraft) == 1, "the Gmail draft was not created again")
         let drafts = try await h.gmailDraftIDs()
         #expect(drafts.isEmpty)
-        #expect(events.sendFailures.map(\.1) == [MailStore.mayHaveBeenSentElsewhereError])
+        #expect(events.sendFailures.map(\.1) == [MailStore.heldAsSentElsewhereError])
         #expect(throws: StoreError.self) { _ = try h.store.send(id, undoWindow: .zero, origin: .scheduler) }
         #expect(await h.gmail.callCount(.sendDraft) == 0)
         let sent = try await h.sentOnGmail()
@@ -192,7 +192,7 @@ import Testing
 
         try await h.syncer.refreshDrafts()
         let kept = try h.draft(id)
-        #expect(kept.state == .failed && kept.lastError == MailStore.mayHaveBeenSentElsewhereError,
+        #expect(kept.state == .failed && kept.lastError == MailStore.heldAsSentElsewhereError,
                 "the drafts sweep keeps the text")
     }
 

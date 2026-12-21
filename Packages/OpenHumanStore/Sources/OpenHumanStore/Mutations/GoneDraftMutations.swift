@@ -57,8 +57,9 @@ extension MailStore {
     // Why: an upload found a message sent in a gone copy's thread with this draft's subject and recipients, most likely
     // the draft sent from another Gmail client. Created in Gmail again, it would be back in Drafts on every device, where
     // it could be sent a second time. It stays here instead, failed with a warning, its text and dead Gmail ids kept as
-    // a send that finds its draft gone leaves them; sending it after that is the user's confirmation. False when the
-    // draft no longer waits on that upload (sent, discarded, being sent, or saved meanwhile)
+    // a send that finds its draft gone leaves them. The user may not have seen this warning (it can arrive while the
+    // compose window is open), so it is not a confirmation: the next Send looks again and asks. False when the draft no
+    // longer waits on that upload (sent, discarded, being sent, or saved meanwhile)
     public func holdGoneDraftAsSentElsewhere(_ id: DraftID) throws -> Bool {
         try write { db in
             guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue])
@@ -67,7 +68,7 @@ extension MailStore {
             guard [.editing, .scheduled, .failed].contains(row.state), row.isDirty else { return false }
             let sets = DraftMutations.unschedule(row).filter { $0.0 != "state" && $0.0 != "last_error" } + [
                 ("state", DraftState.failed.rawValue.databaseValue),
-                ("last_error", Self.mayHaveBeenSentElsewhereError.databaseValue),
+                ("last_error", Self.heldAsSentElsewhereError.databaseValue),
                 ("synced_version", (row.localVersion + 1).databaseValue),
             ]
             _ = try DraftMutations.bump(row, sets: sets, in: db)
@@ -143,6 +144,23 @@ public struct GoneDraftCheck: Equatable, Sendable {
     }
 }
 
+extension MailStore {
+    // Why: a copy sent from another Gmail client is dated by Gmail's clock. `SentElsewhere` allows 2 minutes before the
+    // time the draft was last seen, which covers a time Gmail gave. A time taken from this Mac's clock (when an upload
+    // or a drafts listing was sent, or a send's check started) may be minutes off, and missing the copy sends a second
+    // one, so it is taken this much earlier again: 5 minutes in all
+    public static let localClockAllowanceMillis: Int64 = 180_000
+
+    // A time from this Mac's clock, made comparable with Gmail's dates as above
+    public static func seenByLocalClock(_ millis: Int64?) -> Int64? {
+        millis.map { $0 - localClockAllowanceMillis }
+    }
+
+    public static func seenByLocalClock(_ date: Date) -> Date {
+        date.addingTimeInterval(-Double(localClockAllowanceMillis) / 1000)
+    }
+}
+
 enum GoneDrafts {
     // Why: a draft whose unsynced change is only its schedule (Cancel schedule then Undo, Reschedule, a send undone)
     // has the text Gmail last had. Its Gmail copy being gone means another device sent or deleted it, and creating it
@@ -209,10 +227,11 @@ enum GoneDrafts {
         try db.execute(sql: "UPDATE drafts SET gone_check_json = ? WHERE draft_uuid = ?", arguments: [check.json, uuid])
     }
 
-    // The latest time the row's current Gmail copy was known to exist: an upload or drafts sync that saw it, the date
-    // Gmail gave its message, or a send's check that found it
+    // The latest time the row's current Gmail copy was known to exist: an upload or drafts sync that saw it (this
+    // Mac's clock, so taken earlier by `seenByLocalClock`), the date Gmail gave its message, or a send's check that
+    // found it (already taken that way)
     static func lastSeen(_ row: DraftRow, in db: Database) throws -> Int64? {
-        var times = [row.gmailSeenAt]
+        var times = [MailStore.seenByLocalClock(row.gmailSeenAt)]
         if let message = row.gmailMessageID {
             times.append(try Int64.fetchOne(db, sql: """
                 SELECT internal_date FROM messages WHERE account_id = ? AND gmail_message_id = ?

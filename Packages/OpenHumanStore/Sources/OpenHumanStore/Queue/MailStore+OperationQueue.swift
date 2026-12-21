@@ -282,9 +282,12 @@ extension MailStore {
             try Self.fold(op, returned: messages, mids: &mids, tids: &tids, answered: &answered, in: db)
         case let .draftSaved(gmailDraftID, gmailMessageID, version, gmailThreadID):
             guard case let .upsertDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
+            // The upload's request went out after the op was claimed
+            let claimedAt = try Int64.fetchOne(db, sql: "SELECT claimed_at FROM pending_operations WHERE op_id = ?",
+                                               arguments: [id.rawValue])
             tids.formUnion(try Self.draftSaved(draftID, gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
                                                gmailThreadID: gmailThreadID, version: version, origin: op.origin,
-                                               in: db))
+                                               requestedAt: claimedAt, in: db))
         case .draftDeleted:
             guard case let .deleteDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
             tids.formUnion(try Self.draftDeleted(draftID, account: op.accountID.rawValue, in: db))
@@ -377,7 +380,7 @@ extension MailStore {
 
     static func draftSaved(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID,
                            gmailThreadID: GmailThreadID? = nil, version: Int,
-                           origin: OperationOrigin, in db: Database) throws -> Set<Int64> {
+                           origin: OperationOrigin, requestedAt: Int64? = nil, in db: Database) throws -> Set<Int64> {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return []
         }
@@ -403,7 +406,8 @@ extension MailStore {
                 updated_at = ?
             WHERE draft_uuid = ?
             """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, min(version, row.localVersion), dropConflict,
-                             DraftRow.goneAcknowledgedDigest, nowMillis(), nowMillis(), row.uuid])
+                             DraftRow.goneAcknowledgedDigest, min(requestedAt ?? nowMillis(), nowMillis()), nowMillis(),
+                             row.uuid])
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)

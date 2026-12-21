@@ -76,4 +76,45 @@ func dropMigrationsAfterV3(_ db: Database) throws {
         let integrity = try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") }
         #expect(integrity == "ok")
     }
+
+    // Another build may have recorded its own "v5" (the iOS branches did, before renumbering). This build then skips
+    // its v5, and the missing columns are added on open instead of failing every upload and send record
+    @Test func aStoreThatRecordedAnotherV5GetsTheColumnsOnOpen() throws {
+        let (store, dir) = try openTemp()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let location = store.location
+        try store.close()
+
+        let file = try DatabaseQueue(path: location.databaseURL.path)
+        try file.writeWithoutTransaction { db in
+            for column in schemaV5DraftColumns.reversed() {
+                try db.execute(sql: "ALTER TABLE drafts DROP COLUMN \(column)")
+            }
+        }
+        let applied = try file.read { db in
+            try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations WHERE identifier = 'v5'")
+        }
+        #expect(applied == ["v5"], "v5 is recorded, its columns are not there")
+        try file.close()
+
+        let (again, _) = try openTemp(dir: dir)
+        let columns = try again.read { db in
+            try String.fetchAll(db, sql: "SELECT name FROM pragma_table_info('drafts')")
+        }
+        #expect(schemaV5DraftColumns.allSatisfy { columns.contains($0) })
+        try again.write { db in try SchemaV5.addMissingColumns(db) }
+        let integrity = try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") }
+        #expect(integrity == "ok")
+    }
+
+    @Test func addingTheV5ColumnsIsIdempotent() throws {
+        let queue = try DatabaseQueue()
+        try queue.write { db in
+            try db.execute(sql: "CREATE TABLE drafts (draft_uuid TEXT PRIMARY KEY)")
+            try SchemaV5.addMissingColumns(db)
+            try SchemaV5.addMissingColumns(db)
+        }
+        let columns = try queue.read { db in try db.columns(in: "drafts").map(\.name) }
+        #expect(columns == ["draft_uuid"] + schemaV5DraftColumns)
+    }
 }

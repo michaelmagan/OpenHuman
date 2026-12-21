@@ -102,7 +102,7 @@ extension AccountSyncer {
         }
         // Why: a scheduled send this refresh stopped (its Gmail copy was gone) is reported as the upload reports it,
         // so a send never stops without the user being told
-        for stopped in try store.reconcileRemoteDrafts(drafts, account: account, complete: complete) {
+        for stopped in try store.reconcileRemoteDrafts(drafts, account: account, complete: complete, listedAt: started) {
             log.notice("draft \(stopped.draft.rawValue): Gmail draft gone, its scheduled send stopped")
             emit?(.sendFailed(stopped.draft, stopped.error))
         }

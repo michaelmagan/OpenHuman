@@ -226,14 +226,10 @@ import Testing
     }
 
     // The compose window saves an edit after the phone sent the draft. Nothing is created in Gmail again, where the
-    // draft would be back in Drafts on every device; it stays here with the warning
-    @Test func anAutosaveAfterGmailsClientSentTheDraftKeepsItHereAndCreatesNothing() async throws {
-        let h = try await WriteHarness(clock: sendClock())
-        let events = EventLog()
-        let drainer = h.drainer(api: h.gmail, events: events)
-        let id = try h.newDraft()
+    // draft would be back in Drafts on every device; it stays here with the warning. Returns the phone's copy
+    private func heldByAnAutosave(_ h: WriteHarness, _ drainer: OperationDrainer, _ events: EventLog,
+                                  _ id: DraftID) async throws -> String {
         let (copy, _) = try await sentFromGmailClient(h, drainer, id)
-
         _ = try h.store.updateDraft(id, content: edited, expectedVersion: nil)
         let save = try h.store.saveDraftRemotely(id)
         await drainer.drainOnce()
@@ -241,29 +237,74 @@ import Testing
         let status = try h.store.operation(save)?.status
         #expect(status == .cancelled)
         let held = try h.draft(id)
-        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError && !held.isDirty)
+        #expect(held.state == .failed && held.lastError == MailStore.heldAsSentElsewhereError && !held.isDirty)
         #expect(held.content.bodyHTML == edited.bodyHTML, "the edits are kept")
         #expect(await h.gmail.callCount(.createDraft) == 1, "the Gmail draft was not created again")
         let drafts = try await h.gmailDraftIDs()
         #expect(drafts.isEmpty)
-        #expect(events.sendFailures.map(\.1) == [MailStore.mayHaveBeenSentElsewhereError])
+        #expect(events.sendFailures.map(\.1) == [MailStore.heldAsSentElsewhereError])
 
         try await h.syncer.refreshDrafts()
         let kept = try h.draft(id)
-        #expect(kept.state == .failed && kept.lastError == MailStore.mayHaveBeenSentElsewhereError,
+        #expect(kept.state == .failed && kept.lastError == MailStore.heldAsSentElsewhereError,
                 "the drafts sweep keeps the text")
+        return copy
+    }
 
-        // Sending after the warning is the user's confirmation: it is created again and sent once
+    // The user may not have seen the autosave's warning (the compose window was still open), so their Send is not a
+    // confirmation: it looks again, finds the phone's copy and asks, sending nothing
+    @Test func aSendAfterAnAutosaveHeldTheDraftLooksAgainAndAsksFirst() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let copy = try await heldByAnAutosave(h, drainer, events, id)
+
+        let first = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let progress = try h.store.sendProgress(first.sendOperationID)
+        #expect(!progress.sentElsewhereConfirmed && progress.looksForSentElsewhere)
+        h.advancePast(first)
+        try await drain(h, drainer, until: first.sendOperationID)
+        let code = try h.store.operation(first.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        let held = try h.draft(id)
+        #expect(held.state == .failed && held.lastError == MailStore.mayHaveBeenSentElsewhereError)
+        #expect(held.content.bodyHTML == edited.bodyHTML)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(await h.gmail.callCount(.createDraft) == 1)
+        let sent = try await h.sentOnGmail()
+        #expect(sent == [copy], "no second copy went out")
+        #expect(events.sent.isEmpty)
+    }
+
+    // Phone sends, an autosave holds, Send looks and asks, and Send again after that warning sends it, once
+    @Test func aSecondSendAfterTheSendTimeWarningSendsIt() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try h.newDraft()
+        let copy = try await heldByAnAutosave(h, drainer, events, id)
+
+        let first = try h.store.send(id, undoWindow: .zero, origin: .app)
+        h.advancePast(first)
+        try await drain(h, drainer, until: first.sendOperationID)
+        let code = try h.store.operation(first.sendOperationID)?.lastErrorCode
+        #expect(code == "sent_elsewhere")
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+
         let confirmed = try h.store.send(id, undoWindow: .zero, origin: .app)
+        let progress = try h.store.sendProgress(confirmed.sendOperationID)
+        #expect(progress.sentElsewhereConfirmed && !progress.looksForSentElsewhere)
         h.advancePast(confirmed)
         try await drain(h, drainer, until: confirmed.sendOperationID)
-        let sentStatus = try h.store.operation(confirmed.sendOperationID)?.status
-        #expect(sentStatus == .succeeded)
+        let status = try h.store.operation(confirmed.sendOperationID)?.status
+        #expect(status == .succeeded)
         #expect(await h.gmail.callCount(.sendDraft) == 1)
         let sent = try await h.sentOnGmail()
         #expect(sent.count == 2 && sent.contains(copy))
         let done = try h.draft(id)
         #expect(done.state == .sent)
+        #expect(events.sent.map(\.0) == [id])
     }
 
     // The user was told the draft is gone, edited it, and an autosave created it again in a thread of its own (a new
@@ -389,6 +430,30 @@ import Testing
         let old = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
                               at: Date(timeIntervalSince1970: 1_000_000_000))
         #expect(unbounded.matches(old), "with no time known, any such copy counts")
+    }
+
+    // A time from this Mac's clock gets 5 minutes in all, one Gmail gave gets 2
+    @Test func aTimeFromThisMacsClockAllowsFiveMinutesAndOneFromGmailTwo() {
+        let fourMinutesEarlier = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                             at: seen.addingTimeInterval(-240))
+        let ninetySecondsEarlier = sentMessage(subject: "Quarterly plan", to: "bob@example.com",
+                                               cc: "carol@example.com", at: seen.addingTimeInterval(-90))
+        let sixMinutesEarlier = sentMessage(subject: "Quarterly plan", to: "bob@example.com", cc: "carol@example.com",
+                                            at: seen.addingTimeInterval(-360))
+
+        let byMac = SentElsewhere(content: content, after: MailStore.seenByLocalClock(seen))
+        #expect(byMac.matches(fourMinutesEarlier), "this Mac's clock may be minutes fast")
+        #expect(byMac.matches(ninetySecondsEarlier))
+        #expect(!byMac.matches(sixMinutesEarlier))
+
+        let byGmail = SentElsewhere(content: content, after: seen)
+        #expect(byGmail.matches(ninetySecondsEarlier))
+        #expect(!byGmail.matches(fourMinutesEarlier), "Gmail's own date needs only the small margin")
+
+        let millis = Int64(seen.timeIntervalSince1970 * 1000)
+        let stored = MailStore.seenByLocalClock(millis)
+        #expect(stored == millis - 180_000)
+        #expect(MailStore.seenByLocalClock(nil as Int64?) == nil)
     }
 
     @Test func otherMessagesInTheThreadDoNotMatch() {

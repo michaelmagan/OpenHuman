@@ -125,8 +125,9 @@ struct DraftUpload: Sendable {
     // Why: a Gmail copy of this draft was found gone while it had edits here. It may have been sent from another Gmail
     // client, which leaves the sent copy in its thread under new ids. Created in Gmail again, the draft would be back in
     // Drafts on every device and could be sent a second time, so the gone copies' threads are read first, and a likely
-    // copy keeps the draft here, failed with a warning. A send waiting on this upload looks for itself, with what it
-    // knows of earlier sends, and the user's earlier warning is not repeated for a copy already looked for
+    // copy keeps the draft here, failed with a warning. The warning does not answer a Send press, so the next Send
+    // looks again before it counts as confirmed. A send waiting on this upload looks for itself, with what it knows of
+    // earlier sends, and the user's earlier warning is not repeated for a copy already looked for
     private func heldAsSentElsewhere(_ draft: DraftListItem, report: inout OperationDrainer.PassReport) async throws
         -> OperationDrainer.Decision? {
         guard draft.state != .sending, let check = try context.store.goneDraftCheck(draft.id)?.unlooked,
@@ -153,7 +154,7 @@ struct DraftUpload: Sendable {
         guard try context.store.holdGoneDraftAsSentElsewhere(draft.id) else { return nil }
         context.log.notice("draft \(draft.id.rawValue): \(copy.id) in a gone copy's thread has its subject and recipients; not creating it again")
         return .init(.cancel(code: "target_gone", message: "a copy may already have been sent from another Gmail client"),
-                     event: .sendFailed(draft.id, MailStore.mayHaveBeenSentElsewhereError))
+                     event: .sendFailed(draft.id, MailStore.heldAsSentElsewhereError))
     }
 
     private func create(_ raw: Data, draft: DraftListItem, attempts: Int, messageID: String,

@@ -149,10 +149,12 @@ struct SendPipeline: Sendable {
             return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
         case .exists(let found):
             remote = found
-            // Why: a check still to come keeps the time the gone draft was last seen, not the copy created again
-            // A time recorded in the last minute is not written again
-            if elsewhere == nil, progress.draftSeenAt.map({ now.timeIntervalSince($0) >= 60 }) ?? true {
-                noteDraftSeen(op, at: now, draft: draft)
+            // Why: a check still to come keeps the time the gone draft was last seen, not the copy created again.
+            // `now` was taken by this Mac's clock before the draft was read, so it gets the local-clock allowance;
+            // Gmail's date on the draft's message needs none. A time recorded in the last minute is not written again
+            let seen = [MailStore.seenByLocalClock(now), found.message?.internalDateValue].compactMap { $0 }.max()
+            if elsewhere == nil, let seen, progress.draftSeenAt.map({ seen.timeIntervalSince($0) >= 60 }) ?? true {
+                noteDraftSeen(op, at: seen, draft: draft)
             }
         }
         known.messageIDs = Self.uniqueMessageIDs(known.messageIDs.map { Optional($0) } + [Self.header("Message-ID", of: remote)])
@@ -624,7 +626,8 @@ struct SendPipeline: Sendable {
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
             try context.store.attachRecreatedGmailDraft(draft.id, replacing: old, gmailDraftID: GmailDraftID(saved.id),
                                                         gmailMessageID: GmailMessageID(returned.id),
-                                                        gmailThreadID: returned.threadId.map { GmailThreadID($0) })
+                                                        gmailThreadID: returned.threadId.map { GmailThreadID($0) },
+                                                        requestedAt: now)
             try context.store.updateSendProgress(op.id) {
                 $0.wroteMessageIDs.append(returned.id)
                 $0.recreateGoneDraft = false
