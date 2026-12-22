@@ -410,12 +410,37 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
-    func retry(_ command: MailCommand) async {
+    /// Runs a failed change again. `command` names it for the toast and the undo entry; the change itself is the
+    /// failed one, on the messages it held.
+    func retry(_ failure: FailedOperationInfo, as command: MailCommand) async {
         guard let commands = environment?.commands, let undo = environment?.undo else {
             feedback.refuse(.markDone, .unavailable(String(localized: "Retry")))
             return
         }
-        await Self.run(command, title: Titles.done(command), undo: undo, commands: commands, feedback: feedback)
+        do {
+            let entry = try await undo.perform(Titles.done(command), threads: command.threads) {
+                try await commands.retryFailedOperation(failure.id)
+            }
+            if entry.token.changesNothing {
+                environment?.notices.post(String(localized: "Nothing left to change"), style: .info,
+                                          duration: NoticeCenter.infoDuration)
+            }
+        } catch MailPortError.notFound(_) {
+            // Why: the failure is gone: a retry of another failure took it in, or it was retried or dismissed
+            // elsewhere. Its notice closes with it, so there is nothing to say
+        } catch let error as MailPortError where Self.retryCannotSucceed(error) {
+            // Why: the change cannot run again; Retry would fail alike
+            feedback.failed(Titles.failure(command))
+        } catch {
+            feedback.failed(Titles.failure(command)) { [weak self] in await self?.retry(failure, as: command) }
+        }
+    }
+
+    nonisolated static func retryCannotSucceed(_ error: MailPortError) -> Bool {
+        switch error {
+        case .notFound, .conflict: true
+        default: false
+        }
     }
 
     static func changing(_ targets: [ThreadKey], _ request: ActionRequest,

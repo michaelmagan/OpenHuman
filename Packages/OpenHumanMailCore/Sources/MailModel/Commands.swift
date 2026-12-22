@@ -81,6 +81,8 @@ public protocol MailCommanding: MailUndoing {
     func deleteSplit(_ account: AccountID, _ key: SplitKey) async throws
     func reorderSplits(_ account: AccountID, _ order: [SplitKey]) async throws
     func dismissFailedOperation(_ id: FailedOperationInfo.ID) async throws
+    /// Runs a failed change again on the messages it held when it failed, and clears the failure.
+    func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken
 }
 
 public enum SendLaterCondition: String, Sendable, Hashable, Codable, CaseIterable {
@@ -95,6 +97,12 @@ extension MailCommanding {
 
     public func storeSnippetAttachment(data: Data, filename: String, mimeType: String) async throws -> SnippetAttachmentInfo {
         throw MailPortError.unsupported("snippet attachments")
+    }
+}
+
+extension MailCommanding {
+    public func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        throw MailPortError.unsupported("retrying a failed change")
     }
 }
 

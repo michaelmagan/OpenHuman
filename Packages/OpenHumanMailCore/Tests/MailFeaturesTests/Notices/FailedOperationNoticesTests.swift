@@ -74,6 +74,77 @@ import Testing
         #expect(!f.env.notices.toasts.contains { $0.message == message })
     }
 
+    // Retry runs the refused change on the messages it held; a reply that arrived since stays in the Inbox, unread
+    @Test func retryLeavesAReplyThatArrivedSinceAlone() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        let target = try #require(f.router.list?.cursor)
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        #expect(await failures(f.store).count == 1)
+        let reply = f.store.deliverMessage(account: target.account, to: target,
+                                           from: EmailAddress(name: "Sender", email: "sender@example.com"))
+
+        let notices = FailedOperationNotices(environment: f.env)
+        let follow = Task { await notices.run() }
+        defer { follow.cancel() }
+        await eventually { f.env.notices.toasts.contains { $0.actionTitle == "Retry" } }
+        let toast = try #require(f.env.notices.toasts.first { $0.actionTitle == "Retry" })
+        await f.env.notices.activate(toast.id)
+        await eventuallyAsync { await failures(f.store).isEmpty }
+        f.store.acknowledgeRemote()
+        await eventually { f.rows.contains { $0.id == target } }
+        let labels = f.store.serverLabels(of: reply)
+        #expect(labels.isSuperset(of: [GmailLabelID("INBOX"), GmailLabelID("UNREAD")]), "the reply is not archived")
+        #expect(f.rows.contains { $0.id == target }, "the conversation stays in the Inbox for its reply")
+    }
+
+    // A failure already retried or dismissed elsewhere, or taken in by the retry of another, is gone. A Retry that
+    // still reaches it says nothing: there is no failure left to report
+    @Test func aRetryOfAFailureClearedElsewhereSaysNothing() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        let failure = try #require(await failures(f.store).first)
+        let command = try #require(FailedOperationNotices.command(for: failure))
+        try await f.store.dismissFailedOperation(failure.id)
+
+        await f.env.actions.threadActions?.retry(failure, as: command)
+        #expect(!f.env.notices.toasts.contains { $0.message == Titles.failure(command) })
+    }
+
+    // The retry of an untrash takes in the failed Inbox step; that step's notice closes instead of offering a Retry
+    @Test func aNoticeClosesWhenItsFailureIsGone() {
+        let env = AppEnvironment.fake(corpus: .make(threadCount: 3, now: fixedNow))
+        let notices = FailedOperationNotices(environment: env)
+        let errors = { env.notices.toasts.filter { $0.style == .error } }
+        notices.present([info("untrash", [key], id: 1), info("moveToInbox", [key], id: 2)])
+        #expect(errors().count == 2)
+
+        notices.present([info("untrash", [key], id: 1)])
+        #expect(errors().count == 1, "the notice whose failure is gone closes")
+        #expect(errors().first?.message == Titles.failure(.untrash([key])))
+        notices.present([info("untrash", [key], id: 1)])
+        #expect(errors().count == 1)
+        notices.present([])
+        #expect(errors().isEmpty)
+    }
+
+    @Test func aRetryWithNothingLeftToChangeSaysSo() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        let failure = try #require(await failures(f.store).first)
+        let command = try #require(FailedOperationNotices.command(for: failure))
+        f.store.removeThreads(Set(failure.threads))
+
+        await f.env.actions.threadActions?.retry(failure, as: command)
+        #expect(f.env.notices.toasts.contains { $0.message == "Nothing left to change" })
+        #expect(await failures(f.store).isEmpty)
+    }
+
     @Test func dismissRemovesItFromTheList() async throws {
         let f = ActionFixture(options: .init(remoteAck: .manual))
         await f.loaded()
