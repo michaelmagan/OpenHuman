@@ -81,8 +81,7 @@ import Testing
         #expect(try f.server("m1") == [kMark, k10, "UNREAD"])
         let undone = try #require(try f.store.undo(reschedule, origin: .app))
         #expect(try f.op(undone.operationIDs[0]).payload == .modifyLabels(
-            ids: [GmailMessageID("m1")], add: [GmailLabelID(kMark), GmailLabelID(k9)],
-            remove: [GmailLabelID("INBOX"), GmailLabelID(k10)], addNames: []))
+            ids: [GmailMessageID("m1")], add: [GmailLabelID(k9)], remove: [GmailLabelID(k10)], addNames: []))
         #expect(undone.undo == .snooze(refs, until: ten))
         try f.drain()
         #expect(try f.server("m1") == [kMark, k9, "UNREAD"] && f.snoozeRow("t1")?["wake_at"] as Int64? == epochMillis(nine))
@@ -157,7 +156,11 @@ import Testing
         guard case let .modifyLabels(_, _, removed, _) = try f.op(try #require(again.operationIDs.last)).payload else {
             Issue.record("payload"); return
         }
-        #expect(removed.contains(GmailLabelID("L_bad")) && again.undo == nil)
+        #expect(removed.contains(GmailLabelID("L_bad")) && again.undo == .clearSnooze([t2]))
+        let restoreBad = MessageLabelEdit(account: f.account, ids: [GmailMessageID("m2")],
+                                          add: [GmailLabelID(marker), GmailLabelID("OpenHuman/Snoozed/someday")],
+                                          remove: [GmailLabelID(marker), GmailLabelID(snooze9)])
+        #expect(again.exactUndo == .modifyMessages([restoreBad]))
     }
 
     @Test func theScheduleLabelBudgetRefusesNewStampsOnly() throws {
