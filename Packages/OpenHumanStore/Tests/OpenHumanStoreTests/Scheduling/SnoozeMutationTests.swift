@@ -6,7 +6,7 @@ import Testing
 @testable import OpenHumanStore
 
 @Suite struct SnoozeMutationTests {
-    private let marker = OHGmailLabels.snoozed
+    private let marker = OHGmailLabels.reminder
 
     private func key(_ f: MutationFixture, _ name: String) throws -> String {
         try #require(try f.raw("SELECT key FROM labels WHERE name = ?", [name]).first?["key"] as String?)
@@ -166,7 +166,7 @@ import Testing
         let base = Date(timeIntervalSince1970: 1_800_000_000)
         try f.store.write { db in
             for i in 0..<SnoozeMutations.scheduleLabelLimit {
-                let name = ScheduleLabel(kind: i % 2 == 0 ? .snoozed : .scheduled, due: base.addingTimeInterval(Double(i) * 60)).name
+                let name = ScheduleLabel(kind: i % 2 == 0 ? .reminder : .scheduled, due: base.addingTimeInterval(Double(i) * 60)).name
                 try db.execute(sql: """
                     INSERT INTO labels (account_id, key, kind, name, display_name, is_hidden, updated_at)
                     VALUES (?, ?, 'user', ?, ?, 1, 0)

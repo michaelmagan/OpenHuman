@@ -19,12 +19,12 @@ import Testing
                body: String = "See you on Friday.", status: DraftStatus = .editing, sendAt: Date? = nil,
                source: DraftSource = .user, review: DraftReview = .none, conflict: Bool = false,
                attachments: [DraftAttachmentInfo] = [], mode: DraftMode = .reply,
-               updated: TimeInterval = 0) -> DraftSummary {
+               updated: TimeInterval = 0, lastError: String? = nil) -> DraftSummary {
         DraftSummary(id: key(n), account: thread?.account ?? Self.work, thread: thread, mode: mode,
                      fields: DraftFields(to: to.map { EmailAddress(name: nil, email: $0) }, subject: subject,
                                          bodyHTML: "<p>\(body)</p>", bodyText: body, attachments: attachments),
                      source: source, review: review, status: status, sendAt: sendAt, hasRemoteConflict: conflict,
-                     updatedAt: fixedNow.addingTimeInterval(updated))
+                     lastError: lastError, updatedAt: fixedNow.addingTimeInterval(updated))
     }
 
     @Test func validDraftsAreReadyInTheListsOrder() {
@@ -77,6 +77,23 @@ import Testing
         #expect(plan.ready.map(\.id) == [key(2)] && plan.skipped.isEmpty)
         let onlyScheduled = BatchSendPlan.make(rows: [row(1)], drafts: [scheduled])
         #expect(onlyScheduled.ready.isEmpty && onlyScheduled.skipped.map(\.reason) == [.scheduled(future)])
+    }
+
+    // A reply held because its conversation is in Trash or Spam is still scheduled: batch send leaves it, and says why
+    @Test func aHeldReplyIsSkippedWithItsReason() {
+        let future = fixedNow.addingTimeInterval(3_600)
+        let held = draft(1, in: row(1), status: .failed, sendAt: future, updated: 10,
+                         lastError: ScheduledSendHold.trashReason)
+        #expect(BatchSendPlan.skipReason(held) == .held(ScheduledSendHold.trashReason))
+        let onlyHeld = BatchSendPlan.make(rows: [row(1)], drafts: [held])
+        #expect(onlyHeld.ready.isEmpty)
+        #expect(onlyHeld.skipped.map(\.reason) == [.held(ScheduledSendHold.trashReason)])
+        #expect(onlyHeld.skipped.first?.draft?.id == key(1))
+        let other = draft(2, in: row(1), updated: 0)
+        let withOther = BatchSendPlan.make(rows: [row(1)], drafts: [held, other])
+        #expect(withOther.ready.map(\.id) == [key(2)], "another draft in the row goes; the held one stays")
+        let missed = draft(3, in: row(3), status: .failed, sendAt: future, lastError: ScheduledSendHold.passedReason)
+        #expect(BatchSendPlan.skipReason(missed) == nil, "a reply whose time passed can be sent by the user")
     }
 
     @Test func aFailedDraftCanBeSentAgainButOneAlreadySendingCannot() {

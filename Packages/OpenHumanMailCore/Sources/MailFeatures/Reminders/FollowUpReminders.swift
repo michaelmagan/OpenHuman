@@ -123,7 +123,7 @@ public final class FollowUpReminders {
             guard let rows = try? await environment.data.threadPage(.system(.sent), account: account.id, after: nil,
                                                                     limit: Self.catchUpLimit).rows else { continue }
             let accountKey = AICenter.policyKey(email: account.email)
-            for row in rows where row.lastMessageAt >= cutoff && row.reminderAt == nil {
+            for row in rows where row.lastMessageAt >= cutoff && row.reminderAt == nil && row.snoozedUntil == nil {
                 guard !Task.isCancelled else { return result }
                 guard let detail = await AIThreadLoader.first(environment.data.threadDetail(row.id)) ?? nil,
                       detail.reminder == nil, let newest = detail.messages.last, newest.date >= cutoff,
@@ -155,7 +155,7 @@ public final class FollowUpReminders {
     }
 
     public func reason(for row: ThreadRow) -> String? {
-        guard let due = row.reminderAt else { return nil }
+        guard let due = row.reminderAt ?? row.snoozedUntil else { return nil }
         guard let list = notes[row.id.account] else {
             startLoading(row.id.account)
             return nil
@@ -206,6 +206,7 @@ public final class FollowUpReminders {
 
     @discardableResult
     private func setReminder(_ thread: ThreadKey, due: Date, sentAt: Date, reason: String) async -> Bool {
+        guard !(await hasPersonSetReminder(thread)) else { return false }
         let note = FollowUpNote(thread: thread.gmailThreadID.rawValue, sentAt: sentAt, needsFollowUp: true,
                                 reason: reason, dueAt: due)
         await remember(note, account: thread.account)
@@ -216,6 +217,32 @@ public final class FollowUpReminders {
         }
         await task.value
         return true
+    }
+
+    /// Whether the thread already has a reminder the person set: a follow-up never replaces it. Reminders are kept in
+    /// Gmail labels now, so the snooze state counts too. A reminder this feature set earlier (its due time matches a
+    /// recorded check) may be replaced.
+    func hasPersonSetReminder(_ thread: ThreadKey) async -> Bool {
+        guard let environment else { return false }
+        guard let detail = await AIThreadLoader.first(environment.data.threadDetail(thread)) ?? nil else {
+            return false
+        }
+        let due: Date
+        if let reminder = detail.reminder {
+            due = reminder.dueAt
+        } else if let snooze = detail.snooze {
+            guard let wake = snooze.wakeAt else { return true }
+            due = wake
+        } else {
+            return false
+        }
+        let id = thread.gmailThreadID.rawValue
+        let list = await loaded(thread.account)
+        let ours = list.contains { note in
+            guard note.thread == id, note.needsFollowUp, let noted = note.dueAt else { return false }
+            return abs(noted.timeIntervalSince(due)) < 60
+        }
+        return !ours
     }
 
     private func wasChecked(_ thread: ThreadKey, sentAt: Date) async -> Bool {

@@ -378,6 +378,7 @@ actor AccountRuntime {
     }
 
     private func makeScheduler() -> Scheduler {
+        try? env.store.unifyReminderSchedulerSetting()
         let reachability = env.reachability
         let context = RunnerContext(account: account, store: env.store, syncer: syncer, api: api, clock: env.clock,
                                     jitter: env.jitter, emit: env.emit,
@@ -398,7 +399,7 @@ actor AccountRuntime {
         }
         let store = env.store
         return Scheduler(account: account, runners: runners, clock: env.clock,
-                         isEnabled: { kind in (try? store.setting(EnginePolicy.settingKey(kind), scope: .global)) ?? true },
+                         isEnabled: { kind in EnginePolicy.isEnabled(kind, in: store) },
                          emit: env.emit)
     }
 
@@ -421,10 +422,13 @@ actor AccountRuntime {
             watchers.append(Self.watch(store.observeDrafts(account: account, states: [.scheduled])) { [weak self] in
                 await self?.pokeScheduler()
             })
+            var watched = Set<String>()
             for kind in schedulerKinds {
-                watchers.append(Self.watch(store.observeSetting(EnginePolicy.settingKey(kind), scope: .global)) { [weak self] in
-                    await self?.pokeScheduler()
-                })
+                for key in EnginePolicy.settingKeys(kind) where watched.insert(key.name).inserted {
+                    watchers.append(Self.watch(store.observeSetting(key, scope: .global)) { [weak self] in
+                        await self?.pokeScheduler()
+                    })
+                }
             }
             if schedulerKinds.contains(.sendLater) {
                 // A scheduled send held while its composer was open goes out once the composer closes

@@ -50,6 +50,19 @@ enum ReminderMutations {
                                                                   condition: previous.condition))
     }
 
+    /// Ends the local (unmigrated) reminders of these threads because a label reminder replaces them.
+    static func retireLocal(tids: [Int64], account: Int64, in db: Database) throws {
+        guard !tids.isEmpty else { return }
+        let ids = try String.fetchAll(db, sql: """
+            SELECT reminder_id FROM reminders WHERE state = 'active' AND tid IN (SELECT value FROM json_each(?))
+            """, arguments: [SQLJSON.int64Array(tids)])
+        guard !ids.isEmpty else { return }
+        try db.execute(sql: """
+            UPDATE reminders SET state = 'cancelled' WHERE state = 'active' AND tid IN (SELECT value FROM json_each(?))
+            """, arguments: [SQLJSON.int64Array(tids)])
+        try ReminderMigration.forget(ids, account: account, in: db)
+    }
+
     static func anchor(tid: Int64, in db: Database) throws -> String? {
         try String.fetchOne(db, sql: """
             SELECT gmail_message_id FROM messages WHERE tid = ? AND is_draft = 0

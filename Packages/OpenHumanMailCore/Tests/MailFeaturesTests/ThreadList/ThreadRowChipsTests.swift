@@ -81,6 +81,15 @@ private let labels: [Int64: LabelInfo] = [
     #expect(inbox.text == "1:00\u{202F}PM" && !inbox.isUpcoming)
 }
 
+@Test func theRemindersListShowsTheDueTimeOfAReminderHeldInGmail() {
+    let wake = Date(timeIntervalSince1970: 1_791_878_400)
+    let label = format.dateColumn(row(snoozedUntil: wake), location: .system(.reminders), now: now)
+    #expect(label.isUpcoming)
+    #expect(label.text.hasPrefix("TUE") && label.text.contains("8:00"), "weekday and time: \(label.text)")
+    let local = format.dateColumn(row(reminderAt: wake), location: .system(.reminders), now: now)
+    #expect(local.text == label.text && local.isUpcoming)
+}
+
 @Test func voiceOverReadsTheWholeRow() {
     let context = ThreadRowChipContext(location: .system(.inbox), labels: labels)
     let r = row(important: true, categories: [10], labels: [20], starred: true, attachments: 1)

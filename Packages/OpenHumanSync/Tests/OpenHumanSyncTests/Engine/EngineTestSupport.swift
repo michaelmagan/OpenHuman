@@ -116,10 +116,13 @@ struct EngineHarness {
         }
     }
 
-    func snoozeOnServer(_ thread: String, until wake: Date) async -> String {
-        let stamp = ScheduleLabel(kind: .snoozed, due: wake).name
-        var marker = await gmail.labelID(named: OHGmailLabels.snoozed)
-        if marker == nil { marker = await gmail.addUserLabel(OHGmailLabels.snoozed) }
+    /// Puts a reminder on Gmail as another device would. `.snoozed` writes the older snooze labels.
+    func snoozeOnServer(_ thread: String, until wake: Date, kind: ScheduleLabel.Kind = .snoozed,
+                        condition: ScheduleLabel.Condition = .always) async -> String {
+        let stamp = ScheduleLabel(kind: kind, due: wake, condition: condition).name
+        let markerName = kind == .snoozed ? OHGmailLabels.snoozed : OHGmailLabels.reminder
+        var marker = await gmail.labelID(named: markerName)
+        if marker == nil { marker = await gmail.addUserLabel(markerName) }
         var stampID = await gmail.labelID(named: stamp)
         if stampID == nil { stampID = await gmail.addUserLabel(stamp) }
         for message in await gmail.messageIDs(inThread: thread) {

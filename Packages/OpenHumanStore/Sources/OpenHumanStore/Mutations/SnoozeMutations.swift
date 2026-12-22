@@ -3,7 +3,8 @@ import GRDB
 import OpenHumanCore
 
 enum SnoozeMutations {
-    static let marker = OHGmailLabels.snoozed
+    static let marker = OHGmailLabels.reminder
+    static let legacyMarker = OHGmailLabels.snoozed
     static let scheduleLabelLimit = 8_000
 
     struct ThreadState {
@@ -13,18 +14,25 @@ enum SnoozeMutations {
         var pendingStampNames: Set<String>
         var malformedKeys: Set<String>
         var hasMarker: Bool
+        var legacyMarkerKeys: Set<String> = []
+        var returnedKeys: Set<String> = []
         var inInbox: Bool
         var cache: Previous = .notSnoozed
+        var localReminder: ReminderMutations.Active?
 
-        var isSnoozed: Bool { cache != .notSnoozed || !stampKeys.isEmpty || !pendingStampNames.isEmpty || !malformedKeys.isEmpty || hasMarker }
+        var isSnoozed: Bool {
+            cache != .notSnoozed || !stampKeys.isEmpty || !pendingStampNames.isEmpty || !malformedKeys.isEmpty || hasMarker
+                || !legacyMarkerKeys.isEmpty || localReminder != nil
+        }
     }
 
     enum Previous: Equatable {
-        case notSnoozed, active(wakeAt: Int64), malformed
+        case notSnoozed, active(wakeAt: Int64, condition: ScheduleLabel.Condition), malformed
 
-        static func commonWake(_ list: [Previous]) -> Int64? {
-            guard case let .active(wake)? = list.first, list.allSatisfy({ $0 == .active(wakeAt: wake) }) else { return nil }
-            return wake
+        static func common(_ list: [Previous]) -> (wakeAt: Int64, condition: ScheduleLabel.Condition)? {
+            guard case let .active(wake, condition)? = list.first,
+                  list.allSatisfy({ $0 == .active(wakeAt: wake, condition: condition) }) else { return nil }
+            return (wake, condition)
         }
     }
 
@@ -45,29 +53,54 @@ enum SnoozeMutations {
             }
             for name in pending[t.mid] ?? [] { classify(name, key: nil, into: &state) }
         }
-        if let r = try Row.fetchOne(db, sql: "SELECT status, wake_at FROM snoozes WHERE tid = ?", arguments: [ref.rowID.rawValue]) {
+        if let r = try Row.fetchOne(db, sql: "SELECT status, wake_at, label_name FROM snoozes WHERE tid = ?",
+                                    arguments: [ref.rowID.rawValue]) {
             let wake: Int64? = r["wake_at"]
-            state.cache = (r["status"] as String) == "active" ? wake.map { .active(wakeAt: $0) } ?? .malformed : .malformed
+            let cached = Self.condition(ofLabel: r["label_name"] as String?)
+            state.cache = (r["status"] as String) == "active"
+                ? wake.map { .active(wakeAt: $0, condition: cached) } ?? .malformed : .malformed
+        }
+        state.localReminder = try ReminderMutations.active(tid: ref.rowID.rawValue, in: db)
+        if state.cache == .notSnoozed, let local = state.localReminder {
+            state.cache = .active(wakeAt: local.dueAt, condition: local.condition == .ifNoReply ? .ifNoReply : .always)
         }
         return state
     }
 
+    static func condition(ofLabel name: String?) -> ScheduleLabel.Condition {
+        guard let name, case let .schedule(label) = ScheduleLabel.parse(name) else { return .always }
+        return label.condition
+    }
+
     private static func classify(_ name: String, key: String?, into state: inout ThreadState) {
         switch ScheduleLabel.parse(name) {
-        case let .schedule(label) where label.kind == .snoozed:
+        case let .schedule(label) where label.isReminder:
             if let key { state.stampKeys.insert(key) } else { state.pendingStampNames.insert(name) }
-        case .marker(.snoozed):
+        case .marker(.reminder):
             state.hasMarker = true
-        case .malformed(.snoozed):
+        case .marker(.snoozed):
+            if let key { state.legacyMarkerKeys.insert(key) }
+        case .malformed(.reminder), .malformed(.snoozed):
             if let key { state.malformedKeys.insert(key) }
+        case .returned:
+            if let key { state.returnedKeys.insert(key) }
         default:
             break
         }
     }
 
     static func snooze(_ refs: [ThreadRef], until: Date, origin: OperationOrigin, in db: Database) throws -> ActionReceipt {
-        let label = ScheduleLabel(kind: .snoozed, due: until)
-        let stamp = label.name
+        try remind(refs, at: until, condition: .always, origin: origin, in: db)
+    }
+
+    static func label(at: Date, condition: ScheduleLabel.Condition) -> ScheduleLabel {
+        if ScheduleLabel.isSomedayDate(at) { return ScheduleLabel.someday() }
+        return ScheduleLabel(kind: .reminder, due: at, condition: condition)
+    }
+
+    static func remind(_ refs: [ThreadRef], at: Date, condition: ScheduleLabel.Condition, origin: OperationOrigin,
+                       in db: Database) throws -> ActionReceipt {
+        let stamp = label(at: at, condition: condition).name
         var ops: [OperationID] = []
         var previous: [Previous] = []
         var acted: [ThreadRef] = []
@@ -82,7 +115,8 @@ enum SnoozeMutations {
             var states = try unique(accountRefs).compactMap { try load($0, index: index, in: db) }
             func alreadyThere(_ s: ThreadState) -> Bool {
                 let names = Set(s.stampKeys.compactMap(index.name(of:))).union(s.pendingStampNames)
-                return names == [stamp] && s.malformedKeys.isEmpty && s.hasMarker && !s.inInbox
+                return names == [stamp] && s.malformedKeys.isEmpty && s.hasMarker && s.legacyMarkerKeys.isEmpty
+                    && s.returnedKeys.isEmpty && !s.inInbox && s.localReminder == nil
             }
             states = states.filter { !$0.targets.isEmpty && !alreadyThere($0) }
             guard !states.isEmpty else { continue }
@@ -91,11 +125,15 @@ enum SnoozeMutations {
                 previous.append(s.cache)
                 if s.inInbox { anyInInbox = true }
             }
+            let stateTids = states.map(\.ref.rowID.rawValue)
+            try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
+            let cancelled = try cancelPendingSchedulerOps(tids: stateTids, in: db)
+            tids.formUnion(cancelled.tids); mids.formUnion(cancelled.mids)
             let held = states.filter { !$0.pendingStampNames.subtracting([stamp]).isEmpty }
-            if !held.isEmpty {
+            if !held.isEmpty || !cancelled.mids.isEmpty {
                 let touched = try detachPendingStamps(mids: held.flatMap { $0.targets.map(\.mid) }, keeping: stamp, in: db)
-                try LabelOverlay.recompute(mids: touched.mids, in: db)
-                try ThreadAggregator.refresh(tids: touched.tids, in: db)
+                try LabelOverlay.recompute(mids: touched.mids.union(cancelled.mids), in: db)
+                try ThreadAggregator.refresh(tids: touched.tids.union(cancelled.tids), in: db)
                 index = try LabelIndex.load(account: a, in: db)
                 states = try states.compactMap { try load($0.ref, index: index, in: db) }
             }
@@ -111,7 +149,10 @@ enum SnoozeMutations {
                 dependsOn = id
             }
             var remove: Set<String> = ["INBOX"]
-            for s in states { remove.formUnion(s.stampKeys); remove.formUnion(s.malformedKeys) }
+            for s in states {
+                remove.formUnion(s.stampKeys); remove.formUnion(s.malformedKeys)
+                remove.formUnion(s.legacyMarkerKeys); remove.formUnion(s.returnedKeys)
+            }
             if let stampKey { remove.remove(stampKey) }
             let targets = states.flatMap(\.targets)
             let op = try OpWriter.modifyLabels(account: a, targets: targets, add: add, remove: remove.sorted(),
@@ -126,12 +167,19 @@ enum SnoozeMutations {
         let fresh = previous.allSatisfy({ $0 == .notSnoozed })
         if fresh {
             undo = .unsnooze(acted)
-        } else if let wake = Previous.commonWake(previous) {
-            undo = .snooze(acted, until: MailStore.storeDate(millis: wake))
         } else {
-            undo = nil
+            undo = Previous.common(previous).flatMap { restore(acted, wakeAt: $0.wakeAt, condition: $0.condition) }
         }
         return ActionReceipt(operationIDs: ops, undo: undo, exactUndo: fresh && !anyInInbox ? .clearSnooze(acted) : nil)
+    }
+
+    /// The action that sets these reminders back. A condition only travels on a single thread's reminder action.
+    static func restore(_ refs: [ThreadRef], wakeAt: Int64, condition: ScheduleLabel.Condition) -> MailAction? {
+        let due = MailStore.storeDate(millis: wakeAt)
+        switch condition {
+        case .always: return .snooze(refs, until: due)
+        case .ifNoReply: return refs.count == 1 ? .setReminder(refs[0], dueAt: due, condition: .ifNoReply) : nil
+        }
     }
 
     static func unsnooze(_ refs: [ThreadRef], toInbox: Bool = true, origin: OperationOrigin,
@@ -155,20 +203,33 @@ enum SnoozeMutations {
                 acted.append(s.ref)
                 previous.append(s.cache)
             }
-            if states.contains(where: { !$0.pendingStampNames.isEmpty }) {
+            let stateTids = states.map(\.ref.rowID.rawValue)
+            try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
+            // Why: a queued return already brings the thread back to the Inbox, as this change does
+            let cancelled = try cancelPendingSchedulerOps(tids: stateTids, keepingReturns: toInbox, in: db)
+            tids.formUnion(cancelled.tids); mids.formUnion(cancelled.mids)
+            if states.contains(where: { !$0.pendingStampNames.isEmpty }) || !cancelled.mids.isEmpty {
                 let touched = try detachPendingStamps(mids: states.flatMap { $0.targets.map(\.mid) }, keeping: nil, in: db)
-                try LabelOverlay.recompute(mids: touched.mids, in: db)
-                try ThreadAggregator.refresh(tids: touched.tids, in: db)
+                try LabelOverlay.recompute(mids: touched.mids.union(cancelled.mids), in: db)
+                try ThreadAggregator.refresh(tids: touched.tids.union(cancelled.tids), in: db)
                 for t in touched.tids { tids.insert(t) }
                 index = try LabelIndex.load(account: a, in: db)
                 states = try states.compactMap { try load($0.ref, index: index, in: db) }.filter(\.isSnoozed)
             }
             guard !states.isEmpty else { continue }
             var remove = Set<String>()
-            if let markerKey = index.keyByName[marker] { remove.insert(markerKey) }
-            for s in states { remove.formUnion(s.stampKeys); remove.formUnion(s.malformedKeys) }
+            for name in [marker, legacyMarker] { if let key = index.keyByName[name] { remove.insert(key) } }
+            for s in states {
+                remove.formUnion(s.stampKeys); remove.formUnion(s.malformedKeys)
+                remove.formUnion(s.legacyMarkerKeys); remove.formUnion(s.returnedKeys)
+            }
             let add = !toInbox ? [] : markUnread ? ["INBOX", "UNREAD"] : ["INBOX"]
             let targets = states.flatMap(\.targets)
+            let labelled = targets.contains { !$0.labels.isDisjoint(with: remove) }
+            guard labelled || !states.allSatisfy({ $0.inInbox || !toInbox }) else {
+                for t in targets { tids.insert(t.tid) }
+                continue
+            }
             let op = try OpWriter.modifyLabels(account: a, targets: targets, add: add, remove: remove.sorted(),
                                                origin: origin, in: db)
             ops.append(OperationID(rawValue: op))
@@ -178,9 +239,58 @@ enum SnoozeMutations {
         try LabelOverlay.recompute(mids: mids, in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
         guard !acted.isEmpty else { return ActionReceipt(operationIDs: []) }
-        let undo = Previous.commonWake(previous).map { MailAction.snooze(acted, until: MailStore.storeDate(millis: $0)) }
+        let undo = Previous.common(previous).flatMap { restore(acted, wakeAt: $0.wakeAt, condition: $0.condition) }
         if ops.isEmpty && undo == nil { return ActionReceipt(operationIDs: []) }
         return ActionReceipt(operationIDs: ops, undo: undo)
+    }
+
+    /// Why: a reminder set or cancelled here replaces whatever the scheduler decided before; a queued wake, return,
+    /// cancel or re-hide for the old reminder must not reach Gmail after it.
+    static func cancelPendingSchedulerOps(tids: [Int64], keepingReturns: Bool = false,
+                                          in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
+        guard !tids.isEmpty else { return ([], []) }
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT DISTINCT o.op_id, o.account_id, o.payload_json, o.depends_on FROM pending_operations o
+            JOIN pending_op_messages pom ON pom.op_id = o.op_id
+            JOIN messages m ON m.mid = pom.mid
+            WHERE m.tid IN (SELECT value FROM json_each(?)) AND o.kind = 'modify_labels' AND o.status = 'pending'
+              AND o.origin = 'scheduler' AND o.claimed_at IS NULL
+            ORDER BY o.op_id
+            """, arguments: [SQLJSON.int64Array(tids)])
+        var touchedMids = Set<Int64>(), touchedTids = Set<Int64>()
+        var indexes: [Int64: LabelIndex] = [:]
+        for row in rows {
+            let id: Int64 = row["op_id"], account: Int64 = row["account_id"]
+            guard case let .modifyLabels(_, add, remove, names) = try OperationPayloadCodec.decode(
+                kind: .modifyLabels, json: row["payload_json"]) else { continue }
+            if indexes[account] == nil { indexes[account] = try LabelIndex.load(account: account, in: db) }
+            let index = indexes[account]!
+            guard isReminderSchedulerOp(add: add.map(\.rawValue), remove: remove.map(\.rawValue), names: names,
+                                        name: index.name(of:)) else { continue }
+            if keepingReturns, add.contains(where: { $0.rawValue == "INBOX" }) { continue }
+            for linked in try MailStore.linkedMessages(op: id, in: db) {
+                touchedMids.insert(linked.mid); touchedTids.insert(linked.tid)
+            }
+            try db.execute(sql: """
+                UPDATE pending_operations SET status = 'cancelled', last_error_code = 'superseded',
+                    last_error_message = 'replaced by a newer reminder change', updated_at = ?
+                WHERE op_id = ?
+                """, arguments: [nowMillis(), id])
+            try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id])
+            if let create: Int64 = row["depends_on"] { _ = try MailStore.cancelUnneededCreateLabel(create, in: db) }
+        }
+        return (touchedMids, touchedTids)
+    }
+
+    /// A scheduler label change that belongs to a reminder: it adds or removes a reminder label, re-hides messages
+    /// (removes INBOX only), or returns the thread (adds INBOX, and UNREAD, only).
+    static func isReminderSchedulerOp(add: [String], remove: [String], names: [String],
+                                      name: (String) -> String?) -> Bool {
+        let touchesFamily = (add + remove).contains { key in name(key).map(ScheduleLabel.isReminderFamily) ?? false }
+            || names.contains(where: ScheduleLabel.isReminderFamily)
+        if touchesFamily { return true }
+        if names.isEmpty, add.isEmpty, remove == ["INBOX"] { return true }
+        return names.isEmpty && remove.isEmpty && !add.isEmpty && Set(add).isSubset(of: ["INBOX", "UNREAD"])
     }
 
     static func ensureCreateLabel(_ name: String, account: Int64, origin: OperationOrigin, after: Int64?,
@@ -233,7 +343,7 @@ enum SnoozeMutations {
             guard case let .modifyLabels(ids, add, remove, names) = try OperationPayloadCodec.decode(
                 kind: .modifyLabels, json: op["payload_json"]) else { continue }
             let holdsStamp = names.contains { name in
-                if case let .schedule(l) = ScheduleLabel.parse(name), l.kind == .snoozed, name != keeping { return true }
+                if case let .schedule(l) = ScheduleLabel.parse(name), l.isReminder, name != keeping { return true }
                 return false
             }
             guard holdsStamp else { continue }

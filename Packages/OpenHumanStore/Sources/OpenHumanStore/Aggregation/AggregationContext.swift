@@ -169,7 +169,7 @@ struct AggregationContext {
 enum LabelVisibility {
     static func isHidden(name: String) -> Bool {
         switch ScheduleLabel.parse(name) {
-        case .schedule, .marker: return true
+        case .schedule, .marker, .returned: return true
         case .malformed, .notOurs: return false
         }
     }
