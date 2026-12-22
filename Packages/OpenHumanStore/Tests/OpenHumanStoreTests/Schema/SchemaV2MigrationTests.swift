@@ -15,7 +15,8 @@ import Testing
     }
 
     @Test func migrationsAreRegisteredOnceInOrder() {
-        #expect(MailStore.migrator().migrations == ["v1", "v2", "v3", "v4"])
+        let migrations = MailStore.migrator().migrations
+        #expect(migrations == (1...migrations.count).map { "v\($0)" })
     }
 
     @Test func v2IsAdditiveOnly() {
@@ -56,7 +57,7 @@ import Testing
                  out[table] = try Int.fetchOne(db, sql: "SELECT count(*) FROM \(table)") ?? -1
              })
         }
-        #expect(facts.applied == ["v1", "v2", "v3", "v4"])
+        #expect(facts.applied == MailStore.migrator().migrations)
         #expect(facts.compat == 1)
         #expect(facts.fk == 0)
         #expect(facts.integrity == "ok")

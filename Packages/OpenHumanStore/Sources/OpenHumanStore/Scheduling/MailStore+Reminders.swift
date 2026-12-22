@@ -67,11 +67,15 @@ extension MailStore: ReminderStoring {
                 """, arguments: [tid]) ?? false
         }
         guard let a = try Row.fetchOne(db, sql: """
-            SELECT internal_date, mid FROM messages WHERE account_id = ? AND gmail_message_id = ?
+            SELECT internal_date, mid, tid FROM messages WHERE account_id = ? AND gmail_message_id = ?
             """, arguments: [account, anchor]) else { return false }
+        // Why: a reply lands in the anchor's conversation, which can differ from the one holding the draft when Gmail
+        // filed the draft apart; a reply in either counts
+        let anchorThread: Int64 = a["tid"] ?? tid
         return try Bool.fetchOne(db, sql: """
-            SELECT EXISTS (SELECT 1 FROM messages WHERE tid = ? AND is_draft = 0 AND in_trash = 0 AND in_spam = 0
+            SELECT EXISTS (SELECT 1 FROM messages WHERE tid IN (?, ?) AND is_draft = 0 AND in_trash = 0 AND in_spam = 0
                            AND is_from_me = 0 AND (internal_date > ? OR (internal_date = ? AND mid > ?)))
-            """, arguments: [tid, a["internal_date"] as Int64, a["internal_date"] as Int64, a["mid"] as Int64]) ?? false
+            """, arguments: [tid, anchorThread, a["internal_date"] as Int64, a["internal_date"] as Int64,
+                             a["mid"] as Int64]) ?? false
     }
 }

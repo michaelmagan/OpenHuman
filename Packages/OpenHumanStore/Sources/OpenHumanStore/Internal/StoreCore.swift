@@ -242,11 +242,17 @@ public final class MailStore: Sendable {
             guard try db.tableExists("grdb_migrations") else { return [] }
             return try migrator.appliedIdentifiers(db)
         }
-        if !applied.isSubset(of: Set(migrator.migrations)) { return }
+        // Only a migrator that knows v5 repairs it (tests open files with older migrators)
+        let repairsV5 = migrator.migrations.contains("v5")
+        guard applied.isSubset(of: Set(migrator.migrations)) else {
+            if repairsV5 { try pool.write { try SchemaV5.addMissingColumns($0) } }
+            return
+        }
         #if DEBUG
         try backUpAndEraseIfSchemaChanged(pool, migrator: migrator)
         #endif
         try migrator.migrate(pool)
+        if repairsV5 { try pool.write { try SchemaV5.addMissingColumns($0) } }
     }
 
     public static func schemaChangeWouldErase(_ location: StoreLocation) -> Bool {
@@ -321,6 +327,13 @@ public final class MailStore: Sendable {
         }
         migrator.registerMigration("v4") { db in
             try db.execute(sql: SchemaV4.sql)
+        }
+        // Why: v5 lands before the iOS sync-id migrations, which registered their own "v5" and "v6" on unmerged
+        // branches. Those must be renumbered after this one (v6, v7, ...) when they rebase. GRDB records only the
+        // identifier, so a store that already ran another build's "v5" skips this one; `SchemaV5.addMissingColumns`
+        // repairs that after every migrate
+        migrator.registerMigration("v5") { db in
+            try db.execute(sql: SchemaV5.sql)
         }
         return migrator
     }

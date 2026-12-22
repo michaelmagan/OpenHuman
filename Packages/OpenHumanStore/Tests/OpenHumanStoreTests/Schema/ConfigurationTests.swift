@@ -112,7 +112,7 @@ import Testing
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.accounts().map(\.email) == ["keep@example.com"])
         #expect(try again.read { try $0.tableExists("from_the_future") })
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4", "v99"])
+        #expect(try again.doctor().appliedMigrations == MailStore.migrator().migrations + ["v99"])
     }
 
     @Test func doctorReportsVersionsAndConfiguration() throws {
@@ -126,7 +126,7 @@ import Testing
         #expect(report.foreignKeysEnabled)
         #expect(report.compatLevel == 1)
         #expect(report.createdByVersion == "0.0.0-test")
-        #expect(report.appliedMigrations == ["v1", "v2", "v3", "v4"])
+        #expect(report.appliedMigrations == MailStore.migrator().migrations)
         #expect(report.pageCount > 0)
         #expect(!report.isReadOnly && !report.isCorrupt)
         try store.close()

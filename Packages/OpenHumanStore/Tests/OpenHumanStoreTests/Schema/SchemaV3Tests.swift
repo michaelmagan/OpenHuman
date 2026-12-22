@@ -82,8 +82,7 @@ private func indexNames(_ db: Database) throws -> [String] {
             for name in v3Indexes { try db.execute(sql: "DROP INDEX \(name)") }
             try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3'")
             // Later migrations come off too: the witness is migrated up to the last applied one
-            try db.execute(sql: "ALTER TABLE drafts DROP COLUMN synced_digest")
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v4'")
+            try dropMigrationsAfterV3(db)
         }
         #expect(try file.read(indexNames).isEmpty, "the file is now a v2 store")
         try file.close()
@@ -94,7 +93,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.read(indexNames) == v3Indexes)
         #expect(try again.read(facts) == before)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4"])
+        #expect(try again.doctor().appliedMigrations == MailStore.migrator().migrations)
         #expect(try again.accounts().map(\.email).sorted() == ["user0@example.com", "user1@example.com"])
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")

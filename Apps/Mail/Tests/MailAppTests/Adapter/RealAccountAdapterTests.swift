@@ -340,7 +340,9 @@ struct RealAccountSystemTests {
                 history: 9_401)
         let adapter = MailStoreAdapter(store: store)
         let snapshot = try await adapter.diagnosticsSnapshot()
-        #expect(snapshot.schemaVersion == 4)
+        let appliedVersions = try store.doctor().appliedMigrations.compactMap { $0.hasPrefix("v") ? Int($0.dropFirst()) : nil }
+        #expect(snapshot.schemaVersion == appliedVersions.max(), "the newest migration the store itself reports")
+        #expect(snapshot.schemaVersion != nil && snapshot.schemaVersion == appliedVersions.count, "a fresh store runs every migration once")
         let entry = try #require(snapshot.accounts.first)
         #expect(snapshot.accounts.count == 1 && entry.index == 1)
         #expect(entry.health == "active")
