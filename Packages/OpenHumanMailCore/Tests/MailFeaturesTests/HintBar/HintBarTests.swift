@@ -24,7 +24,7 @@ import Testing
         #expect(model.hints.map(line) == ["E Mark done", "\(Self.remindKey) Remind me", "↵ Open", "⌘K Commands"])
     }
 
-    static let remindKey = ActionCatalog.remindOnH ? "H" : "⇧H"
+    static let remindKey = "H"
 
     static let returnTitle = ActionCatalog.returnRepliesAll ? "Reply all" : "Reply"
 
@@ -70,7 +70,7 @@ import Testing
         #expect(model.hints.first.map(line) == "Y Mark done")
         let hints = HintBar.hints(for: .list, descriptors: env.actions.descriptors) { $0 == .remind ? .hidden : .enabled }
         #expect(hints.count == 4 && !hints.contains { $0.action == .remind })
-        #expect(hints.map(\.action).contains(.snooze), "the next candidate fills the slot")
+        #expect(hints.map(\.action).contains(.toggleMute), "the next candidate fills the slot")
     }
 
     @Test func hintsUseShortTitlesButTogglesKeepTheirDirection() {

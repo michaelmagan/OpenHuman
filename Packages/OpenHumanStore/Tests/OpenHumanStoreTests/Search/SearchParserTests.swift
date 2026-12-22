@@ -206,6 +206,23 @@ func describe(_ term: SearchTerm) -> String {
         #expect(try store.parseSearch("from:a invoice").terms == [.address(.from, "a"), .text("invoice", field: nil)])
         #expect(throws: StoreError.self) { try store.parseSearch("(") }
     }
+
+    /// Callers outside the store (Move to Inbox from a search) read these to know whether the search listed Trash or
+    /// Spam; they must match the scope the compiled search applies.
+    @Test func includesTrashAndSpamMatchTheCompiledScope() throws {
+        for input in ["in:trash", "in:spam", "in:anywhere", "from:bob", "NOT in:trash", "NOT (in:spam)", "{NOT in:trash}",
+                      "-in:trash", "from:(in:trash)", "label:(in:spam x)", "\"in:trash\"", "in:\"trash\"", "in:(trash)",
+                      "subject:in:trash", "label:trash", "in:trash OR in:spam", "{in:spam label:x}", "IN:TRASH",
+                      "in:anywhere -in:trash"] {
+            let query = try parseSearchQuery(input)
+            let predicate = SearchCompiler.compile(query, accounts: nil).predicate
+            #expect(query.includesTrash == !predicate.contains("m.in_trash = 0"), "\(input)")
+            #expect(query.includesSpam == !predicate.contains("m.in_spam = 0"), "\(input)")
+        }
+        #expect(try parseSearchQuery("in:\"trash\"").includesTrash)
+        #expect(try !parseSearchQuery("NOT in:trash").includesTrash)
+        #expect(try !parseSearchQuery("from:(in:spam)").includesSpam)
+    }
 }
 
 @Suite struct SearchSerializationTests {

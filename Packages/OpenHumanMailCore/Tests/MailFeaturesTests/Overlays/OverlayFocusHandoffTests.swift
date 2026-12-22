@@ -29,7 +29,7 @@ import Testing
         await f.run(.commandPalette)
         let again = try #require(f.palette)
         again.query = "snooze"
-        let snooze = try #require(again.entries.first { $0.kind == .action(.snooze) })
+        let snooze = try #require(again.entries.first { $0.kind == .action(.remind) }, "snooze finds Remind me")
         #expect(again.perform(snooze))
         await eventually { f.timePicker != nil }
         #expect(keeper.calls == [true, false, true, false, true])

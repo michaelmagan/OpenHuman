@@ -49,7 +49,7 @@ public final class SuperhumanImportModel {
     public var snoozedSummary: String {
         guard hasSnoozedLabel else { return "No \(Self.snoozedLabelName) label on this account." }
         let n = snoozed.count == 1 ? "1 conversation was" : "\(snoozed.count.formatted()) conversations were"
-        return "\(n) snoozed in Superhuman. Snooze them again with H in Mail; their wake times aren't known."
+        return "\(n) snoozed in Superhuman. Set a reminder on them with h in Mail; their wake times aren't known."
     }
 
     public var muteTitle: String { toMute.count == 1 ? "Mute 1 conversation" : "Mute \(toMute.count.formatted()) conversations" }

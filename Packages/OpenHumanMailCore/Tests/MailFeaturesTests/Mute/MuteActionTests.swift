@@ -113,7 +113,10 @@ import Testing
         _ = try await f.store.apply(.snooze([key], until: wake))
         await f.loaded(8)
         #expect(await f.run(.goSnoozed))
-        await eventually { f.router.list?.location == .system(.snoozed) && f.router.list?.rows.count == 1 }
+        await eventually {
+            f.router.list?.location == .system(.reminders) && f.router.list?.rows.contains { $0.id == key } == true
+        }
+        f.router.list?.setCursor(key)
         let entries = f.env.undo?.stack.count ?? 0
 
         #expect(await f.run(.toggleMute))

@@ -55,8 +55,9 @@ import Testing
     #expect(snoozed.map(\.id) == [special(10).row.id, special(8).row.id, special(9).row.id], "unknown wake time first, then soonest")
     #expect(snoozed[0].snoozedUntil == nil && snoozed[1].snoozedUntil != nil)
     let reminders = try await window(store, .system(.reminders)).rows
-    #expect(reminders.map(\.id) == [special(11).row.id, special(12).row.id])
-    #expect(reminders.allSatisfy { $0.reminderAt == $0.sortAt })
+    #expect(reminders.map(\.id) == [special(10).row.id, special(11).row.id, special(8).row.id, special(12).row.id,
+                                     special(9).row.id], "one list: snoozes and reminders, soonest first")
+    #expect(reminders.filter { $0.reminderAt != nil }.allSatisfy { $0.reminderAt == $0.sortAt })
     let scheduled = try await window(store, .system(.scheduled)).rows
     #expect(scheduled.map(\.id) == [special(16).row.id] && scheduled[0].scheduledSendAt != nil)
     #expect(try await keys(store, .system(.drafts)).contains(special(0).row.id))

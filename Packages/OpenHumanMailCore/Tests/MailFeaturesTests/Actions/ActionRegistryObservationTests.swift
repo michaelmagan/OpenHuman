@@ -61,25 +61,25 @@ import Testing
     }
 
     @Test func aModuleRebuildsOnlyForWhatItAdds() throws {
-        let gated = ActionCatalog.all.filter { $0.module == .snooze }
+        let gated = ActionCatalog.all.filter { $0.module == .reminders }
         try #require(gated.count >= 2)
         let registry = ActionRegistry()
         #expect(!registry.contains(gated[0].id), "a module's actions stay out until it registers")
         let start = registry.keymapRevision
 
-        registry.register([gated[0]], handler: Handler(), module: .snooze)
+        registry.register([gated[0]], handler: Handler(), module: .reminders)
         #expect(registry.keymapRevision == start + 1)
-        #expect(registry.contains(gated[0].id) && registry.enabledModules == [.snooze])
+        #expect(registry.contains(gated[0].id) && registry.enabledModules == [.reminders])
 
         let changes = watch(registry)
-        registry.register([gated[0]], handler: Handler(), module: .snooze)
+        registry.register([gated[0]], handler: Handler(), module: .reminders)
         #expect(changes.value == 0 && registry.keymapRevision == start + 1)
 
-        registry.register(gated, handler: Handler(), module: .snooze)
+        registry.register(gated, handler: Handler(), module: .reminders)
         #expect(changes.value == 1, "the second action is new")
         #expect(registry.keymapRevision == start + 2)
         #expect(gated.allSatisfy { registry.contains($0.id) })
-        #expect(registry.enabledModules == [.snooze])
+        #expect(registry.enabledModules == [.reminders])
     }
 
     @Test func aModuleWithNoActionsStillRegisters() {

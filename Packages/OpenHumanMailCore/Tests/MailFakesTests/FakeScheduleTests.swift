@@ -113,7 +113,7 @@ import Testing
     let replace = try await store.apply(.setReminder(target, dueAt: second, kind: .ifNoReply))
     list = try #require(try await reminders.next())
     #expect(list.filter { $0.thread == target }.map(\.dueAt) == [second])
-    #expect(try await window(store, .system(.inbox)).rows.first { $0.id == target }?.reminderAt == second)
+    #expect(try await window(store, .system(.reminders)).rows.first { $0.id == target }?.reminderAt == second)
     _ = try await store.undo(replace)
     list = try #require(try await reminders.next())
     #expect(list.filter { $0.thread == target }.map(\.dueAt) == [first])
@@ -145,7 +145,7 @@ import Testing
     #expect(report.cancelledReminders.count == 1)
     let inbox = try await keys(store, .system(.inbox))
     #expect(inbox.first == archived, "a fired reminder brings the thread back, boosted")
-    #expect(!inbox.contains(snoozed), "the snooze keeps control of the inbox")
+    #expect(inbox.contains(snoozed), "the reminder replaced the snooze, so it returns like the others")
     #expect(try await first(store.reminders(work)).map(\.thread) == [special(11).row.id], "the not-yet-due one stays")
 }
 

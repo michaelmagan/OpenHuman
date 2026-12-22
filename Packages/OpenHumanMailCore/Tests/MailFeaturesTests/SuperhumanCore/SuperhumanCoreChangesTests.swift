@@ -10,14 +10,12 @@ import Testing
 @Suite struct SuperhumanCoreChangesTests {
     private static let thread = ThreadKey(account: AccountID(1), rowID: 1, gmailThreadID: GmailThreadID("t1"))
 
-    @Test func theRemindPickerStartsOnOnlyIfNoReply() {
+    @Test func theRemindPickerStartsPlainAndKeepsAnExistingKind() {
         let remind = TimePickerModel(kind: .remind, targets: [Self.thread]) { _ in }
-        #expect(remind.onlyIfNoReply)
-        let snooze = TimePickerModel(kind: .snooze, targets: [Self.thread]) { _ in }
-        #expect(!snooze.onlyIfNoReply)
-        let item = ReminderItem(id: "r1", thread: Self.thread, subject: "s", dueAt: fixedNow, kind: .always)
+        #expect(!remind.onlyIfNoReply, "h is a plain reminder unless asked")
+        let item = ReminderItem(id: "r1", thread: Self.thread, subject: "s", dueAt: fixedNow, kind: .ifNoReply)
         remind.apply(snooze: nil, reminder: item)
-        #expect(!remind.onlyIfNoReply, "an existing reminder keeps its own kind")
+        #expect(remind.onlyIfNoReply, "an existing reminder keeps its own kind")
     }
 
     @Test func tabCountsAreConversationsByDefaultAndUnreadOnRequest() async throws {

@@ -245,6 +245,58 @@ private let chunk = 8
         #expect((await h.serverLabels(ofThread: try threadOf(h, targets[0]))).contains("TRASH"))
     }
 
+    // Gmail takes one message of an untrash and refuses the other. Retry on the refused part brings it out of Trash
+    // and back to the Inbox, like the first one
+    @Test func aRetryOfAnUntrashWithARefusedMessageReturnsItToTheInbox() async throws {
+        let h = try await WriteHarness(threads: 0)
+        let threads = try await h.seedMany(2)
+        _ = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
+        _ = await h.drainer(api: h.gmail).drainOnce()
+        let refused = try #require(await h.gmail.messageIDs(inThread: threads[1]).first)
+        await h.gmail.failBatchModify(ofMessage: refused, with: .badRequest(reason: "invalidArgument", message: "Invalid id"))
+        _ = try h.store.apply(.untrash(try threads.map(h.ref)), origin: .app)
+
+        _ = await h.drainer(api: h.gmail).drainOnce()
+        #expect((await h.serverLabels(ofThread: threads[0])).contains("INBOX"))
+        let failed = try #require(try h.ops([.failed]).first { $0.kind == .untrash })
+        #expect(MailStore.targetIDs(of: failed.payload) == [GmailMessageID(refused)])
+
+        await h.gmail.failBatchModify(ofMessage: refused, with: nil)
+        _ = try h.store.retryFailedOperation(failed.id, origin: .app)
+        _ = await h.drainer(api: h.gmail).drainOnce()
+        _ = await h.drainer(api: h.gmail).drainOnce()
+        let back = await h.serverLabels(ofThread: threads[1])
+        #expect(back.contains("INBOX") && !back.contains("TRASH"))
+        #expect(Set(try h.inbox()) == Set(threads))
+        #expect(try h.ops([.failed]).isEmpty)
+    }
+
+    // Gmail refuses the whole untrash after the first chunk went through. Retry on the rest brings it back to the
+    // Inbox as well
+    @Test func aRetryOfAnUntrashRefusedAfterTheFirstChunkReturnsTheRestToTheInbox() async throws {
+        let h = try await WriteHarness(threads: 0)
+        let threads = try await h.seedMany(chunk + 2)
+        _ = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
+        _ = await h.drainer(api: h.gmail, idsPerCall: chunk).drainOnce()
+        _ = try h.store.apply(.untrash(try threads.map(h.ref)), origin: .app)
+        await h.gmail.afterNext(.batchModify) { gmail in
+            gmail.failNext(.batchModify, with: .forbidden(reason: "insufficientPermissions", message: "scope"))
+        }
+
+        _ = await h.drainer(api: h.gmail, idsPerCall: chunk).drainOnce()
+        let failed = try #require(try h.ops([.failed]).first { $0.kind == .untrash })
+        #expect(MailStore.targetIDs(of: failed.payload)?.count == 2)
+        _ = try h.store.retryFailedOperation(failed.id, origin: .app)
+        _ = await h.drainer(api: h.gmail, idsPerCall: chunk).drainOnce()
+        _ = await h.drainer(api: h.gmail, idsPerCall: chunk).drainOnce()
+        for thread in threads {
+            let labels = await h.serverLabels(ofThread: thread)
+            #expect(labels.contains("INBOX") && !labels.contains("TRASH"))
+        }
+        #expect(Set(try h.inbox()) == Set(threads))
+        #expect(try h.ops([.failed]).isEmpty)
+    }
+
     @Test func aBadRequestForEveryMessageFailsWholeAfterTwoProbes() async throws {
         let h = try await WriteHarness(threads: 3)
         for thread in h.threads {

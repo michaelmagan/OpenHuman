@@ -132,6 +132,10 @@ extension FakeMailStore {
         }
     }
 
+    public func searchPlaces(_ query: String) -> SearchPlaces {
+        (try? FakeQuery.parse(query, mode: .search))?.places ?? .none
+    }
+
     public func searchGmail(_ query: String, account: AccountID) async throws -> Int {
         let outcome: Result<Int, MailPortError> = try mutate { s in
             _ = try FakeQuery.parse(query, mode: .search)

@@ -424,7 +424,34 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         return ConversationDetail(id: threadKey, subject: detail.thread.subject, messages: messages,
                                   drafts: detail.drafts.compactMap(Self.draft),
                                   userLabelIDs: detail.thread.userLabelIDs.map(\.rawValue),
+                                  snooze: snooze(detail.snooze, reminder: detail.reminder),
+                                  reminder: reminder(detail, key: threadKey),
                                   isStarred: detail.thread.isStarred, returnedByReminder: detail.thread.returnedByReminder)
+    }
+
+    /// The conversation's reminder as the picker shows it: a local reminder first, else a reminder stamp, with its
+    /// "only if no one replies" condition and Someday read from the label.
+    static func reminder(_ detail: ThreadDetail, key: ThreadKey) -> ReminderItem? {
+        if let local = detail.reminder {
+            return ReminderItem(id: local.id, thread: key, subject: detail.thread.subject, dueAt: local.dueAt,
+                                kind: local.condition == .ifNoReply ? .ifNoReply : .always)
+        }
+        guard let snooze = detail.snooze, snooze.wakeAt != nil, let name = snooze.labelName,
+              case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .reminder else { return nil }
+        return ReminderItem(id: "label.\(key.account.rawValue).\(key.gmailThreadID.rawValue).\(name)", thread: key,
+                            subject: detail.thread.subject, dueAt: label.isSomeday ? ReminderItem.someday : label.due,
+                            kind: label.condition == .ifNoReply ? .ifNoReply : .always)
+    }
+
+    /// A snooze stamp from an older build, or a stamp whose time can't be read. A reminder stamp is mapped by
+    /// `reminder(_:key:)` instead.
+    static func snooze(_ info: SnoozeInfo?, reminder: ReminderInfo?) -> SnoozeState? {
+        guard reminder == nil, let info else { return nil }
+        guard let wake = info.wakeAt else { return .wakeTimeUnknown }
+        if let name = info.labelName, case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .reminder {
+            return nil
+        }
+        return .until(wake, stampCount: info.stampLabelCount)
     }
 
     static func threadKey(_ ref: ThreadRef) -> ThreadKey {

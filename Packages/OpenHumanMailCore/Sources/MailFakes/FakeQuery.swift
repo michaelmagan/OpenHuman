@@ -35,11 +35,16 @@ indirect enum FakeQuery: Sendable, Hashable {
         return query
     }
 
-    var includesTrashOrSpam: Bool {
+    /// The hidden places the search opens, by the store's rule: `in:trash`, `in:spam` or `in:anywhere` outside a
+    /// negation, through AND and OR.
+    var places: SearchPlaces {
         switch self {
-        case .term(let key, let value): key == "in" && ["trash", "spam", "anywhere"].contains(value)
-        case .not: false
-        case .and(let parts), .or(let parts): parts.contains(where: \.includesTrashOrSpam)
+        case .term("in"?, "anywhere"): SearchPlaces(trash: true, spam: true)
+        case .term("in"?, "trash"): SearchPlaces(trash: true)
+        case .term("in"?, "spam"): SearchPlaces(spam: true)
+        case .term, .not: .none
+        case .and(let parts), .or(let parts):
+            parts.map(\.places).reduce(.none) { SearchPlaces(trash: $0.trash || $1.trash, spam: $0.spam || $1.spam) }
         }
     }
 
@@ -70,13 +75,15 @@ indirect enum FakeQuery: Sendable, Hashable {
     }
 
     enum Token: Sendable, Hashable, CustomStringConvertible {
-        case open, close, minus, or, and
+        case open, close, openBrace, closeBrace, minus, or, and
         case word(String)
         case phrase(String)
         var description: String {
             switch self {
             case .open: "("
             case .close: ")"
+            case .openBrace: "{"
+            case .closeBrace: "}"
             case .minus: "-"
             case .or: "OR"
             case .and: "AND"
@@ -93,12 +100,14 @@ indirect enum FakeQuery: Sendable, Hashable {
             if c.isWhitespace { chars.removeFirst(); continue }
             if c == "(" { tokens.append(.open); chars.removeFirst(); continue }
             if c == ")" { tokens.append(.close); chars.removeFirst(); continue }
+            if c == "{" { tokens.append(.openBrace); chars.removeFirst(); continue }
+            if c == "}" { tokens.append(.closeBrace); chars.removeFirst(); continue }
             if c == "-", let next = chars.dropFirst().first, !next.isWhitespace {
                 tokens.append(.minus); chars.removeFirst(); continue
             }
             var word = ""
             var quotedOnly = c == "\""
-            while let d = chars.first, !d.isWhitespace, d != "(", d != ")" {
+            while let d = chars.first, !d.isWhitespace, !"(){}".contains(d) {
                 if d == "\"" {
                     chars.removeFirst()
                     guard let end = chars.firstIndex(of: "\"") else { throw MailPortError.invalidQuery("unclosed quote") }
@@ -117,6 +126,7 @@ indirect enum FakeQuery: Sendable, Hashable {
             switch word {
             case "OR", "|": tokens.append(.or)
             case "AND": tokens.append(.and)
+            case "NOT": tokens.append(.minus)
             default: tokens.append(.word(word))
             }
         }
@@ -142,7 +152,7 @@ indirect enum FakeQuery: Sendable, Hashable {
 
         mutating func andExpression(defaultKey: String?) throws -> FakeQuery {
             var parts = [try unary(defaultKey: defaultKey)]
-            while let next = peek, next != .or, next != .close {
+            while let next = peek, next != .or, next != .close, next != .closeBrace {
                 if next == .and { index += 1 }
                 parts.append(try unary(defaultKey: defaultKey))
             }
@@ -160,19 +170,29 @@ indirect enum FakeQuery: Sendable, Hashable {
                 guard peek == .close else { throw MailPortError.invalidQuery("missing )") }
                 index += 1
                 return inner
+            case .openBrace:
+                var parts: [FakeQuery] = []
+                while let next = peek, next != .closeBrace {
+                    if next == .or || next == .and { index += 1; continue }
+                    parts.append(try unary(defaultKey: defaultKey))
+                }
+                guard peek == .closeBrace else { throw MailPortError.invalidQuery("missing }") }
+                index += 1
+                return parts.count == 1 ? parts[0] : .or(parts)
             case .word(let word):
                 return try term(word, defaultKey: defaultKey)
             case .phrase(let text):
                 if let key = defaultKey { return .term(key: key, value: text.lowercased()) }
                 guard mode == .search else { throw MailPortError.invalidQuery("free text is not a split rule") }
                 return .term(key: nil, value: text.lowercased())
-            case .close, .or, .and:
+            case .close, .closeBrace, .or, .and:
                 throw MailPortError.invalidQuery("unexpected \(token)")
             }
         }
 
         mutating func term(_ word: String, defaultKey: String?) throws -> FakeQuery {
-            if let colon = word.firstIndex(of: ":") {
+            // Inside `key:( … )` every word is a value of `key`, as in the store
+            if defaultKey == nil, let colon = word.firstIndex(of: ":") {
                 let key = word[..<colon].lowercased()
                 let value = String(word[word.index(after: colon)...]).lowercased()
                 let allowed = mode == .split ? FakeQuery.splitKeys : FakeQuery.searchKeys

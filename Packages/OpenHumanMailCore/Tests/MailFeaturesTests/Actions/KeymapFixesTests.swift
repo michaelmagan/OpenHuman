@@ -102,15 +102,14 @@ import Testing
         let returnHint = conversation.first { $0.keycaps == ["↵"] }
         #expect(returnHint?.action == (ActionCatalog.returnRepliesAll ? .replyAll : .reply), "the hint is what ↵ does")
         let list = HintBar.hints(for: .list, descriptors: ActionCatalog.all) { _ in .enabled }
-        #expect(list.first { $0.action == .remind }?.keycaps == [ActionCatalog.remindOnH ? "H" : "⇧H"])
+        #expect(list.first { $0.action == .remind }?.keycaps == ["H"])
 
         func empty(_ location: MailLocation) -> ThreadListEmptyState? {
             ThreadListEmptyState.make(location: location, locationTitle: "", state: .loaded, hasRows: false,
                                       loadingShown: false, connectivity: nil, day: 0)
         }
         let remindKey = ActionCatalog.descriptor(.remind)?.shortcutHint ?? "?"
-        let snoozeKey = ActionCatalog.descriptor(.snooze)?.shortcutHint ?? "?"
         #expect(empty(.system(.reminders))?.title.contains("Press \(remindKey) on") == true)
-        #expect(empty(.system(.snoozed))?.subtitle?.contains("Press \(snoozeKey) on") == true)
+        #expect(empty(.system(.snoozed)) == empty(.system(.reminders)), "Snoozed is part of Reminders")
     }
 }

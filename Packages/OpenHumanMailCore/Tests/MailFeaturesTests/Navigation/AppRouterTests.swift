@@ -104,7 +104,7 @@ import Testing
         #expect(router.perform(.nextSplit))
         #expect(router.location == tabs[0], "⇥ from a non-tab location goes to the first tab")
         for (action, location) in [(ActionID.goDrafts, MailLocation.system(.drafts)), (.goAllMail, .system(.allMail)),
-                                   (.goSnoozed, .system(.snoozed)), (.goReminders, .system(.reminders)),
+                                   (.goSnoozed, .system(.reminders)), (.goReminders, .system(.reminders)),
                                    (.goScheduled, .system(.scheduled)), (.goReview, .reviewQueue(nil))] {
             #expect(router.perform(action))
             #expect(router.location == location)
@@ -123,7 +123,7 @@ import Testing
         await eventually { !work.labels.isEmpty && work.counts != nil }
         let titles = work.sidebarItems.map(\.title)
         #expect(Array(titles.prefix(3)) == ["Important", "Newsletters", "Other"])
-        for title in ["Starred", "Snoozed", "Reminders", "Scheduled", "Drafts", "Sent", "Done", "All mail", "Spam", "Trash",
+        for title in ["Starred", "Reminders", "Scheduled", "Drafts", "Sent", "Done", "All mail", "Spam", "Trash",
                       "Clients", "Atlas"] {
             #expect(titles.contains(title), "missing \(title)")
         }

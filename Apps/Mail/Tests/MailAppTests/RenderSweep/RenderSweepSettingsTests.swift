@@ -19,6 +19,8 @@ import Testing
 struct RenderSweepSettingsTests {
     static let windowSize = NSSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)
     static let fullHeightSize = NSSize(width: SettingsMetrics.windowWidth, height: 2400)
+    // Why: General runs past 2400 points; its last sections (Scheduling, Remind me, Login) are cut off otherwise
+    static let generalFullHeightSize = NSSize(width: SettingsMetrics.windowWidth, height: 5000)
     static let fullHeightPages: Set<String> = ["ai", "advanced", "platform", "general", "sidebar"]
 
     @Test func refusesAnOutputFolderInsideAGitWorkTree() throws {
@@ -76,7 +78,7 @@ struct RenderSweepSettingsTests {
             if Self.fullHeightPages.contains(page.id) || Self.fullHeightPages.contains(where: { page.id.contains($0) }) {
                 environment.settingsNavigator.open(page.id)
                 let tall = Self.window(SettingsShellView(environment: environment, hosting: hosting()), themes: themes,
-                                       size: Self.fullHeightSize)
+                                       size: page.id == "general" ? Self.generalFullHeightSize : Self.fullHeightSize)
                 defer { tall.orderOut(nil) }
                 try await Task.sleep(for: .milliseconds(600))
                 try Self.shoot(tall, screen: "settings-\(page.id)-full", theme: theme, in: directory)

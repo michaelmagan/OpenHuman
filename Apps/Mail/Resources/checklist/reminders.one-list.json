@@ -1,0 +1,15 @@
+{
+  "id": "reminders.one-list",
+  "area": "Thread list",
+  "title": "Remind me: one picker on h, one Reminders list, a bell on rows",
+  "steps": [
+    "Launch Mail with -UseFakeData; on an Inbox conversation press h and choose Tomorrow morning",
+    "Select two conversations, press H, and choose Next week",
+    "Open one more with h, turn on Only if no one replies, choose This weekend; open h again and move to Someday",
+    "Press g h, then open All mail"
+  ],
+  "deepLink": null,
+  "expected": "Each choice says Reminder set for … and the rows leave the Inbox. The sidebar has Reminders and no Snoozed. Reminders lists them soonest first with the due time in the date column, If no reply on the conditional one, Someday last. On Someday the checkbox is greyed: Not for Someday. In All mail those rows show a small bell.",
+  "requires": "fake",
+  "addedIn": "2026-12-21"
+}

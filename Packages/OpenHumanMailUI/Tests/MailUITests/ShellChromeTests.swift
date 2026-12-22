@@ -105,12 +105,13 @@ import Testing
         }
     }
 
-    @Test func moreHoldsEverythingElseAndSnoozeJoinsTheThreadActions() throws {
+    @Test func moreHoldsEverythingElseAndCancelReminderJoinsTheThreadActions() throws {
         let sections = ReaderToolbarActions.moreMenuSections.map { $0.map(\.id) }
         let more = sections.joined()
         #expect(Set(more).isDisjoint(with: ReaderToolbarActions.primaryIDs), "nothing twice between the group and More")
         let thread = try #require(sections.first { $0.contains(.toggleStar) })
-        #expect(thread.contains(.snooze), "Snooze joins the thread actions")
+        #expect(thread.contains(.unsnooze), "Cancel reminder joins the thread actions")
+        #expect(!more.contains(.snooze) && !more.contains(.clearReminder), "one Remind me, not two")
         #expect(sections.last == [.printConversation])
         #expect(ReaderToolbarActions.empty.isEmpty, "no sections, so More can be disabled")
     }

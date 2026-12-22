@@ -99,10 +99,14 @@ public final class GeneralSettingsModel {
         return date.formatted(style)
     }
 
-    public static let defaultReminderTimeNote = "When “Tomorrow morning”, “Next week” and other remind and snooze "
-        + "choices come back. A day typed without a time uses it too."
-    public static let reminderWeekdaysOnlyNote = "A reminder or snooze that would come back on a Saturday or Sunday "
-        + "comes back on Monday instead. “This weekend” still means the weekend."
+    public static let defaultReminderTimeNote = "When “Tomorrow morning”, “Next week” and the other Remind me choices "
+        + "come back. A day typed without a time uses it too."
+    public static let reminderWeekdaysOnlyNote = "A reminder that would come back on a Saturday or Sunday comes back on "
+        + "Monday instead. “This weekend” still means the weekend."
+    public static let remindMeNote = "Press h on a conversation to set one. It leaves the Inbox until then. Reminders "
+        + "are Gmail labels, so they come back on your other Macs and your iPhone too."
+    public static let returnedUnreadTitle = "Mark returned conversations unread"
+    public static let returnedUnreadNote = "When a reminder brings a conversation back, or you cancel one."
 
     public static let signatureOnRepliesNote = "Replies and forwards start with your signature. New messages always do."
 
@@ -141,12 +145,9 @@ public final class GeneralSettingsModel {
     public static let zoomNote = "The size of the conversation list and of conversations on this Mac. In a conversation, "
         + "⌘+ and ⌘- change it too."
 
-    public static let snoozeNote = "Snoozed threads wake on your other Mac too, because a snooze is a label in Gmail. "
-        + "Turning this off pauses waking on this Mac only."
     public static let sendLaterNote = "Scheduled messages wait as drafts in Gmail and go out from the first Mac running "
         + "Mail after their time, or when you next open Mail (a day or more late, Mail asks first). Turning this off "
         + "stops this Mac sending them."
-    public static let remindersNote = "Reminders stay on this Mac only."
 
     public var errorMessage: String? {
         [undoSend.errorMessage, snooze.errorMessage, sendLater.errorMessage, reminders.errorMessage,

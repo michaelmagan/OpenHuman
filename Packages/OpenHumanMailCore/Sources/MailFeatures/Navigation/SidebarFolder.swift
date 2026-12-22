@@ -41,7 +41,6 @@ public struct SidebarFolder: Identifiable, Hashable, Sendable {
 
     public static let all: [SidebarFolder] = [
         SidebarFolder(.system(.starred), symbol: "star", goAction: .goStarred),
-        SidebarFolder(.system(.snoozed), symbol: "clock", goAction: .goSnoozed),
         SidebarFolder(.system(.reminders), symbol: "bell", goAction: .goReminders),
         SidebarFolder(.system(.waiting), symbol: "hourglass", goAction: .goWaiting),
         SidebarFolder(.system(.scheduled), symbol: "calendar.badge.clock", goAction: .goScheduled),
@@ -60,20 +59,31 @@ public struct SidebarFolder: Identifiable, Hashable, Sendable {
 
     public static func folder(for location: MailLocation, mutedLabel: GmailLabelID?) -> SidebarFolder? {
         switch location {
+        case .system(.snoozed): all.first { $0.place == .system(.reminders) }
         case .system(let folder): all.first { $0.place == .system(folder) }
         case .label(let id) where id == mutedLabel: all.first { $0.place == .muted }
         default: nil
         }
     }
 
+    /// The token the Snoozed list used before it became part of Reminders.
+    static let legacySnoozedToken = SystemFolder.snoozed.rawValue
+
+    // Why: Snoozed and Reminders are one list now. It stays hidden only if both old lists were hidden, so nobody
+    // loses sight of their snoozes; hiding it here writes both tokens.
     public static func hiddenTokens(_ stored: [String]) -> Set<String> {
-        Set(stored).intersection(tokens)
+        var hidden = Set(stored).intersection(tokens)
+        if !stored.contains(legacySnoozedToken) { hidden.remove(SystemFolder.reminders.rawValue) }
+        return hidden
     }
 
     // Unknown tokens are kept so a newer build's choices survive an edit here.
     public static func hiddenList(_ stored: [String], setting token: String, hidden: Bool) -> [String] {
         var next = Set(stored)
-        if hidden { next.insert(token) } else { next.remove(token) }
+        let changed = token == SystemFolder.reminders.rawValue ? [token, legacySnoozedToken] : [token]
+        for one in changed {
+            if hidden { next.insert(one) } else { next.remove(one) }
+        }
         return next.sorted()
     }
 

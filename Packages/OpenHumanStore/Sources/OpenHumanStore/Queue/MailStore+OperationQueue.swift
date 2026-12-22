@@ -504,6 +504,9 @@ extension MailStore {
         }
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
+        // Why: a cancelled trash or spam leaves its conversations where they were, which releases the scheduled replies
+        // it held, as Undo and a failure do
+        try ScheduledSendHolds.update(tids: tids, in: db)
         try failDependents(of: id, in: db)
         return removed
     }

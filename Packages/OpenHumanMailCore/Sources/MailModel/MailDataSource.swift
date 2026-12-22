@@ -14,6 +14,9 @@ public protocol MailDataSource: Sendable {
     func attachmentData(_ key: MessageKey, attachment: AttachmentInfo) async throws -> URL
     func search(_ query: String, accounts: [AccountID]?, limit: Int) -> AsyncThrowingStream<SearchResultsInfo, Error>
     func searchGmail(_ query: String, account: AccountID) async throws -> Int
+    /// Whether `search(query)` lists messages in Trash or Spam, read exactly as the search reads the query. An invalid
+    /// query opens nothing.
+    func searchPlaces(_ query: String) -> SearchPlaces
     func drafts(_ account: AccountID?, review: Bool) -> AsyncThrowingStream<[DraftSummary], Error>
     func draft(_ key: DraftKey) -> AsyncThrowingStream<DraftSummary?, Error>
     func draftSkeleton(_ input: DraftInput) async throws -> DraftFields?
@@ -76,6 +79,8 @@ extension MailDataSource {
     public func searchGmail(_ query: String, account: AccountID) async throws -> Int {
         throw MailPortError.unsupported("searchGmail")
     }
+    // Why: a source that cannot read queries must not let an action reach into Trash or Spam
+    public func searchPlaces(_ query: String) -> SearchPlaces { .none }
     public func drafts(_ account: AccountID?, review: Bool) -> AsyncThrowingStream<[DraftSummary], Error> {
         unsupportedStream("drafts")
     }

@@ -189,7 +189,8 @@ extension ComposeManager {
             return
         }
         let earliest = max(timing.now(), intent.sendAt ?? .distantPast).addingTimeInterval(60)
-        await actions.remind(thread, at: max(intent.dueAt, earliest), kind: intent.kind, host: environment.router)?.value
+        await actions.remind(thread, at: max(intent.dueAt, earliest), kind: intent.kind, host: environment.router,
+                             advancing: false)?.value
     }
 
     // Why: a draft that left Gmail elsewhere is stored as discarded even when another device or Gmail sent it, so

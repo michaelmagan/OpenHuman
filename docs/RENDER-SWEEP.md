@@ -54,12 +54,12 @@ The whole main window in a state, on the small fake corpus:
 ```swift
 extension RenderSweepTests {
     @Test(arguments: SweepTheme.lightAndDark)
-    func snoozedList(_ theme: SweepTheme) async throws {
+    func remindersList(_ theme: SweepTheme) async throws {
         let w = try await SweepWindow.make(SweepWindow.environment(), theme: theme)
         defer { w.close() }
-        w.router.go(to: .system(.snoozed))
-        try await until { w.router.list?.location == .system(.snoozed) && w.router.list?.state == .loaded }
-        try await sweepShoot(w.window, screen: "list-snoozed", theme: theme)
+        w.router.go(to: .system(.reminders))
+        try await until { w.router.list?.location == .system(.reminders) && w.router.list?.state == .loaded }
+        try await sweepShoot(w.window, screen: "list-reminders", theme: theme)
     }
 }
 ```

@@ -132,14 +132,14 @@ private final class SurfaceRecord {
     }
 
     @Test func everyRowSymbolIsAnSFSymbol() {
-        let kinds: [TimePickerModel.Row.Kind] = [.parsed(Self.now), .pickDate, .clearReminder, .wakeNow, .snoozeAgain, .someday]
+        let kinds: [TimePickerModel.Row.Kind] = [.parsed(Self.now), .pickDate, .clearReminder, .snoozeAgain, .someday]
         var symbols = kinds.map { TimePickerView.symbol($0, id: "") }
         for id in ["laterToday", "thisEvening", "tomorrowMorning", "tomorrowAfternoon", "weekend", "nextWeek", "monday",
                    "inAMonth", "inAnHour", "inTwoDays"] {
             symbols.append(TimePickerView.symbol(.preset(Self.now), id: id))
         }
         symbols += [LabelPickerModel.CheckState.on, .mixed, .off].map { LabelPickerView.checkSymbol($0) }
-        symbols += [TimePickerView.symbol(.remind), TimePickerView.symbol(.snooze), TimePickerView.symbol(.sendLater)]
+        symbols += [TimePickerView.symbol(.remind), TimePickerView.symbol(.sendLater)]
         for symbol in symbols {
             #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(symbol) is an SF Symbol here")
         }

@@ -377,6 +377,15 @@ public actor MailEngine {
         return result
     }
 
+    /// Runs a failed label, trash or untrash change again on the messages it held when it failed.
+    public func retryFailedOperation(_ id: OperationID) async throws -> ActionReceipt {
+        guard let op = try store.operation(id) else { throw StoreError.notFound("operation \(id.rawValue)") }
+        try checkMailWrite([op.accountID], what: "retry")
+        let receipt = try store.retryFailedOperation(id, origin: roleOrigin)
+        await poke([op.accountID])
+        return receipt
+    }
+
     public func createLabel(account: AccountID, name: String, applyTo: [ThreadRef]) async throws -> ActionReceipt {
         try await perform(.createLabel(account, name: name, applyTo: applyTo), origin: roleOrigin)
     }

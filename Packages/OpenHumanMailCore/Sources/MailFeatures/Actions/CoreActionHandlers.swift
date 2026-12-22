@@ -36,7 +36,7 @@ final class ShellActionHandler: ActionHandler {
                                   .toggleLabelSidebar]
         + (1...9).map(ActionID.switchToAccount)
     static let moduleIDs: [FeatureModuleID: [ActionID]] = [
-        .snooze: [.goSnoozed], .reminders: [.goReminders], .sendLater: [.goScheduled], .review: [.goReview, .reviewLeave],
+        .reminders: [.goReminders, .goSnoozed], .sendLater: [.goScheduled], .review: [.goReview, .reviewLeave],
         .mute: [.goMuted],
     ]
 

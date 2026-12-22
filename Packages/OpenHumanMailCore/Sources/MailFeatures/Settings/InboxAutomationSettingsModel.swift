@@ -140,7 +140,7 @@ public final class InboxAutomationSettingsModel {
     public static let cleanupNote = "When the inbox grows past this size, or holds old promotions, Mail asks once a day "
         + "whether to archive old conversations that need nothing from you. It never archives on its own."
     public static let autoRemindNote = "After you send mail to someone outside your own domain, Mail reminds you if nobody "
-        + "has replied. Reminders stay on this Mac."
+        + "has replied. The reminder syncs through Gmail to your other devices."
     public static let followUpNote = "Apple’s on-device model reads each message you send, on this Mac, and Mail reminds "
         + "you only when it asks a question, requests something or waits on a decision, and nobody has replied. Nothing "
         + "is sent anywhere. A date in your message can bring the reminder sooner."

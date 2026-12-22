@@ -280,31 +280,30 @@ import Testing
         await eventually { f.router.list?.row(for: key) != nil }
 
         f.router.list?.setCursor(key)
-        #expect(await f.run(.snooze))
-        #expect(f.presenter.lastKind == .snoozePicker)
+        #expect(await f.run(.remind))
+        guard case .remindPicker(let targets)? = f.presenter.shown.last else {
+            Issue.record("no remind picker")
+            return
+        }
+        #expect(targets == [key])
         let until = fixedNow.addingTimeInterval(3 * 86_400)
         f.registry.threadActions?.timeZone = TimeZone(identifier: "UTC")!
         f.registry.threadActions?.locale = Locale(identifier: "en_US_POSIX")
-        await f.registry.threadActions?.snooze([key], until: until, host: f.router)?.value
-        await eventually { f.env.notices.toasts.contains { $0.message.hasPrefix("Snoozed until ") } }
+        await f.registry.threadActions?.remind(key, at: until, kind: .ifNoReply, host: f.router)?.value
+        await eventually { f.env.notices.toasts.contains { $0.message.hasSuffix("if no reply") } }
         await eventually { f.router.list?.row(for: key) == nil }
         #expect(await f.run(.undo))
         await eventually { f.router.list?.row(for: key) != nil }
 
+        await f.registry.threadActions?.remind(key, at: until, kind: .always, host: f.router)?.value
+        await eventually { f.router.list?.row(for: key) == nil }
+        f.router.go(to: .system(.reminders))
+        await eventually { f.router.list?.row(for: key) != nil }
         f.router.list?.setCursor(key)
-        #expect(await f.run(.remind))
-        guard case .remindPicker(let thread)? = f.presenter.shown.last else {
-            Issue.record("no remind picker")
-            return
-        }
-        #expect(thread == key)
-        await f.registry.threadActions?.remind(key, at: until, kind: .ifNoReply, host: f.router)?.value
-        await eventually { f.env.notices.toasts.contains { $0.message.hasSuffix("if no reply") } }
-        await eventually { f.router.list?.row(for: key)?.reminderAt != nil }
-        #expect(f.registry.availability(.clearReminder, host: f.router) == .enabled)
-        #expect(await f.run(.clearReminder))
-        await f.toast("Reminder cleared")
-        await eventually { f.router.list?.row(for: key)?.reminderAt == nil }
+        #expect(f.registry.availability(.unsnooze, host: f.router) == .enabled)
+        #expect(await f.run(.unsnooze))
+        await f.toast("Reminder cancelled, back in Inbox")
+        await eventually { f.router.list?.row(for: key) == nil }
     }
 
     @Test func withoutAPresenterPickerActionsAreHidden() async throws {
@@ -524,6 +523,149 @@ import Testing
         #expect(inTrash(f, thread) && inTrash(f, older))
         #expect(await f.run(.undo))
         #expect(!inTrash(f, thread) && !inTrash(f, older))
+    }
+
+    @Test func unsubscribeAndTrashSweepsWhereItStartedAfterTheUserOpensDrafts() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (thread, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribeAndTrash))
+        #expect(inTrash(f, thread) && !inTrash(f, older))
+        f.router.go(to: .system(.drafts))
+        await eventually { f.router.list?.location == .system(.drafts) }
+        await endWindow(handler, window)
+        #expect(inTrash(f, older), "the sender's other mail is still swept into Trash")
+        #expect(await f.run(.undo))
+        #expect(!inTrash(f, older))
+    }
+
+    @Test func theCleanupOfferArchivesTheSendersMailWhileScheduledIsOpen() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (_, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribe))
+        await endWindow(handler, window)
+        let offer = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Unsubscribe request sent.") })
+        f.router.go(to: .system(.scheduled))
+        await eventually { f.router.list?.location == .system(.scheduled) }
+        await f.env.notices.activate(offer.id)
+        #expect(archived(f, older), "Archive all still archives")
+    }
+
+    @Test func theCleanupOfferTrashesTheSendersMailWhileDraftsIsOpen() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (thread, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribe))
+        await endWindow(handler, window)
+        let offer = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Unsubscribe request sent.") })
+        f.router.go(to: .system(.drafts))
+        await eventually { f.router.list?.location == .system(.drafts) }
+        await f.env.notices.activateSecondary(offer.id)
+        #expect(inTrash(f, thread) && inTrash(f, older), "Move to Trash trashes, it does not delete drafts")
+    }
+
+    @Test func moveToInboxFromSearchBringsBackTrashedSpamAndArchivedTogether() async throws {
+        let f = ActionFixture()
+        await f.loaded(10)
+        let keys = f.rows.prefix(3).map(\.id)
+        _ = try await f.store.apply(.markDone([keys[0]]))
+        _ = try await f.store.apply(.trash([keys[1]]))
+        _ = try await f.store.apply(.markSpam([keys[2]]))
+        f.router.go(to: .search("in:anywhere"))
+        await eventually {
+            f.router.list?.location == .search("in:anywhere") && f.router.list?.state == .loaded
+                && keys.allSatisfy { f.router.list?.row(for: $0) != nil }
+        }
+        let list = try #require(f.router.list)
+        let state = try #require(f.router.active)
+        list.attach(selection: state.selection)
+        for key in keys { list.click(key, toggling: true) }
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved 3 conversations to Inbox")
+        #expect(!inTrash(f, keys[1]) && f.store.isVisible(keys[1]), "out of Trash")
+        #expect(inInbox(f, keys[2]), "out of Spam")
+        #expect(inInbox(f, keys[0]))
+        #expect(f.env.undo?.stack.count == 1, "one undo entry")
+        #expect(await f.run(.undo))
+        #expect(inTrash(f, keys[1]))
+        #expect(!f.store.isVisible(keys[2]))
+        #expect(archived(f, keys[0]))
+    }
+
+    /// An archived conversation from bob with one more message in Trash and one in Spam, open in a search for `query`
+    func mixedConversationInSearch(_ f: ActionFixture, _ query: String) async throws
+        -> (thread: ThreadKey, trashed: MessageKey, spam: MessageKey) {
+        await f.loaded(10)
+        let bob = EmailAddress(name: "Bob", email: "bob@mixed.example")
+        let first = f.store.deliverMessage(account: AccountID(1), from: bob, subject: "Mixed", unread: false,
+                                           at: fixedNow.addingTimeInterval(60))
+        await untilObserved { f.rows.first?.subject == "Mixed" }
+        let thread = f.rows[0].id
+        let trashed = f.store.deliverMessage(account: AccountID(1), to: thread, from: bob, unread: false,
+                                             at: fixedNow.addingTimeInterval(120))
+        let spam = f.store.deliverMessage(account: AccountID(1), to: thread, from: bob, unread: false,
+                                          at: fixedNow.addingTimeInterval(180))
+        f.store.setServerLabels(of: trashed, add: [GmailLabelID("TRASH")], remove: [GmailLabelID("INBOX")])
+        f.store.setServerLabels(of: spam, add: [GmailLabelID("SPAM")], remove: [GmailLabelID("INBOX")])
+        _ = try await f.store.apply(.markDone([thread]))
+        #expect(!f.store.serverLabels(of: first).contains(GmailLabelID("INBOX")))
+        f.router.go(to: .search(query))
+        await eventually {
+            f.router.list?.location == .search(query) && f.router.list?.state == .loaded
+                && f.router.list?.row(for: thread) != nil
+        }
+        let list = try #require(f.router.list)
+        let state = try #require(f.router.active)
+        list.attach(selection: state.selection)
+        list.click(thread, toggling: true)
+        return (thread, trashed, spam)
+    }
+
+    @Test func moveToInboxFromAPlainSearchLeavesHiddenTrashAndSpamMessagesAlone() async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, "from:bob@mixed.example")
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        let trashedLabels = f.store.serverLabels(of: trashed), spamLabels = f.store.serverLabels(of: spam)
+        #expect(trashedLabels.contains(GmailLabelID("TRASH")) && !trashedLabels.contains(GmailLabelID("INBOX")),
+                "the deleted message stays in Trash")
+        #expect(spamLabels.contains(GmailLabelID("SPAM")) && !spamLabels.contains(GmailLabelID("INBOX")),
+                "the spam reply is not reported as not spam")
+    }
+
+    @Test func moveToInboxFromAnAnywhereSearchBringsTheWholeConversationBack() async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, "from:bob@mixed.example in:anywhere")
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        #expect(f.store.serverLabels(of: trashed).contains(GmailLabelID("INBOX")))
+        #expect(!f.store.serverLabels(of: trashed).contains(GmailLabelID("TRASH")))
+        #expect(!f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")))
+    }
+
+    /// `in:` inside an operator's group is that operator's value, so these searches leave Trash and Spam out
+    @Test(arguments: ["from:bob@mixed.example -label:(in:trash)", "{from:bob@mixed.example label:(in:spam in:trash)}"])
+    func moveToInboxFromASearchThatOnlyMentionsTrashAndSpamLeavesThemAlone(_ query: String) async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, query)
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        #expect(f.store.serverLabels(of: trashed).contains(GmailLabelID("TRASH")), "\(query)")
+        #expect(f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")), "\(query)")
+    }
+
+    @Test func moveToInboxFromATrashSearchLeavesTheSpamReplyInSpam() async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, "from:bob@mixed.example in:trash")
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        #expect(!f.store.serverLabels(of: trashed).contains(GmailLabelID("TRASH")))
+        #expect(f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")))
     }
 
     @Test func theCleanupOfferWithNothingLeftInTheInboxOffersOnlyTrash() async throws {

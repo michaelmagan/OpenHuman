@@ -67,7 +67,7 @@ import Testing
         let task = handler.snooze([key], until: wake, host: f.router)
         let row = try #require(list.row(for: key), "a snoozed conversation stays in All Mail")
         #expect(row.snoozedUntil == ScheduleStamp.floorToMinute(wake))
-        #expect(ThreadRowFormatting.indicators(for: row, location: list.location, now: fixedNow).contains(.snoozed))
+        #expect(ThreadRowFormatting.indicators(for: row, location: list.location, now: fixedNow).contains(.reminder))
         await task?.value
     }
 }

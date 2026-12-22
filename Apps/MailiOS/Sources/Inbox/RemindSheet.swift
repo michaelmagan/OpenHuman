@@ -10,7 +10,7 @@ struct RemindSheet: View {
 
     var body: some View {
         let now = Date()
-        let presets = TimePresets().presets(for: .snooze, now: now).filter { $0.date != nil }
+        let presets = TimePresets().presets(for: .remind, now: now).filter { $0.date != nil }
         VStack(spacing: theme.tokens.space5) {
             ZStack {
                 Text("Remind me")
