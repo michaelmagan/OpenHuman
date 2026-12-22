@@ -4,8 +4,8 @@
   "title": "The command palette and the pickers float on Liquid Glass in the Mac's own style",
   "steps": [
     "Launch with -UseFakeData, select a conversation and press Command-K; type mark, press ↓ twice, then Escape",
-    "Open Remind me… (h or ⇧H), type fri 3pm, clear it, choose Pick a date…, then press → and Escape twice",
-    "Open Snooze…, Label… (l), Move to… (v) and Keyboard shortcuts (?) one after another",
+    "Open Remind me… (h), type fri 3pm, clear it, choose Pick a date…, then press → and Escape twice",
+    "Open Label… (l), Move to… (v) and Keyboard shortcuts (?) one after another",
     "Switch Appearance between Light, Dark and Paper, then turn on Reduce Transparency in System Settings › Accessibility › Display and open the palette again"
   ],
   "deepLink": null,

@@ -169,17 +169,17 @@ import WebKit
     }
 
     @Test func aDisabledModuleHasNoKeys() async {
-        let f = await fixture(flags: FeatureFlags().with(.snooze, false))
+        let f = await fixture(flags: FeatureFlags().with(.reminders, false))
         var hints: [SequenceHint?] = []
         f.keys.onPendingHint = { hints.append($0) }
-        let snoozeKey = ActionCatalog.remindOnH ? "H" : "h"
-        #expect(f.keys.route(key(snoozeKey, code: 4, modifiers: ActionCatalog.remindOnH ? .shift : [])) != nil)
+        #expect(f.keys.route(key("H", code: 4, modifiers: .shift)) != nil)
         #expect(f.keys.route(key("g", code: 5, at: 10)) == nil)
         #expect(hints.last??.completions.contains { $0.keys == ["Z"] } == false)
         #expect(f.keys.route(key("z", code: 6, at: 10.2)) != nil)
         #expect(f.router.location == .system(.inbox))
         let on = await fixture()
-        #expect(on.keys.bindings[.list]?[.char(snoozeKey)] == .snooze)
+        #expect(on.keys.bindings[.list]?[.char("h")] == .remind)
+        #expect(on.keys.bindings[.list]?[.char("H")] == .remind, "⇧H, the old snooze key, opens the same picker")
     }
 
     @Test func commandFIsSearchInTheListAndFindInAConversation() async throws {
@@ -273,8 +273,8 @@ extension KeyboardRoutingTests {
         #expect(try action(event(20, .maskShift)) == .trash, "⇧3 is #")
         #expect(try action(event(18, .maskShift)) == .spam, "⇧1 is !")
         #expect(try action(event(44, .maskShift), .global) == .shortcutHelp, "⇧/ is ?")
-        #expect(try action(event(4, .maskShift)) == (ActionCatalog.remindOnH ? .snooze : .remind), "⇧H")
-        #expect(try action(event(4)) == (ActionCatalog.remindOnH ? .remind : .snooze), "h")
+        #expect(try action(event(4, .maskShift)) == .remind, "⇧H")
+        #expect(try action(event(4)) == .remind, "h")
         #expect(try action(event(14, .maskShift)) == .moveToInbox, "⇧E")
         #expect(try action(event(38, .maskShift)) == .extendSelectionDown, "⇧J")
         #expect(try action(event(0, .maskCommand)) == SelectAllShortcuts.commandA, "⌘A")

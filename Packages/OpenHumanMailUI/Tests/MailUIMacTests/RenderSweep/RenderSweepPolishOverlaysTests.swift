@@ -42,11 +42,6 @@ extension RenderSweepTests {
             try await until { current.currentLine != nil }
             try await sweepShoot(w.window, screen: "remind-sheet-current", theme: theme)
             overlays.dismiss()
-
-            #expect(w.router.perform(.snooze))
-            _ = try SweepOverlayFixture.timePicker(overlays)
-            try await sweepShoot(w.window, screen: "snooze-sheet", theme: theme)
-            overlays.dismiss()
         }
         do {
             let w = try await SweepWindow.make(SweepOverlayFixture.environment(), theme: theme)

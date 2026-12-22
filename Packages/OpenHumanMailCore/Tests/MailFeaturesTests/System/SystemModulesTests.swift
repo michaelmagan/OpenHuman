@@ -169,7 +169,7 @@ struct NotificationResponseTests {
         #expect(snooze.map { $0 > morning } == true)
         #expect(remind.map { $0 > morning } == true)
         let presets = TimePresets(timeZone: calendar.timeZone)
-        #expect(snooze == presets.presets(for: .snooze, now: morning).first?.date)
+        #expect(snooze == presets.presets(for: .remind, now: morning).first?.date)
         #expect(remind == presets.presets(for: .remind, now: morning).first?.date)
     }
 }

@@ -13,6 +13,8 @@ public struct RemindersModule: FeatureModule {
         registry.location(.system(.reminders), title: "Reminders",
                           chord: ActionCatalog.descriptor(.goReminders)?.defaultBindings.first)
         registry.scheduleKind(.reminder)
+        // Why: reminders set with h are Gmail labels, which the snooze scheduler brings back
+        registry.scheduleKind(.snooze)
         let settings = env.settings
         registry.onLaunch { await SuperhumanReminderImport.markRuleStart(settings: settings, now: Date()) }
     }

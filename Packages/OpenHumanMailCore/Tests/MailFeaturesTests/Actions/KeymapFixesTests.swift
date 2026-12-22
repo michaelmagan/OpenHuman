@@ -102,7 +102,7 @@ import Testing
         let returnHint = conversation.first { $0.keycaps == ["↵"] }
         #expect(returnHint?.action == (ActionCatalog.returnRepliesAll ? .replyAll : .reply), "the hint is what ↵ does")
         let list = HintBar.hints(for: .list, descriptors: ActionCatalog.all) { _ in .enabled }
-        #expect(list.first { $0.action == .remind }?.keycaps == [ActionCatalog.remindOnH ? "H" : "⇧H"])
+        #expect(list.first { $0.action == .remind }?.keycaps == ["H"])
 
         func empty(_ location: MailLocation) -> ThreadListEmptyState? {
             ThreadListEmptyState.make(location: location, locationTitle: "", state: .loaded, hasRows: false,

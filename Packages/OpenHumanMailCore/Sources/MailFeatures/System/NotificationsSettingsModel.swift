@@ -81,6 +81,18 @@ public final class NotificationsSettingsModel {
         if on { await askPermission() }
     }
 
+    public static let remindersTitle = "Reminders"
+    public static let remindersNote = "When a reminder brings a conversation back."
+
+    /// One switch for reminder notices. It covers the notices scheduled ahead for a reminder and the one posted
+    /// when a conversation comes back, which older builds kept as two settings.
+    public var reminderNotices: Bool { remindersOn && preferences.snoozeReturned }
+
+    public func setReminderNotices(_ on: Bool) async {
+        preferences.snoozeReturned = on
+        await setReminders(on)
+    }
+
     public func setSnoozeReturned(_ on: Bool) async {
         preferences.snoozeReturned = on
         if on { await askPermission() }

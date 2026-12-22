@@ -14,7 +14,6 @@ public enum ActionCatalog {
     private static let listAndReader: Set<ActionScope> = [.list, .reader]
 
     public static let returnRepliesAll = true
-    public static let remindOnH = true
 
     private static let replyReturn: KeyBinding.Modifiers = returnRepliesAll ? [.shift] : []
     private static let replyAllReturn: KeyBinding.Modifiers = returnRepliesAll ? [] : [.shift]
@@ -53,18 +52,23 @@ public enum ActionCatalog {
                          target: .threads, cliCommand: ["gmail", "thread", "modify"], keywords: ["unlabel", "untag"]),
         ActionDescriptor(.createLabel, "Create label…", category: .thread, scopes: listAndReader, changesMail: true,
                          target: .threads, cliCommand: ["gmail", "labels", "create"], keywords: ["new label", "add label"]),
-        ActionDescriptor(.snooze, "Snooze…", category: .thread, bindings: [.key(remindOnH ? "H" : "h")],
-                         scopes: listAndReader, changesMail: true, target: .threads, cliCommand: ["gmail", "snooze"],
-                         keywords: ["later", "defer", "hide until"], module: .snooze),
-        ActionDescriptor(.unsnooze, "Wake now", category: .thread, scopes: listAndReader, changesMail: true,
-                         target: .threads, cliCommand: ["gmail", "unsnooze"], keywords: ["unsnooze", "back now"],
-                         module: .snooze),
-        ActionDescriptor(.remind, "Remind me…", category: .thread, bindings: [.key(remindOnH ? "h" : "H")],
-                         scopes: listAndReader, changesMail: true, target: .focusedThread, cliCommand: ["gmail", "remind"],
-                         keywords: ["reminder", "follow up", "nudge", "if no reply"], module: .reminders),
-        ActionDescriptor(.clearReminder, "Clear reminder", category: .thread, scopes: listAndReader, changesMail: true,
-                         target: .focusedThread, cliCommand: ["gmail", "unremind"], keywords: ["remove reminder", "unremind"],
+        // Why: snooze and reminders are one feature, "Remind me"; H was the snooze key and stays as an alias of h
+        ActionDescriptor(.remind, "Remind me…", category: .thread, bindings: [.key("h"), .key("H")],
+                         scopes: listAndReader, changesMail: true, target: .threads, cliCommand: ["gmail", "remind"],
+                         keywords: ["reminder", "snooze", "later", "defer", "hide until", "follow up", "nudge",
+                                    "if no reply", "someday"],
                          module: .reminders),
+        ActionDescriptor(.unsnooze, "Cancel reminder", category: .thread, scopes: listAndReader, changesMail: true,
+                         target: .threads, cliCommand: ["gmail", "unsnooze"],
+                         keywords: ["unsnooze", "wake now", "clear reminder", "remove reminder", "unremind", "back to inbox"],
+                         module: .reminders),
+        // Older ids, kept so CLI, Shortcuts and stored keymaps still resolve; they do the same as the two above
+        ActionDescriptor(.snooze, "Remind me…", category: .thread, scopes: listAndReader, changesMail: true,
+                         target: .threads, cliCommand: ["gmail", "snooze"], appearsInPalette: false, appearsInMenu: false,
+                         module: .reminders),
+        ActionDescriptor(.clearReminder, "Cancel reminder", category: .thread, scopes: listAndReader, changesMail: true,
+                         target: .threads, cliCommand: ["gmail", "unremind"], appearsInPalette: false,
+                         appearsInMenu: false, module: .reminders),
         // Why: no menu key equivalent, so a focused composer keeps ⌘U as Underline; the key router handles it elsewhere
         ActionDescriptor(.unsubscribe, "Unsubscribe…", category: .thread, bindings: [.chord("u", .command)],
                          scopes: listAndReader, effect: .external, target: .focusedMessage,
@@ -294,10 +298,11 @@ public enum ActionCatalog {
         ActionDescriptor(.goAllMail, "Go to All mail", category: .navigation, bindings: [.sequence("g", "a")]),
         ActionDescriptor(.goReview, "Go to Review queue", category: .navigation, bindings: [.sequence("g", "r")],
                          cliCommand: ["gmail", "review", "open"], module: .review),
-        ActionDescriptor(.goSnoozed, "Go to Snoozed", category: .navigation, bindings: [.sequence("g", "z")],
-                         module: .snooze),
-        ActionDescriptor(.goReminders, "Go to Reminders", category: .navigation, bindings: [.sequence("g", "h")],
-                         module: .reminders),
+        // Why: Snoozed became part of Reminders; g z, the Snoozed key, stays as an alias of g h
+        ActionDescriptor(.goSnoozed, "Go to Reminders", category: .navigation, appearsInPalette: false,
+                         appearsInMenu: false, module: .reminders),
+        ActionDescriptor(.goReminders, "Go to Reminders", category: .navigation,
+                         bindings: [.sequence("g", "h"), .sequence("g", "z")], module: .reminders),
         ActionDescriptor(.goScheduled, "Go to Scheduled", category: .navigation, bindings: [.sequence("g", "y")],
                          module: .sendLater),
         ActionDescriptor(.goLabel, "Go to label…", category: .navigation, bindings: [.sequence("g", "l")],
@@ -428,7 +433,7 @@ public enum ActionCatalog {
     ]
 
     public static let settingsPages: [ActionDescriptor] = [
-        settingsPage("general", "General", ["preferences", "undo send", "send later", "snooze", "hint bar"]),
+        settingsPage("general", "General", ["preferences", "undo send", "send later", "remind me", "snooze", "hint bar"]),
         settingsPage("accounts", "Accounts", ["sign out", "alias", "short name", "send as", "from address"]),
         settingsPage("appearance", "Appearance", ["theme", "dark mode", "light mode", "accent", "font", "density"]),
         settingsPage("splitInbox", "Split inbox", ["splits", "tabs", "presets"]),

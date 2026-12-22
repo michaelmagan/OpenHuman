@@ -62,8 +62,8 @@ final class RecordingPrinter: ConversationPrinting {
         let row = picker.rows.first { $0.kind == .someday }
         #expect(row?.number == nil && row?.title == "Someday")
         if let row { picker.choose(row) }
-        #expect(chosen == .at(ReminderItem.someday, .ifNoReply), "the default 'Only if no reply' applies")
-        #expect(TimePickerModel(kind: .snooze, targets: [Self.thread]) { _ in }.rows.allSatisfy { $0.kind != .someday })
+        #expect(chosen == .at(ReminderItem.someday, .always), "Someday is a plain reminder")
+        #expect(TimePickerModel(kind: .sendLater, targets: [Self.thread]) { _ in }.rows.allSatisfy { $0.kind != .someday })
         let item = ReminderItem(id: "r", thread: Self.thread, subject: "s", dueAt: ReminderItem.someday, kind: .always)
         #expect(item.isSomeday)
         #expect(!ReminderItem(id: "r", thread: Self.thread, subject: "s", dueAt: fixedNow, kind: .always).isSomeday)

@@ -254,9 +254,9 @@ struct ThreadListViewTests {
         let table = controller.tableView
         #expect(controller.tableView(table, rowActionsForRow: 0, edge: .leading).map(\.title) == ["Mark done"])
         #expect(controller.tableView(table, rowActionsForRow: 0, edge: .trailing).map(\.title) == ["Trash"],
-                "Snooze is not in the catalog yet: Trash")
-        host.enabled.insert(ThreadListActionIDs.snooze)
-        #expect(controller.tableView(table, rowActionsForRow: 0, edge: .trailing).map(\.title) == ["Snooze"])
+                "Remind me is unavailable: Trash")
+        host.enabled.insert(.remind)
+        #expect(controller.tableView(table, rowActionsForRow: 0, edge: .trailing).map(\.title) == ["Remind me"])
         host.enabled = []
         #expect(controller.tableView(table, rowActionsForRow: 0, edge: .leading).isEmpty)
         #expect(controller.tableView(table, rowActionsForRow: 0, edge: .trailing).isEmpty)

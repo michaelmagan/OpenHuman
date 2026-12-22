@@ -23,8 +23,7 @@ public enum ActionPresentation: Sendable {
     case shortcutHelp
     case search
     case labelPicker(targets: [ThreadKey], mode: LabelPickerMode)
-    case snoozePicker(targets: [ThreadKey])
-    case remindPicker(thread: ThreadKey)
+    case remindPicker(targets: [ThreadKey])
     case compose(ComposeRequest)
     case openURL(URL)
     case getMeToZero(account: AccountID)
@@ -36,7 +35,6 @@ public enum ActionPresentation: Sendable {
         case .shortcutHelp: .shortcutHelp
         case .search: .search
         case .labelPicker: .labelPicker
-        case .snoozePicker: .snoozePicker
         case .remindPicker: .remindPicker
         case .compose: .compose
         case .openURL: .openURL
@@ -46,7 +44,7 @@ public enum ActionPresentation: Sendable {
     }
 
     public enum Kind: Sendable, Hashable, CaseIterable {
-        case palette, shortcutHelp, search, labelPicker, snoozePicker, remindPicker, compose, openURL, getMeToZero, askInbox
+        case palette, shortcutHelp, search, labelPicker, remindPicker, compose, openURL, getMeToZero, askInbox
     }
 }
 

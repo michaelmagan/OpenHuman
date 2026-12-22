@@ -220,7 +220,7 @@ extension State {
         if flags.contains("starred") { mailboxes.insert("starred") }
         if flags.contains("important") { mailboxes.insert("important") }
         if derived.scheduledSendAt != nil { mailboxes.insert("scheduled") }
-        if reminders[thread.key] != nil { mailboxes.insert("reminders") }
+        if reminders[thread.key] != nil || derived.snooze != nil { mailboxes.insert("reminders") }
         if derived.waitingAt != nil { mailboxes.insert("waiting") }
         let lists = thread.messages.compactMap { $0.listID?.lowercased() }
         return FakeQuery.Facts(senders: senders, recipients: recipients, subject: subject, text: text,
@@ -242,7 +242,9 @@ extension State {
         case .system(.spam): return d.spamAt
         case .system(.snoozed): return d.snooze.map { $0.wakeAt ?? epoch }
         case .system(.scheduled): return d.scheduledSendAt
-        case .system(.reminders): return reminders[d.row.id]?.dueAt
+        // Why: one Reminders list holds label reminders (snoozes) and reminders not yet moved off this device
+        case .system(.reminders):
+            return [reminders[d.row.id]?.dueAt, d.snooze.map { $0.wakeAt ?? epoch }].compactMap { $0 }.min()
         case .system(.waiting): return d.waitingAt
         case .label(let id): return d.visibleLabels.contains(id) ? d.lastAt : nil
         case .split(let id): return d.inInbox && d.split == id ? d.inboxSortAt : nil
@@ -337,7 +339,7 @@ extension State {
             if d.hasVisible { count(GmailLabelID("oh:allmail"), unread: unread) }
             if d.snooze != nil { count(GmailLabelID("oh:snoozed"), unread: unread) }
             if d.scheduledSendAt != nil { count(GmailLabelID("oh:scheduled"), unread: unread) }
-            if reminders[key] != nil { count(GmailLabelID("oh:reminders"), unread: unread) }
+            if reminders[key] != nil || d.snooze != nil { count(GmailLabelID("oh:reminders"), unread: unread) }
             if d.waitingAt != nil { count(GmailLabelID("oh:waiting"), unread: false) }
             if !d.drafts.isEmpty { count(FakeLabels.draft, unread: false) }
             if d.inInbox {

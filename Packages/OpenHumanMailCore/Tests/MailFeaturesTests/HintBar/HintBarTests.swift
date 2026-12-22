@@ -24,7 +24,7 @@ import Testing
         #expect(model.hints.map(line) == ["E Mark done", "\(Self.remindKey) Remind me", "↵ Open", "⌘K Commands"])
     }
 
-    static let remindKey = ActionCatalog.remindOnH ? "H" : "⇧H"
+    static let remindKey = "H"
 
     static let returnTitle = ActionCatalog.returnRepliesAll ? "Reply all" : "Reply"
 

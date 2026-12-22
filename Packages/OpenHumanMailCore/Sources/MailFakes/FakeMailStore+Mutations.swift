@@ -70,15 +70,19 @@ extension State {
         case .clearSnooze(let keys):
             return unsnooze(keys, now: now, wake: false)
         case .setReminder(let key, let dueAt, let kind):
+            // As in Gmail: a reminder takes the conversation out of the Inbox until it is due
             let previous = reminders[key]
             reminders[key] = FakeReminder(id: ids.nextReminder(), thread: key, dueAt: dueAt, kind: kind,
                                           anchor: threads[key]?.messages.last?.summary.id)
             invalidate([key])
-            return ([], [previous.map { .setReminder(key, dueAt: $0.dueAt, kind: $0.kind) } ?? .cancelReminder(key)])
+            let ops = labelEdit("setReminder", [key], .visible, add: [], remove: [FakeLabels.inbox])
+            return (ops, [previous.map { .setReminder(key, dueAt: $0.dueAt, kind: $0.kind) } ?? .cancelReminder(key)])
         case .cancelReminder(let key):
-            guard let previous = reminders.removeValue(forKey: key) else { return ([], []) }
+            // "Cancel reminder" moves the conversation back to the Inbox, so nothing quietly disappears
+            guard let previous = reminders.removeValue(forKey: key) else { return unsnooze([key], now: now) }
             invalidate([key])
-            return ([], [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)])
+            let ops = labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: [])
+            return (ops, [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)])
         }
     }
 
@@ -187,6 +191,12 @@ extension State {
         var undo: [MailCommand] = []
         for key in keys {
             guard let thread = threads[key] else { continue }
+            // Why: one "Cancel reminder" ends a reminder kept on this device as well as one held in labels
+            if let local = reminders.removeValue(forKey: key) {
+                invalidate([key])
+                undo.append(.setReminder(key, dueAt: local.dueAt, kind: local.kind))
+                if wake { operations += labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: []) }
+            }
             let current = snoozeLabels(key)
             guard current.marker || !current.stamps.isEmpty || !current.malformed.isEmpty else { continue }
             var remove = Set(current.stamps.keys).union(current.malformed)

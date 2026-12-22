@@ -179,8 +179,8 @@ import Testing
     }
     #expect(keys(.toggleLabelSidebar) == ["⌃⌘S", "←"])
     #expect(keys(.compose) == ["C", "⌘N"])
-    let (remindKey, snoozeKey) = ActionCatalog.remindOnH ? ("H", "⇧H") : ("⇧H", "H")
-    #expect(keys(.remind) == [remindKey] && keys(.snooze) == [snoozeKey])
+    #expect(keys(.remind) == ["H", "⇧H"] && keys(.snooze) == [], "one picker; ⇧H was snooze and opens it too")
+    #expect(keys(.goReminders) == ["G H", "G Z"] && keys(.goSnoozed) == [])
     let sidebar = try #require(ActionCatalog.descriptor(.calendarToggleSidebar))
     #expect(sidebar.scopes(of: sidebar.defaultBindings[0]) == [.list, .reader], "a bare 0 never acts in an overlay")
     let labels = try #require(ActionCatalog.descriptor(.toggleLabelSidebar))

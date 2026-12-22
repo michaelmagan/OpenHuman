@@ -41,7 +41,6 @@ public struct SidebarFolder: Identifiable, Hashable, Sendable {
 
     public static let all: [SidebarFolder] = [
         SidebarFolder(.system(.starred), symbol: "star", goAction: .goStarred),
-        SidebarFolder(.system(.snoozed), symbol: "clock", goAction: .goSnoozed),
         SidebarFolder(.system(.reminders), symbol: "bell", goAction: .goReminders),
         SidebarFolder(.system(.waiting), symbol: "hourglass", goAction: .goWaiting),
         SidebarFolder(.system(.scheduled), symbol: "calendar.badge.clock", goAction: .goScheduled),

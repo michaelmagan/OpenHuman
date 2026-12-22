@@ -181,6 +181,7 @@ struct ListPolishRow {
     var unread: Bool
     var chips: [ThreadRowChip]
     var state: State = .idle
+    var indicators: [ThreadRowIndicator] = []
 }
 
 @MainActor
@@ -204,7 +205,6 @@ struct ListPolishWindow {
         let now = Date(timeIntervalSince1970: 1_791_000_000)
         let actions: [ThreadRowView.HoverAction] = [
             .init(action: .markDone, symbol: "checkmark", title: "Mark done"),
-            .init(action: ThreadListActionIDs.snooze, symbol: "clock", title: "Snooze"),
             .init(action: .remind, symbol: "bell", title: "Remind me"),
         ]
         for (index, item) in rows.enumerated() {
@@ -225,7 +225,7 @@ struct ListPolishWindow {
                                     muted: muted)
             let checked = item.state == .checked || item.state == .cursorChecked
             cell.configure(row, texts: texts, date: style.date("Oct 8", unread: item.unread && !muted, upcoming: false),
-                           indicators: muted ? [.muted] : [], isChecked: checked, isMuted: muted)
+                           indicators: muted ? [.muted] + item.indicators : item.indicators, isChecked: checked, isMuted: muted)
             rowView.isChecked = checked
             rowView.addSubview(cell)
             root.addSubview(rowView)

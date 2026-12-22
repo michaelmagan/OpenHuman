@@ -22,9 +22,9 @@ import Testing
         Row(id: .createLabel, key: nil, cli: ["gmail", "labels", "create"], module: nil),
         Row(id: .move, key: "V", cli: nil, module: nil),
         Row(id: .unsubscribe, key: "⌘U", cli: nil, module: .unsubscribe),
-        Row(id: .snooze, key: ActionCatalog.remindOnH ? "⇧H" : "H", cli: ["gmail", "snooze"], module: .snooze),
-        Row(id: .unsnooze, key: nil, cli: ["gmail", "unsnooze"], module: .snooze),
-        Row(id: .remind, key: ActionCatalog.remindOnH ? "H" : "⇧H", cli: ["gmail", "remind"], module: .reminders),
+        Row(id: .snooze, key: nil, cli: ["gmail", "snooze"], module: .reminders),
+        Row(id: .unsnooze, key: nil, cli: ["gmail", "unsnooze"], module: .reminders),
+        Row(id: .remind, key: "H", cli: ["gmail", "remind"], module: .reminders),
         Row(id: .clearReminder, key: nil, cli: ["gmail", "unremind"], module: .reminders),
         Row(id: .goReminders, key: "G H", cli: nil, module: .reminders),
         Row(id: .goScheduled, key: "G Y", cli: nil, module: .sendLater),
@@ -56,7 +56,7 @@ import Testing
 
     @Test func theMUR1ActionListIsInThePalette() {
         let mur1: [ActionID] = [.markDone, .trash, .spam, .toggleStar, .toggleRead, .label, .removeLabel, .move,
-                                .snooze, .remind, .unsubscribe, .undo, .redo, .toggleCheck, .extendSelectionDown,
+                                .remind, .unsnooze, .unsubscribe, .undo, .redo, .toggleCheck, .extendSelectionDown,
                                 .checkAll, .alwaysImportantSender, .alwaysImportantDomain, .neverImportant,
                                 .neverImportantDomain, .removeFromSplit, .notAPitch, .explainPlacement, .search,
                                 .searchGmail, .compose,

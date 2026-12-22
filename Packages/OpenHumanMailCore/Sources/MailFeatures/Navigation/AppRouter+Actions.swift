@@ -103,7 +103,7 @@ extension AppRouter {
         case .goDone: .system(.done)
         case .goWaiting: .system(.waiting)
         case .goReview: .reviewQueue(nil)
-        case .goSnoozed: .system(.snoozed)
+        case .goSnoozed: .system(.reminders)
         case .goReminders: .system(.reminders)
         case .goScheduled: .system(.scheduled)
         default: nil

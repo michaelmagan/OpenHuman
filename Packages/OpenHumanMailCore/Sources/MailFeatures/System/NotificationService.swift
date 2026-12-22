@@ -282,10 +282,10 @@ public final class NotificationService {
         guard !threads.isEmpty, preferences.snoozeReturned else { return }
         let subject = threads.count == 1 ? await subject(of: threads[0]) : nil
         let previews = !preferences.hidePreviews
-        let title = threads.count == 1 ? "Snooze returned" : "\(threads.count) snoozed conversations are back"
+        let title = threads.count == 1 ? "Reminder" : "\(threads.count) reminders are back"
         let body = previews ? (subject ?? "") : ""
         if isAppActive() {
-            let text = threads.count == 1 ? (previews && subject != nil ? "“\(subject!)” is back in your inbox" : "A snoozed conversation is back")
+            let text = threads.count == 1 ? (previews && subject != nil ? "“\(subject!)” is back in your inbox" : "A reminder is back in your inbox")
                                            : title
             let first = threads[0]
             notices.post(text, style: .info, actionTitle: threads.count == 1 ? "Open" : nil) { [weak self] in
@@ -346,8 +346,8 @@ public final class NotificationService {
         case "markSpam": "mark as spam"
         case "markNotSpam": "mark as not spam"
         case "modifyLabels": "change labels"
-        case "snooze": "snooze"
-        case "unsnooze": "wake"
+        case "snooze": "set the reminder"
+        case "unsnooze": "cancel the reminder"
         case "sendDraft", "send_draft": "send"
         case "modify_labels": "update labels"
         case "upsert_draft": "save a draft to Gmail"
@@ -359,7 +359,7 @@ public final class NotificationService {
 
     static func schedulerName(_ kind: String) -> String? {
         switch kind {
-        case "snooze": "Snooze"
+        case "snooze": "Reminders"
         case "send_later": "Send later"
         case "reminder": "Reminders"
         default: nil
@@ -424,7 +424,7 @@ public final class NotificationService {
     }
 
     static func snoozeTime(now: Date, calendar: Calendar, defaults: TimeDefaults = TimeDefaults()) -> Date? {
-        TimePresets(timeZone: calendar.timeZone, defaults: defaults).presets(for: .snooze, now: now)
+        TimePresets(timeZone: calendar.timeZone, defaults: defaults).presets(for: .remind, now: now)
             .first { $0.date != nil }?.date
     }
 

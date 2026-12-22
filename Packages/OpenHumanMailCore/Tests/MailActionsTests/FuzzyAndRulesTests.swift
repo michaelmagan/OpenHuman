@@ -202,9 +202,8 @@ import Testing
         #expect(act.first { $0.action == .trash }?.keys == ["#", "⌫"])
         #expect(!act.contains { $0.action == .notSpam }, "palette-only actions have no line")
         #expect(act.first { $0.action == .unsubscribe }?.keys == ["⌘U"], "⌘U since the keymap fixes")
-        let filtered = sheet.filtered("snooze")
-        #expect(filtered.flatMap(\.lines).map(\.action).contains(.snooze))
-        #expect(sheet.filtered("⇧H").flatMap(\.lines).map(\.action) == [ActionCatalog.remindOnH ? .snooze : .remind])
+        #expect(!sheet.sections.flatMap(\.lines).contains { $0.action == .snooze }, "Snooze is part of Remind me")
+        #expect(sheet.filtered("⇧H").flatMap(\.lines).map(\.action) == [.remind])
         #expect(sheet.filtered("").count == 3)
     }
 }

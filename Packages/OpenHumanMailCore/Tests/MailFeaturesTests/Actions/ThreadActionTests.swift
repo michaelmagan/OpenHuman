@@ -280,31 +280,30 @@ import Testing
         await eventually { f.router.list?.row(for: key) != nil }
 
         f.router.list?.setCursor(key)
-        #expect(await f.run(.snooze))
-        #expect(f.presenter.lastKind == .snoozePicker)
+        #expect(await f.run(.remind))
+        guard case .remindPicker(let targets)? = f.presenter.shown.last else {
+            Issue.record("no remind picker")
+            return
+        }
+        #expect(targets == [key])
         let until = fixedNow.addingTimeInterval(3 * 86_400)
         f.registry.threadActions?.timeZone = TimeZone(identifier: "UTC")!
         f.registry.threadActions?.locale = Locale(identifier: "en_US_POSIX")
-        await f.registry.threadActions?.snooze([key], until: until, host: f.router)?.value
-        await eventually { f.env.notices.toasts.contains { $0.message.hasPrefix("Snoozed until ") } }
+        await f.registry.threadActions?.remind(key, at: until, kind: .ifNoReply, host: f.router)?.value
+        await eventually { f.env.notices.toasts.contains { $0.message.hasSuffix("if no reply") } }
         await eventually { f.router.list?.row(for: key) == nil }
         #expect(await f.run(.undo))
         await eventually { f.router.list?.row(for: key) != nil }
 
+        await f.registry.threadActions?.remind(key, at: until, kind: .always, host: f.router)?.value
+        await eventually { f.router.list?.row(for: key) == nil }
+        f.router.go(to: .system(.reminders))
+        await eventually { f.router.list?.row(for: key) != nil }
         f.router.list?.setCursor(key)
-        #expect(await f.run(.remind))
-        guard case .remindPicker(let thread)? = f.presenter.shown.last else {
-            Issue.record("no remind picker")
-            return
-        }
-        #expect(thread == key)
-        await f.registry.threadActions?.remind(key, at: until, kind: .ifNoReply, host: f.router)?.value
-        await eventually { f.env.notices.toasts.contains { $0.message.hasSuffix("if no reply") } }
-        await eventually { f.router.list?.row(for: key)?.reminderAt != nil }
-        #expect(f.registry.availability(.clearReminder, host: f.router) == .enabled)
-        #expect(await f.run(.clearReminder))
-        await f.toast("Reminder cleared")
-        await eventually { f.router.list?.row(for: key)?.reminderAt == nil }
+        #expect(f.registry.availability(.unsnooze, host: f.router) == .enabled)
+        #expect(await f.run(.unsnooze))
+        await f.toast("Reminder cancelled, back in Inbox")
+        await eventually { f.router.list?.row(for: key) == nil }
     }
 
     @Test func withoutAPresenterPickerActionsAreHidden() async throws {

@@ -67,9 +67,12 @@ private let labels: [Int64: LabelInfo] = [
     let soon = now.addingTimeInterval(86_400)
     let all = row(starred: true, attachments: 2, drafts: 1, reminderAt: soon, snoozedUntil: soon, pending: true)
     #expect(ThreadRowFormatting.indicators(for: all, location: .system(.inbox), now: now)
-        == [.starred, .reminder, .snoozed, .draft, .attachment, .pending])
+        == [.starred, .reminder, .draft, .attachment, .pending], "one bell for a reminder, however it was set")
     #expect(!ThreadRowFormatting.indicators(for: all, location: .system(.reminders), now: now).contains(.reminder))
-    #expect(!ThreadRowFormatting.indicators(for: all, location: .system(.snoozed), now: now).contains(.snoozed))
+    let snoozeOnly = row(snoozedUntil: soon)
+    #expect(ThreadRowFormatting.indicators(for: snoozeOnly, location: .system(.allMail), now: now) == [.reminder])
+    let past = row(snoozedUntil: now.addingTimeInterval(-60))
+    #expect(ThreadRowFormatting.indicators(for: past, location: .system(.allMail), now: now).isEmpty)
 }
 
 @Test func dateColumnShowsTheComingTimeInScheduleViews() {
@@ -104,8 +107,8 @@ private let labels: [Int64: LabelInfo] = [
     let chips = ThreadRowFormatting.chips(for: row(important: true, categories: [10], labels: [20, 21, 22], returned: true),
                                           context: context)
     #expect(chips.map(\.kind) == [.returned, .important, .category, .label, .label, .overflow])
-    #expect(chips.first?.title == "Reminder returned")
-    #expect(ThreadRowChip.reminderReturned == ThreadRowChip(kind: .returned, title: "Reminder returned"))
+    #expect(chips.first?.title == "Reminder")
+    #expect(ThreadRowChip.reminderReturned == ThreadRowChip(kind: .returned, title: "Reminder"))
     #expect(!ThreadRowFormatting.chips(for: row(important: true), context: context).contains { $0.kind == .returned })
     let starred = ThreadRowChipContext(location: .system(.starred), labels: labels)
     #expect(ThreadRowFormatting.chips(for: row(returned: true), context: starred).map(\.kind) == [.returned])
@@ -119,12 +122,15 @@ private let labels: [Int64: LabelInfo] = [
     #expect(ThreadRowFormatting.withVIPChip([], title: "VIP") == [ThreadRowChip(kind: .vip, title: "VIP")])
 }
 
-@Test func voiceOverReadsTheReturnedReminderWordForWord() {
+@Test func voiceOverSaysAReminderReturnedTheConversation() {
     let context = ThreadRowChipContext(location: .system(.inbox), labels: labels)
     let r = row(labels: [20], returned: true)
     let label = format.accessibilityLabel(r, chips: ThreadRowFormatting.chips(for: r, context: context),
                                           location: .system(.inbox), now: now)
-    #expect(label == "Unread, Dana Ruiz, Q4 budget, 1:00\u{202F}PM, Reminder returned, label Finance, Updated numbers attached")
+    #expect(label == "Unread, Dana Ruiz, Q4 budget, 1:00\u{202F}PM, returned by a reminder, label Finance, Updated numbers attached")
+    let waiting = format.accessibilityLabel(row(), chips: [.ifNoReply], location: .system(.reminders), now: now,
+                                            includeSnippet: false)
+    #expect(waiting.contains("only if no one replies"), "\(waiting)")
 }
 
 @Test func emptyStates() {
@@ -163,9 +169,10 @@ private let labels: [Int64: LabelInfo] = [
     #expect(label.contains("muted"), "\(label)")
 }
 
-@Test func snoozedRowWithoutAWakeTimeStillShowsTheClock() {
-    #expect(ThreadRowFormatting.indicators(for: row(), location: .system(.snoozed), now: now).contains(.snoozed))
-    #expect(!ThreadRowFormatting.indicators(for: row(), location: .system(.inbox), now: now).contains(.snoozed))
+@Test func theRemindersListShowsNoBellBecauseTheDateColumnHasTheDueTime() {
+    let soon = now.addingTimeInterval(86_400)
+    #expect(!ThreadRowFormatting.indicators(for: row(snoozedUntil: soon), location: .system(.reminders), now: now).contains(.reminder))
+    #expect(!ThreadRowFormatting.indicators(for: row(), location: .system(.inbox), now: now).contains(.reminder))
 }
 
 @Test func comingTimesAreUppercasedAndSpokenInNormalCase() {

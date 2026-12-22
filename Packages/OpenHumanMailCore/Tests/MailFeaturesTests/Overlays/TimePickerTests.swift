@@ -30,41 +30,36 @@ private final class Recorder {
 
 @MainActor
 @Suite struct TimePresetTests {
-    @Test func snoozePresetsOnAWednesday() {
-        let presets = TimePresets(timeZone: zone).presets(for: .snooze, now: wednesday)
-        #expect(presets.map(\.title) == ["Later today", "Tomorrow morning", "This weekend", "Next week", "In a month", "Pick a date…"])
-        #expect(presets.map(\.number) == [1, 2, 3, 4, 5, 6])
+    @Test func remindPresetsOnAWednesday() {
+        let presets = TimePresets(timeZone: zone).presets(for: .remind, now: wednesday)
+        #expect(presets.map(\.title) == ["Later today", "Tomorrow morning", "This weekend", "Next week", "Pick a date…"])
+        #expect(presets.map(\.number) == [1, 2, 3, 4, 5])
         #expect(presets[0].date == utc("2026-10-14T13:00:00Z"), "now + 3 h")
         #expect(presets[1].date == utc("2026-10-15T08:00:00Z"))
         #expect(presets[2].date == utc("2026-10-17T09:00:00Z"), "Saturday 09:00")
         #expect(presets[3].date == utc("2026-10-19T08:00:00Z"), "next Monday")
-        #expect(presets[4].date == utc("2026-11-14T08:00:00Z"))
-        #expect(presets[5].isPickDate)
+        #expect(presets[4].isPickDate)
     }
 
     @Test func laterTodayRoundsUpAndChangesWithTheHour() {
         let presets = TimePresets(timeZone: zone)
-        let afternoon = presets.presets(for: .snooze, now: utc("2026-10-14T14:20:00Z"))
+        let afternoon = presets.presets(for: .remind, now: utc("2026-10-14T14:20:00Z"))
         #expect(afternoon[0].title == "Later today" && afternoon[0].date == utc("2026-10-14T18:00:00Z"), "17:20 rounds up to 18:00")
-        let evening = presets.presets(for: .snooze, now: utc("2026-10-14T18:30:00Z"))
+        let evening = presets.presets(for: .remind, now: utc("2026-10-14T18:30:00Z"))
         #expect(evening[0].title == "This evening" && evening[0].date == utc("2026-10-14T20:00:00Z"), "hidden after 18:00, then 20:00")
-        let night = presets.presets(for: .snooze, now: utc("2026-10-14T21:00:00Z"))
+        let night = presets.presets(for: .remind, now: utc("2026-10-14T21:00:00Z"))
         #expect(night[0].title == "Tomorrow morning", "nothing left today after 20:00")
         #expect(night.map(\.number) == Array(1...night.count), "numbers follow the visible rows")
     }
 
     @Test func weekendPresetIsHiddenOnTheWeekend() {
         let saturday = utc("2026-10-17T10:00:00Z")
-        let titles = TimePresets(timeZone: zone).presets(for: .snooze, now: saturday).map(\.title)
+        let titles = TimePresets(timeZone: zone).presets(for: .remind, now: saturday).map(\.title)
         #expect(!titles.contains("This weekend"))
     }
 
-    @Test func remindAndSendLaterVariants() {
+    @Test func sendLaterVariant() {
         let presets = TimePresets(timeZone: zone)
-        let remind = presets.presets(for: .remind, now: wednesday)
-        #expect(remind.map(\.title) == ["Later today", "Tomorrow morning", "In 2 days", "Next week", "Pick a date…"])
-        #expect(remind[0].date == utc("2026-10-14T13:00:00Z"))
-        #expect(remind[2].date == utc("2026-10-16T08:00:00Z"))
         let later = presets.presets(for: .sendLater, now: wednesday)
         #expect(later.map(\.title) == ["In 1 hour", "Tomorrow morning", "Tomorrow afternoon", "Monday", "Pick a date…"])
         #expect(later[0].date == utc("2026-10-14T11:00:00Z"))
@@ -74,9 +69,9 @@ private final class Recorder {
 
     @Test func defaultTimesAreConfigurable() {
         let presets = TimePresets(timeZone: zone, defaults: TimeDefaults(morningHour: 7, weekendHour: 10))
-        let snooze = presets.presets(for: .snooze, now: wednesday)
-        #expect(snooze[1].date == utc("2026-10-15T07:00:00Z"))
-        #expect(snooze[2].date == utc("2026-10-17T10:00:00Z"))
+        let remind = presets.presets(for: .remind, now: wednesday)
+        #expect(remind[1].date == utc("2026-10-15T07:00:00Z"))
+        #expect(remind[2].date == utc("2026-10-17T10:00:00Z"))
     }
 
     @Test func daylightSavingGapAndOverlap() {
@@ -119,7 +114,7 @@ private final class Recorder {
             ("next week", "2026-10-19T08:00:00Z"),
         ]
         for (text, expected) in cases {
-            let model = picker(.snooze)
+            let model = picker(.remind)
             model.text = text
             guard case .parsed(let date)? = model.rows.first?.kind else {
                 Issue.record("\(text): no parsed row")
@@ -132,13 +127,13 @@ private final class Recorder {
     }
 
     @Test func parsedRowShowsTheTimeInTheUsersZone() {
-        let model = picker(.snooze, zone: newYork)
+        let model = picker(.remind, zone: newYork)
         model.text = "fri 3pm"
         #expect(plain(model.rows.first?.title) == "Fri, Oct 16 at 3:00 PM")
     }
 
     @Test func unparseableAndPastTextOffersAHint() {
-        let model = picker(.snooze)
+        let model = picker(.remind)
         model.text = "whenever"
         #expect(model.hint == TimePickerModel.couldntReadHint(model.text))
         #expect(!model.rows.contains { if case .parsed = $0.kind { true } else { false } })
@@ -151,7 +146,7 @@ private final class Recorder {
 
     @Test func enterChoosesTheCursorRowAndOnlyOnce() {
         let out = Recorder()
-        let model = picker(.snooze, out)
+        let model = picker(.remind, out)
         model.text = "fri 3pm"
         model.confirm()
         model.confirm()
@@ -161,13 +156,13 @@ private final class Recorder {
 
     @Test func numberKeysChooseWhileTheFieldIsEmpty() {
         let out = Recorder()
-        let model = picker(.snooze, out)
+        let model = picker(.remind, out)
         model.text = "x"
         #expect(!model.chooseNumber(2), "with text in the field a digit is typing")
         model.text = ""
         #expect(model.chooseNumber(2))
         #expect(out.values == [.at(utc("2026-10-15T08:00:00Z"), .always)])
-        let other = picker(.snooze, Recorder())
+        let other = picker(.remind, Recorder())
         #expect(!other.chooseNumber(9), "no such preset")
     }
 
@@ -183,11 +178,12 @@ private final class Recorder {
         let out = Recorder()
         let model = picker(.remind, out)
         #expect(model.title == "Remind me…")
-        #expect(model.footer == "Reminders stay on this Mac.")
-        #expect(model.rows.map(\.title) == ["Later today", "Tomorrow morning", "In 2 days", "Next week", "Pick a date…", "Someday"])
+        #expect(model.footer == "Leaves your Inbox until then. Syncs through Gmail to your other devices.")
+        #expect(model.rows.map(\.title) == ["Later today", "Tomorrow morning", "This weekend", "Next week", "Pick a date…", "Someday"])
+        #expect(!model.onlyIfNoReply, "a plain reminder unless the box is ticked")
         model.onlyIfNoReply = true
         model.chooseNumber(3)
-        #expect(out.values == [.at(utc("2026-10-16T08:00:00Z"), .ifNoReply)])
+        #expect(out.values == [.at(utc("2026-10-17T09:00:00Z"), .ifNoReply)])
     }
 
     @Test func anExistingReminderIsShownFromTheCacheAndCanBeCleared() {
@@ -197,38 +193,56 @@ private final class Recorder {
         model.apply(snooze: nil, reminder: item)
         #expect(plain(model.currentLine) == "Current: Tue, Oct 20 at 9:00 AM (if no reply)")
         #expect(model.onlyIfNoReply, "the checkbox starts as the current reminder's")
-        #expect(model.rows.last?.title == "Clear reminder")
+        #expect(model.rows.last?.title == "Cancel reminder" && model.rows.last?.detail == "Back to Inbox")
         model.choose(model.rows.last!)
         #expect(out.values == [.clearReminder])
     }
 
-    @Test func aSnoozedThreadShowsItsCurrentTimeAndStillOffersPresets() {
-        let model = picker(.snooze)
-        model.apply(snooze: .until(utc("2026-10-16T09:00:00Z"), stampCount: 1), reminder: nil)
-        #expect(plain(model.currentLine) == "Snoozed until Fri, Oct 16 at 9:00 AM")
-        #expect(model.rows.count == 6)
+    @Test func somedayIsAlwaysAPlainReminder() {
+        let out = Recorder()
+        let model = picker(.remind, out)
+        model.onlyIfNoReply = true
+        model.choose(model.rows.first { $0.kind == .someday }!)
+        #expect(out.values == [.at(ReminderItem.someday, .always)])
     }
 
-    @Test func aMalformedSnoozeOffersWakeNowOrSnoozeAgain() {
+    @Test func severalConversationsGetPlainRemindersOnly() {
+        let other = ThreadKey(account: AccountID(1), rowID: 2, gmailThreadID: GmailThreadID("t2"))
+        let several = TimePickerModel(kind: .remind, targets: [thread, other], presets: TimePresets(timeZone: zone),
+                                      locale: english, now: { wednesday }, perform: { _ in })
+        #expect(!several.offersOnlyIfNoReply)
+        let item = ReminderItem(id: "r1", thread: thread, subject: "s", dueAt: utc("2026-10-20T09:00:00Z"), kind: .ifNoReply)
+        several.apply(snooze: nil, reminder: item)
+        #expect(!several.onlyIfNoReply)
+    }
+
+    @Test func aLabelReminderShowsItsCurrentTimeAndStillOffersPresets() {
+        let model = picker(.remind)
+        model.apply(snooze: .until(utc("2026-10-16T09:00:00Z"), stampCount: 1), reminder: nil)
+        #expect(plain(model.currentLine) == "Current: Fri, Oct 16 at 9:00 AM")
+        #expect(model.rows.count == 7 && model.rows.last?.title == "Cancel reminder")
+    }
+
+    @Test func aMalformedReminderOffersCancelOrANewTime() {
         let out = Recorder()
-        let model = picker(.snooze, out)
+        let model = picker(.remind, out)
         model.apply(snooze: .wakeTimeUnknown, reminder: nil)
-        #expect(model.currentLine == "Wake time unknown")
-        #expect(model.rows.map(\.title) == ["Wake now", "Snooze again…"])
+        #expect(model.currentLine == "Current: time unknown")
+        #expect(model.rows.map(\.title) == ["Cancel reminder", "Pick a new time…"])
         model.moveCursor(by: 1)
         model.confirm()
-        #expect(model.rows.count == 6 && !model.isClosed, "Snooze again shows the presets")
+        #expect(model.rows.count == 7 && !model.isClosed, "a new time shows the presets")
         #expect(out.values.isEmpty)
-        let wake = picker(.snooze, out)
-        wake.apply(snooze: .wakeTimeUnknown, reminder: nil)
-        wake.confirm()
-        #expect(out.values == [.wakeNow])
+        let cancel = picker(.remind, out)
+        cancel.apply(snooze: .wakeTimeUnknown, reminder: nil)
+        cancel.confirm()
+        #expect(out.values == [.clearReminder])
     }
 
     @Test func pickADateUsesTheGridAndATimeField() throws {
         let out = Recorder()
-        let model = picker(.snooze, out)
-        model.chooseNumber(6)
+        let model = picker(.remind, out)
+        model.chooseNumber(5)
         #expect(model.datePick != nil && !model.isClosed)
         #expect(model.datePick?.day == utc("2026-10-15T00:00:00Z"), "starts on tomorrow")
         model.moveDay(by: 7)
@@ -240,7 +254,7 @@ private final class Recorder {
     }
 
     @Test func pickADateRejectsBadAndPastTimes() {
-        let model = picker(.snooze, Recorder())
+        let model = picker(.remind, Recorder())
         model.openDatePick()
         model.setTimeText("later")
         #expect(model.resolveDatePick() == nil && model.datePickError != nil)
@@ -252,7 +266,7 @@ private final class Recorder {
     }
 
     @Test func nothingIsKeptByThePickerItself() async {
-        let a = picker(.snooze), b = picker(.snooze)
+        let a = picker(.remind), b = picker(.remind)
         a.apply(snooze: .until(utc("2026-10-16T09:00:00Z"), stampCount: 1), reminder: nil)
         #expect(b.currentLine == nil)
     }
@@ -271,13 +285,10 @@ private final class Recorder {
     }
 
     @Test(arguments: [0, 7, 8, 12, 15, 17, 18, 19, 20, 21, 23])
-    func remindAndSnoozeAgreeOnTheFirstRow(hour: Int) {
+    func theFirstRowFollowsTheHour(hour: Int) {
         let presets = TimePresets(timeZone: zone)
         let remind = presets.presets(for: .remind, now: at(hour, 10))
-        let snooze = presets.presets(for: .snooze, now: at(hour, 10))
         let r = remind.first { $0.id == "laterToday" || $0.id == "thisEvening" }
-        let s = snooze.first { $0.id == "laterToday" || $0.id == "thisEvening" }
-        #expect(r == s, "hour \(hour)")
         if hour < 18 { #expect(r?.title == "Later today") }
         else if hour < 20 { #expect(r?.title == "This evening" && r?.date == at(20)) }
         else { #expect(r == nil && remind[0].title == "Tomorrow morning", "nothing left today at \(hour):10") }
@@ -325,7 +336,7 @@ private final class Recorder {
     }
 
     @Test func theCheckboxLabelIsTheOnlyIfNoReplyText() {
-        #expect(TimePickerModel.onlyIfNoReplyLabel == "Only if no reply")
+        #expect(TimePickerModel.onlyIfNoReplyLabel == "Only if no one replies")
         #expect(picker(.remind).offersOnlyIfNoReply)
     }
 }

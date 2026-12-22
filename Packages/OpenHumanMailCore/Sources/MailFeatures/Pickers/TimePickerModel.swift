@@ -5,8 +5,8 @@ import OpenHumanCore
 
 public enum TimeChoice: Sendable, Hashable {
     case at(Date, ReminderKind)
+    /// "Cancel reminder": ends the reminder and moves the conversation back to the Inbox.
     case clearReminder
-    case wakeNow
 }
 
 public enum TimePickerCurrent: Sendable, Hashable {
@@ -24,7 +24,6 @@ public final class TimePickerModel {
             case preset(Date)
             case pickDate
             case clearReminder
-            case wakeNow
             case snoozeAgain
             case someday
         }
@@ -45,7 +44,10 @@ public final class TimePickerModel {
     public static let hintExamples = ["tomorrow 9am", "fri 3pm", "in 3 days", "later today", "dec 1", "today 5pm"]
     public static let unparseableHint = "Try “tomorrow 9am”, “in 3 days” or “later today”"
     public static func couldntReadHint(_ typed: String) -> String { "Couldn’t read “\(typed)” — try “today 5pm”" }
-    public static let onlyIfNoReplyLabel = "Only if no reply"
+    public static let onlyIfNoReplyLabel = "Only if no one replies"
+    public static let onlyIfNoReplySomedayNote = "Someday comes back only when someone replies"
+    public static let cancelTitle = "Cancel reminder"
+    public static let cancelDetail = "Back to Inbox"
     public static let laterTodayMovedNote = "Nothing left today"
     public static let pastHint = "That time has passed"
 
@@ -58,7 +60,10 @@ public final class TimePickerModel {
     }
     public var onlyIfNoReply = false
 
-    public var offersOnlyIfNoReply: Bool { kind == .remind || (kind == .sendLater && !targets.isEmpty) }
+    // Why: the condition is checked against one conversation's newest message, so it is offered for one at a time
+    public var offersOnlyIfNoReply: Bool {
+        kind == .remind ? targets.count <= 1 : (kind == .sendLater && !targets.isEmpty)
+    }
 
     private var chosenKind: ReminderKind { offersOnlyIfNoReply && onlyIfNoReply ? .ifNoReply : .always }
     public private(set) var rows: [Row] = []
@@ -86,7 +91,6 @@ public final class TimePickerModel {
         self.firstWeekday = firstWeekday
         self.now = now
         self.onChoose = perform
-        onlyIfNoReply = kind == .remind
         refresh()
     }
 
@@ -97,8 +101,8 @@ public final class TimePickerModel {
     public var currentLine: String? {
         switch current {
         case .none: nil
-        case .snoozedUntil(let date): "Snoozed until \(format(date))"
-        case .wakeTimeUnknown: "Wake time unknown"
+        case .snoozedUntil(let date): "Current: \(ReminderItem.isSomeday(date) ? "Someday" : format(date))"
+        case .wakeTimeUnknown: "Current: time unknown"
         case .reminder(let date, let kind):
             "Current: \(ReminderItem.isSomeday(date) ? "Someday" : format(date))" + (kind == .ifNoReply ? " (if no reply)" : "")
         }
@@ -118,18 +122,16 @@ public final class TimePickerModel {
 
     public func apply(snooze: SnoozeState?, reminder: ReminderItem?) {
         switch kind {
-        case .snooze:
-            switch snooze {
-            case .until(let date, _)?: current = .snoozedUntil(date)
-            case .wakeTimeUnknown?: current = .wakeTimeUnknown
-            case nil: current = .none
-            }
         case .remind:
             if let reminder {
                 current = .reminder(reminder.dueAt, reminder.kind)
-                onlyIfNoReply = reminder.kind == .ifNoReply
+                onlyIfNoReply = reminder.kind == .ifNoReply && offersOnlyIfNoReply
             } else {
-                current = .none
+                switch snooze {
+                case .until(let date, _)?: current = .snoozedUntil(date)
+                case .wakeTimeUnknown?: current = .wakeTimeUnknown
+                case nil: current = .none
+                }
             }
         case .sendLater:
             current = .none
@@ -139,13 +141,16 @@ public final class TimePickerModel {
 
     public var isWakeTimeUnknown: Bool { current == .wakeTimeUnknown && !snoozeAgainChosen }
 
+    public var hasCurrent: Bool { current != .none }
+
     private func refresh() {
         let nowDate = now()
         var result: [Row] = []
         hint = nil
         if isWakeTimeUnknown {
-            result = [Row(id: "wakeNow", kind: .wakeNow, title: "Wake now", detail: nil, number: nil),
-                      Row(id: "snoozeAgain", kind: .snoozeAgain, title: "Snooze again…", detail: nil, number: nil)]
+            result = [Row(id: "clearReminder", kind: .clearReminder, title: Self.cancelTitle, detail: Self.cancelDetail,
+                          number: nil),
+                      Row(id: "snoozeAgain", kind: .snoozeAgain, title: "Pick a new time…", detail: nil, number: nil)]
         } else {
             let typed = text.trimmingCharacters(in: .whitespaces)
             if !typed.isEmpty {
@@ -174,8 +179,9 @@ public final class TimePickerModel {
             if kind == .remind {
                 result.append(Row(id: "someday", kind: .someday, title: "Someday", detail: "No date", number: nil))
             }
-            if kind == .remind, case .reminder = current {
-                result.append(Row(id: "clearReminder", kind: .clearReminder, title: "Clear reminder", detail: nil, number: nil))
+            if kind == .remind, hasCurrent {
+                result.append(Row(id: "clearReminder", kind: .clearReminder, title: Self.cancelTitle,
+                                  detail: Self.cancelDetail, number: nil))
             }
         }
         rows = result
@@ -210,13 +216,12 @@ public final class TimePickerModel {
             openDatePick()
         case .clearReminder:
             finish(.clearReminder)
-        case .wakeNow:
-            finish(.wakeNow)
         case .snoozeAgain:
             snoozeAgainChosen = true
             refresh()
         case .someday:
-            finish(.at(ReminderItem.someday, onlyIfNoReply ? .ifNoReply : .always))
+            // Why: "only if no one replies" would hide it until a reply and then drop it, which is Someday already
+            finish(.at(ReminderItem.someday, .always))
         }
     }
 
