@@ -251,8 +251,8 @@ extension MailStore {
             if try ScheduledSendHolds.refusesScheduledSend(id, in: db) {
                 throw StoreError.conflict("its conversation is in Trash or Spam, or was deleted")
             }
-            try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
-                                   due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)
+            return try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
+                                          due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)
         }
     }
 
