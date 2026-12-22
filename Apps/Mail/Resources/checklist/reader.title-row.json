@@ -8,7 +8,7 @@
     "Open a conversation with a long subject"
   ],
   "deepLink": null,
-  "expected": "The subject is 22 pt semibold with 'N messages · names' and labels in 12 pt grey under it; no buttons beside or under the subject. The toolbar holds Done, Remind, Label and Trash, then the up and down arrows (K, J) and ⋯ with Reply, Star, Snooze, Move, Mute and Print. With AI on the summary still ends 16 pt above the first message. A long subject wraps across the column.",
+  "expected": "The subject is 22 pt semibold with 'N messages · names' and labels in 12 pt grey under it; no buttons beside or under the subject. The toolbar holds Done, Remind, Label and Trash, then the up and down arrows (K, J) and ⋯ with Reply, Star, Move, Mute and Print. With AI on the summary still ends 16 pt above the first message. A long subject wraps across the column.",
   "requires": "fake",
   "addedIn": "2026-10-14"
 }

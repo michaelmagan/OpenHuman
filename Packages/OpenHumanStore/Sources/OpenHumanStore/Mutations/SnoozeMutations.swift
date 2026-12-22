@@ -186,6 +186,11 @@ enum SnoozeMutations {
         return ActionReceipt(operationIDs: ops, undo: undo, exactUndo: fresh && !anyInInbox ? .clearSnooze(acted) : nil)
     }
 
+    static func isMalformed(_ name: String) -> Bool {
+        if case .malformed = ScheduleLabel.parse(name) { return true }
+        return false
+    }
+
     /// The action that sets these reminders back. A condition only travels on a single thread's reminder action.
     static func restore(_ refs: [ThreadRef], wakeAt: Int64, condition: ScheduleLabel.Condition) -> MailAction? {
         let due = MailStore.storeDate(millis: wakeAt)
@@ -201,6 +206,7 @@ enum SnoozeMutations {
         var previous: [Previous] = []
         var acted: [ThreadRef] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
+        var exact = ExactUndo()
         let markUnread = toInbox ? try MailStore.snoozeMarkUnread(in: db) : false
         let now = nowMillis()
 
@@ -216,6 +222,9 @@ enum SnoozeMutations {
                 acted.append(s.ref)
                 previous.append(s.cache)
             }
+            // Why: a local reminder not yet moved to labels has nothing in Gmail for a cancelled op to bring back; undo
+            // puts it back as the label reminder it migrates to
+            let before = try namesBefore(states, index: index, account: a, in: db)
             let stateTids = states.map(\.ref.rowID.rawValue)
             try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
             // Why: a queued return already brings the thread back to the Inbox, as this change does
@@ -238,6 +247,13 @@ enum SnoozeMutations {
             }
             let add = !toInbox ? [] : markUnread ? ["INBOX", "UNREAD"] : ["INBOX"]
             let targets = states.flatMap(\.targets)
+            let current = try undoNames(targets, index: index, account: a, in: db)
+            let removed = Set(remove.compactMap { index.name(of: $0) })
+            for t in targets {
+                var after = (current[t.mid] ?? []).subtracting(removed)
+                if toInbox { after.insert("INBOX") }
+                exact.note(account, t.gmailID, before: before[t.mid] ?? [], after: after)
+            }
             let labelled = targets.contains { !$0.labels.isDisjoint(with: remove) }
             guard labelled || !states.allSatisfy({ $0.inInbox || !toInbox }) else {
                 for t in targets { tids.insert(t.tid) }
@@ -253,6 +269,13 @@ enum SnoozeMutations {
         try ThreadAggregator.refresh(tids: tids, in: db)
         guard !acted.isEmpty else { return ActionReceipt(operationIDs: []) }
         let undo = Previous.common(previous).flatMap { restore(acted, wakeAt: $0.wakeAt, condition: $0.condition) }
+        // Why: one restore action cannot carry several if-no-reply reminders or mixed conditions; the exact edits can.
+        // An unreadable stamp is never put back.
+        let edits = exact.edits.filter { !$0.add.contains { isMalformed($0.rawValue) } }
+        if validEdits(edits) {
+            return ActionReceipt(operationIDs: ops, undo: undo ?? tag(acted, labels: edits.flatMap(\.add)),
+                                 exactUndo: .modifyMessages(edits))
+        }
         if ops.isEmpty && undo == nil { return ActionReceipt(operationIDs: []) }
         return ActionReceipt(operationIDs: ops, undo: undo)
     }

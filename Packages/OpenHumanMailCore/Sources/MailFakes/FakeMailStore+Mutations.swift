@@ -70,15 +70,35 @@ extension State {
         case .clearSnooze(let keys):
             return unsnooze(keys, now: now, wake: false)
         case .setReminder(let key, let dueAt, let kind):
+            // As in Gmail: a reminder takes the conversation out of the Inbox until it is due
             let previous = reminders[key]
+            // As in the store: the new reminder replaces a label reminder, so the thread keeps one reminder
+            let current = snoozeLabels(key)
+            var remove = Set(current.stamps.keys).union(current.malformed).union([FakeLabels.inbox])
+            if current.marker, let marker = accounts[key.account]?.label(named: OHGmailLabels.snoozed)?.labelID {
+                remove.insert(marker)
+            }
             reminders[key] = FakeReminder(id: ids.nextReminder(), thread: key, dueAt: dueAt, kind: kind,
                                           anchor: threads[key]?.messages.last?.summary.id)
             invalidate([key])
-            return ([], [previous.map { .setReminder(key, dueAt: $0.dueAt, kind: $0.kind) } ?? .cancelReminder(key)])
+            let leaves = changes([key], .visible, add: [], remove: remove)
+            let ops = leaves ? labelEdit("setReminder", [key], .visible, add: [], remove: remove) : []
+            let undo: [MailCommand]
+            if let previous {
+                undo = [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)]
+            } else if let stamp = current.stamps.values.min() {
+                undo = [.clearSnooze([key]), .snooze([key], until: stamp)]
+            } else {
+                undo = [.cancelReminder(key)]
+            }
+            return (ops, undo)
         case .cancelReminder(let key):
-            guard let previous = reminders.removeValue(forKey: key) else { return ([], []) }
+            // "Cancel reminder" moves the conversation back to the Inbox, so nothing quietly disappears
+            guard let previous = reminders.removeValue(forKey: key) else { return unsnooze([key], now: now) }
             invalidate([key])
-            return ([], [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)])
+            let returns = changes([key], .visible, add: [FakeLabels.inbox], remove: [])
+            let ops = returns ? labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: []) : []
+            return (ops, [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)])
         }
     }
 
@@ -166,12 +186,18 @@ extension State {
             let marker = ensureLabel(OHGmailLabels.snoozed, account: key.account)
             let stamp = ensureLabel(stampName, account: key.account)
             let fresh = current.stamps.isEmpty && current.malformed.isEmpty && !current.marker
-            if !fresh, Set(current.stamps.keys) == [stamp], current.malformed.isEmpty, current.marker { continue }
+            if !fresh, Set(current.stamps.keys) == [stamp], current.malformed.isEmpty, current.marker,
+               reminders[key] == nil { continue }
+            // As in the store: a reminder replaces one kept on this device; undo brings that one back
+            let local = reminders.removeValue(forKey: key)
+            if local != nil { invalidate([key]) }
             let remove = fresh ? [FakeLabels.inbox] : Set(current.stamps.keys).union(current.malformed).subtracting([stamp])
             var edits: [MessageKey: FakeOperation.Edit] = [:]
             for view in visible { edits[view.summary.id] = FakeOperation.Edit(add: [marker, stamp], remove: remove) }
             if let id = enqueue("snooze", account: key.account, threads: [key], edits: edits) { operations.append(id) }
-            if fresh {
+            if let local {
+                undo.append(.setReminder(key, dueAt: local.dueAt, kind: local.kind))
+            } else if fresh {
                 let inInbox = visible.contains { $0.labels.contains(FakeLabels.inbox) }
                 undo.append(inInbox ? .unsnooze([key]) : .clearSnooze([key]))
             } else if let previous = current.stamps.values.min() {
@@ -188,7 +214,17 @@ extension State {
         for key in keys {
             guard let thread = threads[key] else { continue }
             let current = snoozeLabels(key)
-            guard current.marker || !current.stamps.isEmpty || !current.malformed.isEmpty else { continue }
+            let labelled = current.marker || !current.stamps.isEmpty || !current.malformed.isEmpty
+            // Why: one "Cancel reminder" ends a reminder kept on this device as well as one held in labels
+            if let local = reminders.removeValue(forKey: key) {
+                invalidate([key])
+                undo.append(.setReminder(key, dueAt: local.dueAt, kind: local.kind))
+                // The label edit below returns a labelled thread; only a move the Inbox doesn't have yet is queued
+                if wake, !labelled, changes([key], .visible, add: [FakeLabels.inbox], remove: []) {
+                    operations += labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: [])
+                }
+            }
+            guard labelled else { continue }
             var remove = Set(current.stamps.keys).union(current.malformed)
             if let marker = accounts[key.account]?.label(named: OHGmailLabels.snoozed)?.labelID { remove.insert(marker) }
             let visible = views(thread).filter { FakeAggregator.isVisible($0.labels) }
@@ -246,7 +282,27 @@ extension State {
             return try perform(receipt.undo, now: now)
         }
         guard cancelled > 0 else { return nil }
+        // Why: cancelling the pending label edits does not reach reminders kept in local state, so put those back too.
+        // The store does the same: it brings a retired local reminder back as the label reminder it migrates to
+        restoreReminders(receipt.undo)
         return FakeReceipt(operations: [], undo: receipt.redo, redo: receipt.undo)
+    }
+
+    mutating func restoreReminders(_ commands: [MailCommand]) {
+        for command in commands {
+            switch command {
+            case .setReminder(let key, let dueAt, let kind):
+                reminders[key] = FakeReminder(id: ids.nextReminder(), thread: key, dueAt: dueAt, kind: kind,
+                                              anchor: threads[key]?.messages.last?.summary.id)
+                invalidate([key])
+            case .cancelReminder(let key):
+                if reminders.removeValue(forKey: key) != nil { invalidate([key]) }
+            case .clearSnooze(let keys):
+                for key in keys where reminders.removeValue(forKey: key) != nil { invalidate([key]) }
+            default:
+                continue
+            }
+        }
     }
 
     func canReachGmail(_ account: AccountID) -> Bool {

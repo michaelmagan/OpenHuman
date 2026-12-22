@@ -179,7 +179,7 @@ public final class WritingToolsSettingsModel {
 public final class AppIntentsSettingsModel {
     public static let subjectsNote = "Shortcuts can pass what Mail returns to other apps and actions. With this off, results "
         + "name the sender and date only. Message text is never shared."
-    public static let changesNote = "Mark done, snooze and remind me only. Sending, trashing and unsubscribing are never "
+    public static let changesNote = "Mark done and remind me only. Sending, trashing and unsubscribing are never "
         + "available to Shortcuts."
     public static let unconfirmedNote = "Whether Shortcuts lists actions from a build that is not notarized is not confirmed "
         + "yet. If Mail is missing from Shortcuts, that is the first thing to check. Whether Siri or Apple Intelligence "

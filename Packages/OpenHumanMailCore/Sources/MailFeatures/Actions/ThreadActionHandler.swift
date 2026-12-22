@@ -10,7 +10,7 @@ public final class ThreadActionHandler: ActionHandler {
                                              .extendSelectionDown, .extendSelectionUp, .checkAll, .clearChecks,
                                              .removeLabelAndDone, .checkFromHere]
     public static let moduleIDs: [FeatureModuleID: [ActionID]] = [
-        .snooze: [.snooze, .unsnooze], .reminders: [.remind, .clearReminder],
+        .reminders: [.remind, .unsnooze, .snooze, .clearReminder],
         .unsubscribe: [.unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash],
         .mute: [.toggleMute],
     ]
@@ -40,8 +40,7 @@ public final class ThreadActionHandler: ActionHandler {
     public func availability(of id: ActionID, in context: ActionContext, host: (any ActionHost)?) -> ActionAvailability {
         switch id {
         case .label, .move, .createLabel: canPresent(.labelPicker)
-        case .snooze: canPresent(.snoozePicker)
-        case .remind: canPresent(.remindPicker)
+        case .snooze, .remind: canPresent(.remindPicker)
         case .unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash: canPresent(.openURL)
         case .toggleCheck, .extendSelectionDown, .extendSelectionUp, .checkAll, .clearChecks, .checkFromHere:
             (host as? AppRouter)?.active?.list == nil ? .hidden : .enabled
@@ -56,6 +55,7 @@ public final class ThreadActionHandler: ActionHandler {
         let n = targets.count
         switch request.id {
         case .markDone:
+            if c.location?.isRemindersList == true { return doneWithReminders(targets, request) }
             return apply(.markDone(targets), request, title: Titles.markDone(n), advances: true)
         case .moveToInbox:
             let command: MailCommand = switch c.location {
@@ -98,22 +98,15 @@ public final class ThreadActionHandler: ActionHandler {
             let name = labelName(label, account: c.account, router: request.router)
             return apply(.modifyLabels(targets, add: [], remove: [label, GmailLabelID("INBOX")]), request,
                          title: Titles.removedLabelAndDone(name), advances: true)
-        case .unsnooze:
-            return apply(.unsnooze(targets), request, title: Titles.movedToInbox(n),
-                         advances: c.location == .system(.snoozed))
-        case .clearReminder:
-            guard let thread = c.focusedThread else { return .notHandled }
-            return apply(.cancelReminder(thread), request, title: "Reminder cleared",
+        case .unsnooze, .clearReminder:
+            return apply(.unsnooze(targets), request, title: Titles.reminderCancelled(n),
                          advances: c.location == .system(.reminders))
         case .label, .createLabel:
             return present(.labelPicker(targets: targets, mode: .label))
         case .move:
             return present(.labelPicker(targets: targets, mode: .move))
-        case .snooze:
-            return present(.snoozePicker(targets: targets))
-        case .remind:
-            guard let thread = c.focusedThread else { return .notHandled }
-            return present(.remindPicker(thread: thread))
+        case .snooze, .remind:
+            return present(.remindPicker(targets: targets))
         case .unsubscribe:
             return startUnsubscribe(request)
         case .unsubscribeAndDone:
@@ -129,21 +122,61 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
+    /// Done in Reminders drops the reminder and leaves the conversation archived. Reminders are ended in groups of
+    /// one due time, so each group keeps its undo.
+    private func doneWithReminders(_ targets: [ThreadKey], _ request: ActionRequest) -> ActionPerformance {
+        let router = request.router
+        let list = (router?.accounts.first { $0.id == request.context.account } ?? router?.active)?.list
+        var byDue: [Date: [ThreadKey]] = [:]
+        var order: [Date] = []
+        var single: [[ThreadKey]] = []
+        for key in targets {
+            guard let row = list?.row(for: key), let due = row.reminderAt ?? row.snoozedUntil else {
+                single.append([key])
+                continue
+            }
+            if byDue[due] == nil { order.append(due) }
+            byDue[due, default: []].append(key)
+        }
+        let groups = order.compactMap { byDue[$0] } + single
+        let steps = MailSteps.muting(endingSnoozes: groups) { [try await $0.apply(.markDone(targets))] }
+        return apply(.clearSnooze(targets), request, title: Titles.markDone(targets.count), advances: true,
+                     failure: Titles.failure(.markDone(targets)), steps: steps)
+    }
+
+    /// A plain reminder on several conversations at once. Each one leaves the Inbox until `date`.
     @discardableResult
-    public func snooze(_ targets: [ThreadKey], until date: Date, host: (any ActionHost)?,
+    public func remind(_ targets: [ThreadKey], at date: Date, host: (any ActionHost)?,
                        source: ActionSource = .palette) -> Task<Void, Never>? {
         guard !targets.isEmpty else { return nil }
-        let request = callbackRequest(.snooze, targets: targets, host: host, source: source)
-        return task(apply(.snooze(targets, until: date), request, title: Titles.snoozed(time(date)), advances: true))
+        let request = callbackRequest(.remind, targets: targets, host: host, source: source)
+        return task(apply(.snooze(targets, until: date), request, title: reminderTitle(date, kind: .always, count: targets.count),
+                          advances: request.context.location != .system(.reminders)))
     }
 
     @discardableResult
+    public func snooze(_ targets: [ThreadKey], until date: Date, host: (any ActionHost)?,
+                       source: ActionSource = .palette) -> Task<Void, Never>? {
+        remind(targets, at: date, host: host, source: source)
+    }
+
+    /// A reminder on one conversation, plain or "only if no one replies". It leaves the Inbox until it is due.
+    /// `advancing` false keeps the cursor where it is, for a reminder set by sending rather than by a key.
+    @discardableResult
     public func remind(_ thread: ThreadKey, at date: Date, kind: ReminderKind,
-                       host: (any ActionHost)?, source: ActionSource = .palette) -> Task<Void, Never>? {
+                       host: (any ActionHost)?, source: ActionSource = .palette,
+                       advancing: Bool = true) -> Task<Void, Never>? {
         let request = callbackRequest(.remind, targets: [thread], host: host, source: source)
-        let title = ReminderItem.isSomeday(date) ? Titles.reminderSomeday(ifNoReply: kind == .ifNoReply)
-                                                 : Titles.reminderSet(time(date), ifNoReply: kind == .ifNoReply)
-        return task(apply(.setReminder(thread, dueAt: date, kind: kind), request, title: title, advances: false))
+        return task(apply(.setReminder(thread, dueAt: date, kind: kind), request,
+                          title: reminderTitle(date, kind: kind, count: 1),
+                          advances: advancing && request.context.location != .system(.reminders)))
+    }
+
+    private func reminderTitle(_ date: Date, kind: ReminderKind, count: Int) -> LocalizedStringResource {
+        let ifNoReply = kind == .ifNoReply
+        let title = ReminderItem.isSomeday(date) ? Titles.reminderSomeday(ifNoReply: ifNoReply)
+                                                 : Titles.reminderSet(time(date), ifNoReply: ifNoReply)
+        return count == 1 ? title : Titles.remindersSet(String(localized: title), count: count)
     }
 
     @discardableResult
@@ -667,9 +700,14 @@ enum Titles {
     static func removedLabelAndDone(_ name: String) -> LocalizedStringResource { "Removed label \(name) and marked done" }
     static func moved(_ name: String) -> LocalizedStringResource { "Moved to \(name)" }
     static func createdLabel(_ name: String) -> LocalizedStringResource { "Created label \(name)" }
-    static func snoozed(_ time: String) -> LocalizedStringResource { "Snoozed until \(time)" }
     static func reminderSet(_ time: String, ifNoReply: Bool) -> LocalizedStringResource {
         ifNoReply ? "Reminder set for \(time) if no reply" : "Reminder set for \(time)"
+    }
+    static func remindersSet(_ single: String, count: Int) -> LocalizedStringResource {
+        "\(single) on \(count) conversations"
+    }
+    static func reminderCancelled(_ n: Int) -> LocalizedStringResource {
+        n == 1 ? "Reminder cancelled, back in Inbox" : "Reminders cancelled on \(n) conversations, back in Inbox"
     }
     static func fromShortcuts(_ title: LocalizedStringResource) -> LocalizedStringResource {
         "\(String(localized: title)) from Shortcuts"
@@ -707,10 +745,10 @@ enum Titles {
         case .star, .unstar: "Couldn't change the star on \(what)"
         case .markRead, .markUnread: "Couldn't change \(what)"
         case .modifyLabels: "Couldn't change labels on \(what)"
-        case .snooze: "Couldn't snooze \(what)"
-        case .clearSnooze: "Couldn't end the snooze of \(what)"
+        case .snooze: "Couldn't set the reminder on \(what)"
+        case .clearSnooze: "Couldn't cancel the reminder on \(what)"
         case .setReminder: "Couldn't set the reminder"
-        case .cancelReminder: "Couldn't clear the reminder"
+        case .cancelReminder: "Couldn't cancel the reminder"
         }
     }
 }

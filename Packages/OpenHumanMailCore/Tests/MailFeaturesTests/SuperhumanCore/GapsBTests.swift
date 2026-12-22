@@ -103,7 +103,8 @@ import Testing
         if case .at(_, let kind)? = chosen.last { #expect(kind == .always, "a new message has nothing to wait on") } else {
             Issue.record("no time chosen")
         }
-        #expect(!TimePickerModel(kind: .snooze, targets: [key]) { _ in }.offersOnlyIfNoReply)
+        let other = ThreadKey(account: AccountID(1), rowID: 2, gmailThreadID: GmailThreadID("t2"))
+        #expect(!TimePickerModel(kind: .remind, targets: [key, other]) { _ in }.offersOnlyIfNoReply, "several: plain only")
         #expect(TimePickerModel(kind: .remind, targets: []) { _ in }.offersOnlyIfNoReply, "remind cards as before")
     }
 

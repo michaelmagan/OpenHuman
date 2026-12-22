@@ -172,7 +172,7 @@ public struct SearchSuggestions: Sendable {
 
     public static let isValues: [(value: String, summary: String)] = [
         ("unread", "Unread mail"), ("read", "Read mail"), ("starred", "Starred mail"), ("important", "Important mail"),
-        ("snoozed", "Snoozed conversations"),
+        ("snoozed", "Conversations with a reminder"),
         ("event", "Calendar invitations, calendar notices and event mail"),
     ]
 

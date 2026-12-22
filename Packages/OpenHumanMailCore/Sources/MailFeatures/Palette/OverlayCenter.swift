@@ -84,7 +84,7 @@ public final class OverlayCenter: ActionPresenting {
     }
 
     private static let ownKinds: Set<ActionPresentation.Kind> = [.palette, .shortcutHelp, .search, .labelPicker,
-                                                                  .snoozePicker, .remindPicker, .getMeToZero]
+                                                                  .remindPicker, .getMeToZero]
 
     public func canPresent(_ kind: ActionPresentation.Kind) -> Bool {
         if kind == .askInbox { return environment.ai != nil }
@@ -107,10 +107,8 @@ public final class OverlayCenter: ActionPresenting {
             search.open()
         case .labelPicker(let targets, let mode):
             showLabelPicker(targets: targets, mode: mode)
-        case .snoozePicker(let targets):
-            showSnoozePicker(targets: targets)
-        case .remindPicker(let thread):
-            showRemindPicker(thread: thread)
+        case .remindPicker(let targets):
+            showRemindPicker(targets: targets)
         case .getMeToZero(let account):
             showGetMeToZero(account: account)
         case .compose, .openURL:
@@ -184,37 +182,25 @@ public final class OverlayCenter: ActionPresenting {
         return model
     }
 
-    private func showSnoozePicker(targets: [ThreadKey]) {
+    /// "Remind me": one picker for one conversation or several. One conversation can also take "only if no one
+    /// replies"; several get a plain reminder each.
+    private func showRemindPicker(targets: [ThreadKey]) {
         guard !targets.isEmpty else { return }
         let registry = self.registry
         let router = self.router
         var context = context(for: targets)
         context.targets.anySnoozed = true
-        _ = makeTimePicker(kind: .snooze, targets: targets) { choice in
-            switch choice {
-            case .at(let date, _):
-                registry.threadActions?.snooze(targets, until: date, host: router)
-            case .wakeNow:
-                registry.perform(.unsnooze, source: .palette, host: router, context: context)
-            case .clearReminder:
-                break
-            }
-        }
-    }
-
-    private func showRemindPicker(thread: ThreadKey) {
-        let registry = self.registry
-        let router = self.router
-        var context = context(for: [thread], focused: thread)
         context.targets.anyReminder = true
-        _ = makeTimePicker(kind: .remind, targets: [thread]) { choice in
+        _ = makeTimePicker(kind: .remind, targets: targets) { choice in
             switch choice {
             case .at(let date, let kind):
-                registry.threadActions?.remind(thread, at: date, kind: kind, host: router)
+                if targets.count == 1 {
+                    registry.threadActions?.remind(targets[0], at: date, kind: kind, host: router)
+                } else {
+                    registry.threadActions?.remind(targets, at: date, host: router)
+                }
             case .clearReminder:
-                registry.perform(.clearReminder, source: .palette, host: router, context: context)
-            case .wakeNow:
-                break
+                registry.perform(.unsnooze, source: .palette, host: router, context: context)
             }
         }
     }
@@ -250,8 +236,6 @@ public final class OverlayCenter: ActionPresenting {
             case .clearReminder:
                 choose(nil)
                 if thread != nil { registry.perform(.clearReminder, source: .palette, host: router, context: context) }
-            case .wakeNow:
-                break
             }
         }
         model.onlyIfNoReply = (current?.kind ?? .ifNoReply) == .ifNoReply

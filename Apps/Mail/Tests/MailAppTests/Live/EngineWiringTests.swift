@@ -178,6 +178,12 @@ private final class Flag {
     let store = try MailStore.openInMemoryForTesting()
     let all = AppEnvironment(data: MailStoreAdapter(store: store), featureFlags: FeatureFlags())
     #expect(SyncSession.schedulers(all.modules) == Set(ScheduleKind.allCases))
+    // Why: reminders set with h are Gmail labels that the snooze scheduler brings back, so Remind me keeps it running
     let noSnooze = AppEnvironment(data: MailStoreAdapter(store: store), featureFlags: FeatureFlags([.snooze: false]))
-    #expect(SyncSession.schedulers(noSnooze.modules) == [.reminder, .sendLater])
+    #expect(SyncSession.schedulers(noSnooze.modules) == Set(ScheduleKind.allCases))
+    let noReminders = AppEnvironment(data: MailStoreAdapter(store: store), featureFlags: FeatureFlags([.reminders: false]))
+    #expect(SyncSession.schedulers(noReminders.modules) == [.snooze, .sendLater], "older snoozes still come back")
+    let neither = AppEnvironment(data: MailStoreAdapter(store: store),
+                                 featureFlags: FeatureFlags([.snooze: false, .reminders: false]))
+    #expect(SyncSession.schedulers(neither.modules) == [.sendLater])
 }

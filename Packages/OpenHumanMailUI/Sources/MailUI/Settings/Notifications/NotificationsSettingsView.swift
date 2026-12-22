@@ -36,8 +36,9 @@ public struct NotificationsSettingsView: View {
                 }
             }
             SettingsSection("Also notify me") {
-                SettingsRow("Snoozed conversations come back", isOn: Binding(get: { model.preferences.snoozeReturned },
-                                                                             set: { on in Task { await model.setSnoozeReturned(on) } }))
+                SettingsRow(NotificationsSettingsModel.remindersTitle, detail: NotificationsSettingsModel.remindersNote,
+                            isOn: Binding(get: { model.reminderNotices },
+                                          set: { on in Task { await model.setReminderNotices(on) } }))
                 SettingsRow("Drafts ready to review", isOn: Binding(get: { model.preferences.agentDrafts },
                                                                     set: { on in Task { await model.setAgentDrafts(on) } }))
             }

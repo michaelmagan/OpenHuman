@@ -47,7 +47,7 @@ public final class FeaturesSettingsModel {
     public static let userFacing: Set<FeatureModuleID> = [.ai, .unsubscribe]
 
     public static let everydayPage: [FeatureModuleID: String] = [
-        .snooze: "General", .sendLater: "General", .reminders: "General", .dockBadge: "General",
+        .sendLater: "General", .dockBadge: "General",
         .launchAtLogin: "General", .notifications: "Notifications",
     ]
 
@@ -63,11 +63,11 @@ public final class FeaturesSettingsModel {
 
     static func info(_ id: FeatureModuleID) -> (title: String, detail: String) {
         switch id {
-        case .snooze: ("Snooze", "Snooze a conversation until later.")
+        case .snooze: ("Reminder returns", "Brings conversations back when a reminder is due. Part of Remind me.")
         case .sendLater: ("Send later", "Schedule a message to send later.")
-        case .reminders: ("Reminders", "Remind yourself to follow up on a conversation.")
+        case .reminders: ("Remind me", "Hide a conversation until a time you pick, or until someone replies.")
         case .importance: ("Importance rules", "Always or never important, per sender, domain, Gmail label or keyword.")
-        case .notifications: ("Notifications", "New important mail, reminders and snoozes as system notifications.")
+        case .notifications: ("Notifications", "New important mail and reminders as system notifications.")
         case .dockBadge: ("Dock badge", "Unread count on the Dock icon.")
         case .unsubscribe: ("Unsubscribe", "An Unsubscribe line in the reader.")
         case .launchAtLogin: ("Open at login", "Start Mail when you log in.")

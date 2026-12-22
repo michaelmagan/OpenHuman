@@ -295,10 +295,10 @@ final class ThreadRowStyle {
     func indicatorImage(_ indicator: ThreadRowIndicator) -> NSImage? {
         if let image = indicatorImages[indicator] { return image }
         let color: NSColor = switch indicator {
-        case .starred, .snoozed: warning
+        case .starred, .reminder: warning
         case .draft: success
         case .pending, .muted: tertiary
-        case .reminder, .scheduled, .attachment: secondary
+        case .scheduled, .attachment: secondary
         }
         guard let image = symbol(indicator.symbol, color: color) else { return nil }
         indicatorImages[indicator] = image
@@ -402,7 +402,7 @@ final class ThreadRowStyle {
                 dot("●", warning, into: line)
             case .vip:
                 dot("★", warning, into: line)
-            case .category, .gmailImportant:
+            case .category, .gmailImportant, .ifNoReply:
                 dot("○", tertiary, into: line)
             case .label:
                 dot("●", chip.color.flatMap { ThemeColor(hex: $0)?.nsColor } ?? tertiary, into: line)
@@ -467,7 +467,8 @@ final class ThreadRowStyle {
         shown.reserveCapacity(visible + (hidden > 0 ? 1 : 0))
         for index in 0..<visible {
             let chip = named[index]
-            let title = chip.kind == .returned || chip.kind == .gmailImportant ? chip.title : chip.title.localizedLowercase
+            let title = chip.kind == .returned || chip.kind == .gmailImportant || chip.kind == .ifNoReply
+                ? chip.title : chip.title.localizedLowercase
             shown.append((title: title, hue: chip.hue, muted: chip.isQuiet))
         }
         if hidden > 0 { shown.append(LabelChipRenderer.overflow(hidden)) }
@@ -661,8 +662,7 @@ final class ThreadRowStyle {
     func dateTextEntry(for row: ThreadRow, location: MailLocation, format: ThreadRowFormatting, now: Date,
                        day: Int, muted: Bool = false) -> (text: NSAttributedString, width: CGFloat) {
         let upcoming: Date? = switch location {
-        case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.snoozed), .system(.reminders): ThreadRowFormatting.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
@@ -707,13 +707,15 @@ final class ThreadRowStyle {
     static func dateColumn(_ row: ThreadRow, location: MailLocation, format: ThreadRowFormatting,
                            now: Date) -> (text: String, isUpcoming: Bool) {
         let upcoming: Date? = switch location {
-        case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.snoozed), .system(.reminders): ThreadRowFormatting.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return (String(localized: "Someday"), true) }
-        if let upcoming { return (format.spokenUpcomingDate(upcoming, now: now), true) }
+        // Why: a reminder's time matters as much as its day, so Reminders shows it on every row ("Tomorrow 8:00 AM")
+        if let upcoming {
+            return (format.spokenUpcomingDate(upcoming, now: now, withTime: location.isRemindersList), true)
+        }
         return (listDate(row.lastMessageAt, format: format, now: now), false)
     }
 

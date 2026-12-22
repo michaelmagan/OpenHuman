@@ -36,13 +36,14 @@ import Testing
         await f.loaded(10)
         await f.run(.commandPalette)
         let palette = try #require(f.palette)
-        palette.query = "snooze until"
-        let presets = palette.entries.filter { if case .snooze = $0.kind { true } else { false } }
+        palette.query = "remind me"
+        let presets = palette.entries.filter { if case .remind = $0.kind { true } else { false } }
         #expect(presets.count >= 3)
-        #expect(presets.contains { $0.title == "Snooze until tomorrow morning" })
+        #expect(presets.contains { $0.title == "Remind me tomorrow morning" })
         #expect(presets.allSatisfy { $0.detail != nil }, "each shows its resolved time")
-        palette.query = "remind me in 2 days if"
-        #expect(palette.entries.first?.title == "Remind me in 2 days if no reply")
+        #expect(!palette.entries.contains { if case .snooze = $0.kind { true } else { false } }, "one feature, one set of presets")
+        palette.query = "remind me next week if"
+        #expect(palette.entries.first?.title == "Remind me next week if no reply")
         #expect(palette.entries.first?.group == .top)
         guard case .remind(_, let kind)? = palette.entries.first?.kind else {
             Issue.record("not a remind preset")
@@ -59,15 +60,15 @@ import Testing
         let palette = try #require(f.palette)
         f.router.perform(.nextThread)
         #expect(f.router.list?.cursor != target)
-        palette.query = "snooze until tomorrow morning"
+        palette.query = "remind me tomorrow morning"
         #expect(palette.performSelected())
         #expect(!f.center.isShowing)
         await f.settled()
-        #expect(f.hasToast("Snoozed until "))
+        #expect(f.hasToast("Reminder set for "))
         #expect(!f.rows.contains { $0.id == target })
-        #expect(try await SchedulePickerTests.snooze(of: target, f) != nil, "the selection captured at open was snoozed")
+        #expect(try await SchedulePickerTests.reminders(f).map(\.thread) == [target], "the selection captured at open got the reminder")
         #expect(await f.run(.undo))
-        #expect(try await SchedulePickerTests.snooze(of: target, f) == nil)
+        #expect(try await SchedulePickerTests.reminders(f).isEmpty)
         await untilObserved { f.rows.contains { $0.id == target } }
     }
 
@@ -83,27 +84,30 @@ import Testing
         await f.settled()
         #expect(f.hasToast("Reminder set for "))
         #expect(try await SchedulePickerTests.reminders(f).map(\.thread) == [target])
-        await untilObserved { f.rows.first { $0.id == target }?.reminderAt != nil }
+        #expect(!f.rows.contains { $0.id == target }, "a reminder leaves the Inbox")
     }
 
-    @Test func clearReminderListsOnlyWhenTheThreadHasOne() async throws {
+    @Test func cancelReminderListsOnlyWhenTheThreadHasOne() async throws {
         let f = OverlayFixture()
         await f.loaded(10)
         let target = try #require(f.router.list?.cursor)
         await f.run(.commandPalette)
         var palette = try #require(f.palette)
-        palette.query = "clear reminder"
-        #expect(!palette.entries.contains { $0.kind == .action(.clearReminder) })
+        palette.query = "cancel reminder"
+        #expect(!palette.entries.contains { $0.kind == .action(.unsnooze) || $0.kind == .action(.clearReminder) })
         palette.close()
         await f.registry.threadActions?.remind(target, at: fixedNow.addingTimeInterval(86_400), kind: .always, host: f.router)?.value
-        await untilObserved { f.rows.first { $0.id == target }?.reminderAt != nil }
+        f.router.go(to: .system(.reminders))
+        await untilObserved { f.rows.contains { $0.id == target } }
+        f.router.list?.setCursor(target)
         await f.run(.commandPalette)
         palette = try #require(f.palette)
-        palette.query = "clear reminder"
-        #expect(palette.entries.first?.kind == .action(.clearReminder))
+        palette.query = "cancel reminder"
+        #expect(palette.entries.first?.kind == .action(.unsnooze))
+        #expect(!palette.entries.contains { $0.kind == .action(.clearReminder) }, "one entry, not two")
         #expect(palette.performSelected())
         await f.settled()
-        #expect(f.hasToast("Reminder cleared"))
+        #expect(f.hasToast("Reminder cancelled, back in Inbox"))
         #expect(try await SchedulePickerTests.reminders(f).isEmpty)
     }
 

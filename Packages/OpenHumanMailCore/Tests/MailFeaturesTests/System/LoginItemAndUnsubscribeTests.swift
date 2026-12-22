@@ -146,7 +146,7 @@ struct UnsubscribeModelTests {
         model.next = other
         #expect(model.canPresent(.openURL))
         #expect(model.canPresent(.compose) && model.canPresent(.palette))
-        #expect(!model.canPresent(.snoozePicker))
+        #expect(!model.canPresent(.remindPicker))
         model.present(.compose(.new))
         #expect(other.lastKind == .compose)
     }

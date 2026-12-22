@@ -117,6 +117,7 @@ extension ComposeManager {
                                      style: .error)
             return
         }
-        await actions.remind(thread, at: reminder.dueAt, kind: reminder.kind, host: environment.router)?.value
+        await actions.remind(thread, at: reminder.dueAt, kind: reminder.kind, host: environment.router,
+                             advancing: false)?.value
     }
 }

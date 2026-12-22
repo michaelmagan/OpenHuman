@@ -537,6 +537,16 @@ public final class ThreadListModel {
                 }
             } catch {}
         })
+        if location == .system(.reminders) || location == .system(.snoozed) {
+            chromeTasks.append(Task.detached { [weak self] in
+                do {
+                    for try await items in data.reminders(account) {
+                        guard !Task.isCancelled else { return }
+                        await self?.applyReminderConditions(items)
+                    }
+                } catch {}
+            })
+        }
         if case .split(let key) = location {
             chromeTasks.append(Task.detached { [weak self] in
                 do {
@@ -609,7 +619,18 @@ public final class ThreadListModel {
             superhuman: superhumanLabels?.rules ?? SuperhumanLabelRules()),
                                               autoLabel: autoLabels?.title(for: row, labels: labels))
         if let vips, vips.hasVIPSender(row) { chips = ThreadRowFormatting.withVIPChip(chips, title: VIPCenter.chipTitle) }
+        if ifNoReplyThreads.contains(row.id) { chips.insert(.ifNoReply, at: 0) }
         return chips
+    }
+
+    /// In Reminders: conversations whose reminder returns only if no one replies.
+    @ObservationIgnored public private(set) var ifNoReplyThreads: Set<ThreadKey> = []
+
+    func applyReminderConditions(_ items: [ReminderItem]) {
+        let next = Set(items.filter { $0.kind == .ifNoReply && !$0.isSomeday }.map(\.thread))
+        guard next != ifNoReplyThreads else { return }
+        ifNoReplyThreads = next
+        chipRevision += 1
     }
 
     @ObservationIgnored public private(set) weak var vips: VIPCenter?

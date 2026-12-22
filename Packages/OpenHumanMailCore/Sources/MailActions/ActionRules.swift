@@ -75,8 +75,8 @@ public enum ActionRules {
         case .toggleMute: return c.location == .system(.trash) || c.location == .system(.spam) ? .hidden : nil
         case .toggleWaiting: return c.location == .system(.waiting) || c.location == .system(.sent) ? nil : .hidden
         case .autoLabelWrong: return c.targets.autoLabel == nil ? .hidden : nil
-        case .unsnooze: return c.targets.anySnoozed || c.location == .system(.snoozed) ? nil : .hidden
-        case .clearReminder: return c.targets.anyReminder || c.location == .system(.reminders) ? nil : .hidden
+        case .unsnooze, .clearReminder:
+            return c.targets.anySnoozed || c.targets.anyReminder || c.location == .system(.reminders) ? nil : .hidden
         case .openDraft:
             return c.targets.anyDraft || c.targets.anyScheduled || c.location == .system(.drafts)
                 || c.location == .system(.scheduled) ? nil : .hidden

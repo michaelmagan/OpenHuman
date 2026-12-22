@@ -1,0 +1,15 @@
+{
+  "id": "reminders.current-and-done",
+  "area": "Thread list",
+  "title": "Remind me shows the current reminder; Done in Reminders drops it (real Gmail)",
+  "steps": [
+    "With a real Gmail test account, press h on a low-stakes conversation, tick Only if no one replies and choose Tomorrow morning",
+    "Press g h, press h on that row and choose This weekend; press h again",
+    "Choose Cancel reminder, then press Cmd-Z",
+    "In Reminders press E on the row, then Cmd-Z"
+  ],
+  "deepLink": null,
+  "expected": "The second h shows Current: … (if no reply), the box ticked and a Cancel reminder row; the new time keeps If no reply. Cancel moves it to the Inbox and Cmd-Z brings the reminder back. E removes the row, the toast says Marked done and it is not in the Inbox; Cmd-Z restores the reminder.",
+  "requires": "real",
+  "addedIn": "2026-12-21"
+}
