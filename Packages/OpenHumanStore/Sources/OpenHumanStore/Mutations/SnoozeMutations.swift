@@ -105,6 +105,7 @@ enum SnoozeMutations {
         var previous: [Previous] = []
         var acted: [ThreadRef] = []
         var anyInInbox = false
+        var exact = ExactUndo()
         var mids = Set<Int64>(), tids = Set<Int64>()
 
         for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
@@ -125,6 +126,7 @@ enum SnoozeMutations {
                 previous.append(s.cache)
                 if s.inInbox { anyInInbox = true }
             }
+            let before = try namesBefore(states, index: index, account: a, in: db)
             let stateTids = states.map(\.ref.rowID.rawValue)
             try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
             let cancelled = try cancelPendingSchedulerOps(tids: stateTids, in: db)
@@ -155,6 +157,12 @@ enum SnoozeMutations {
             }
             if let stampKey { remove.remove(stampKey) }
             let targets = states.flatMap(\.targets)
+            let current = try undoNames(targets, index: index, account: a, in: db)
+            let removed = Set(remove.compactMap { $0 == "INBOX" ? $0 : index.name(of: $0) })
+            for t in targets {
+                let after = (current[t.mid] ?? []).subtracting(removed).union([marker, stamp])
+                exact.note(account, t.gmailID, before: before[t.mid] ?? [], after: after)
+            }
             let op = try OpWriter.modifyLabels(account: a, targets: targets, add: add, remove: remove.sorted(),
                                                addNames: addNames, origin: origin, dependsOn: dependsOn, in: db)
             ops.append(OperationID(rawValue: op))
@@ -169,6 +177,11 @@ enum SnoozeMutations {
             undo = .unsnooze(acted)
         } else {
             undo = Previous.common(previous).flatMap { restore(acted, wakeAt: $0.wakeAt, condition: $0.condition) }
+        }
+        // Why: the exact edits undo each message on its own, so a batch with different earlier reminders can be undone
+        let edits = exact.edits
+        if validEdits(edits) {
+            return ActionReceipt(operationIDs: ops, undo: undo ?? .clearSnooze(acted), exactUndo: .modifyMessages(edits))
         }
         return ActionReceipt(operationIDs: ops, undo: undo, exactUndo: fresh && !anyInInbox ? .clearSnooze(acted) : nil)
     }

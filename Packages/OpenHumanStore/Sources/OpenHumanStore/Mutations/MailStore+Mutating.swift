@@ -102,15 +102,27 @@ extension MailStore {
 
     static func undo(_ receipt: ActionReceipt, origin: OperationOrigin, in db: Database) throws -> ActionReceipt? {
         guard let inverse = receipt.undo else { return nil }
+        if let reminder = SnoozeMutations.exactUndo(of: receipt) {
+            return try SnoozeMutations.undoExact(receipt, refs: reminder.refs, edits: reminder.edits, origin: origin, in: db)
+        }
         if receipt.operationIDs.isEmpty { return try apply(inverse, origin: origin, in: db) }
         if try ruleMutedSince(receipt, undo: inverse, in: db) { return try apply(inverse, origin: origin, in: db) }
 
+        let (needsInverse, cancelled) = try cancelUnsent(receipt.operationIDs, in: db)
+        if needsInverse { return try apply(receipt.exactUndo ?? inverse, origin: origin, in: db) }
+        guard !cancelled.isEmpty else { return nil }
+        return ActionReceipt(operationIDs: [], undo: try redo(of: inverse, cancelled: cancelled, in: db))
+    }
+
+    /// Cancels the ops that have not started. `needsInverse` is true when one already ran, is running or is retrying.
+    static func cancelUnsent(_ ids: [OperationID], in db: Database) throws
+        -> (needsInverse: Bool, cancelled: [OperationPayload]) {
         var needsInverse = false
         var cancelled: [OperationPayload] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
         var creates: [(id: Int64, payload: OperationPayload)] = []
         let now = nowMillis()
-        for id in receipt.operationIDs.map(\.rawValue) {
+        for id in ids.map(\.rawValue) {
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT kind, status, attempts, payload_json FROM pending_operations WHERE op_id = ?
                 """, arguments: [id]) else {
@@ -144,10 +156,7 @@ extension MailStore {
         }
         try LabelOverlay.recompute(mids: mids, in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
-
-        if needsInverse { return try apply(receipt.exactUndo ?? inverse, origin: origin, in: db) }
-        guard !cancelled.isEmpty else { return nil }
-        return ActionReceipt(operationIDs: [], undo: try redo(of: inverse, cancelled: cancelled, in: db))
+        return (needsInverse, cancelled)
     }
 
     static func ruleMutedSince(_ receipt: ActionReceipt, undo: MailAction, in db: Database) throws -> Bool {
