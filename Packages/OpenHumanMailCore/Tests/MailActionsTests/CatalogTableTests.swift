@@ -22,7 +22,7 @@ import Testing
         Row(id: .createLabel, key: nil, cli: ["gmail", "labels", "create"], module: nil),
         Row(id: .move, key: "V", cli: nil, module: nil),
         Row(id: .unsubscribe, key: "⌘U", cli: nil, module: .unsubscribe),
-        Row(id: .snooze, key: nil, cli: ["gmail", "snooze"], module: .reminders),
+        Row(id: .snooze, key: "⇧H", cli: ["gmail", "snooze"], module: .reminders),
         Row(id: .unsnooze, key: nil, cli: ["gmail", "unsnooze"], module: .reminders),
         Row(id: .remind, key: "H", cli: ["gmail", "remind"], module: .reminders),
         Row(id: .clearReminder, key: nil, cli: ["gmail", "unremind"], module: .reminders),

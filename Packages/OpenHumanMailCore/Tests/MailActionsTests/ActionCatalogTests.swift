@@ -167,8 +167,8 @@ import Testing
     func keys(_ id: ActionID) -> [String]? { ActionCatalog.descriptor(id)?.defaultBindings.map(\.description) }
     #expect(keys(.unsubscribe) == ["⌘U"])
     #expect(keys(.toggleMute) == ["⇧M", "M"], "⇧M, and `m` keeps working")
-    #expect(keys(.goMuted) == ["G M"] && keys(.goReminders) == ["G H", "G Z"] && keys(.goDone) == ["G E"])
-    #expect(keys(.remind) == ["H", "⇧H"], "h is Remind me, and ⇧H, the old snooze key, does the same")
+    #expect(keys(.goMuted) == ["G M"] && keys(.goReminders) == ["G H"] && keys(.goDone) == ["G E"])
+    #expect(keys(.remind) == ["H"], "h is Remind me")
     #expect(keys(.aiSummarize) == ["I"] && keys(.showImages) == ["⇧I"], "`i` and ⇧I are two keys")
     #expect(keys(.calendarToggleSidebar) == ["0", "⌃⌘C"] && keys(.calendarCreateEvent) == ["B"])
     #expect(keys(.chooseFrom) == ["⇧⌘F", "⇧⌘E"] && keys(.attachFiles) == ["⇧⌘U"])
@@ -180,8 +180,9 @@ import Testing
     }
     #expect(keys(.toggleLabelSidebar) == ["⌃⌘S", "←"])
     #expect(keys(.compose) == ["C", "⌘N"])
-    #expect(keys(.remind) == ["H", "⇧H"] && keys(.snooze) == [], "one picker; ⇧H was snooze and opens it too")
-    #expect(keys(.goReminders) == ["G H", "G Z"] && keys(.goSnoozed) == [])
+    #expect(keys(.snooze) == ["⇧H"] && keys(.goSnoozed) == ["G Z"], "the old keys stay as hidden aliases")
+    #expect(ActionCatalog.descriptor(.snooze)?.isHiddenAlias == true && ActionCatalog.descriptor(.goSnoozed)?.isHiddenAlias == true)
+    #expect(ActionCatalog.descriptor(.remind)?.isHiddenAlias == false)
     let sidebar = try #require(ActionCatalog.descriptor(.calendarToggleSidebar))
     #expect(sidebar.scopes(of: sidebar.defaultBindings[0]) == [.list, .reader], "a bare 0 never acts in an overlay")
     let labels = try #require(ActionCatalog.descriptor(.toggleLabelSidebar))

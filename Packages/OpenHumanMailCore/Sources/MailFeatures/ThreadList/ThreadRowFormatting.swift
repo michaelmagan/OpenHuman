@@ -124,28 +124,32 @@ public struct ThreadRowFormatting: Sendable {
         }
     }
 
-    public func upcomingDate(_ date: Date, now: Date) -> String {
-        let text = spokenUpcomingDate(date, now: now)
+    public func upcomingDate(_ date: Date, now: Date, withTime: Bool = false) -> String {
+        let text = spokenUpcomingDate(date, now: now, withTime: withTime)
         guard !calendar.isDate(date, inSameDayAs: now), Self.isLatinScript(text) else { return text }
         return text.uppercased(with: locale)
     }
 
-    public func spokenUpcomingDate(_ date: Date, now: Date) -> String {
-        var style: Date.FormatStyle
-        if calendar.isDate(date, inSameDayAs: now) {
-            style = Date.FormatStyle(date: .omitted, time: .shortened)
-        } else if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
-                                                     to: calendar.startOfDay(for: date)).day, days > 0, days < 7 {
-            style = Date.FormatStyle().weekday(.abbreviated).hour().minute()
-        } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            style = Date.FormatStyle().month(.abbreviated).day()
-        } else {
-            style = Date.FormatStyle().month(.abbreviated).day().year()
+    /// `withTime` adds the time to every day, as a reminder's due time ("Tomorrow 8:00 AM", "Oct 14 8:00 AM").
+    public func spokenUpcomingDate(_ date: Date, now: Date, withTime: Bool = false) -> String {
+        func styled(_ style: Date.FormatStyle) -> String {
+            var style = style
+            style.calendar = calendar
+            style.locale = locale
+            style.timeZone = calendar.timeZone
+            return date.formatted(style)
         }
-        style.calendar = calendar
-        style.locale = locale
-        style.timeZone = calendar.timeZone
-        return date.formatted(style)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: date)).day ?? 0
+        if calendar.isDate(date, inSameDayAs: now) { return styled(Date.FormatStyle(date: .omitted, time: .shortened)) }
+        if withTime, days == 1 {
+            return String(localized: "Tomorrow \(styled(Date.FormatStyle(date: .omitted, time: .shortened)))")
+        }
+        if days > 0, days < 7 { return styled(Date.FormatStyle().weekday(.abbreviated).hour().minute()) }
+        var style = Date.FormatStyle().month(.abbreviated).day()
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) { style = style.year() }
+        guard withTime else { return styled(style) }
+        return "\(styled(style)) \(styled(Date.FormatStyle(date: .omitted, time: .shortened)))"
     }
 
     /// When a row's reminder is due: one held in Gmail labels, or one not yet moved off this device.
@@ -158,7 +162,7 @@ public struct ThreadRowFormatting: Sendable {
         default: nil
         }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return ("Someday", true) }
-        if let upcoming { return (upcomingDate(upcoming, now: now), true) }
+        if let upcoming { return (upcomingDate(upcoming, now: now, withTime: location.isRemindersList), true) }
         return (listDate(row.lastMessageAt, now: now), false)
     }
 
@@ -334,7 +338,7 @@ public struct ThreadRowFormatting: Sendable {
         default: nil
         }
         guard let upcoming, !ReminderItem.isSomeday(upcoming) else { return column }
-        return spokenUpcomingDate(upcoming, now: now)
+        return spokenUpcomingDate(upcoming, now: now, withTime: location.isRemindersList)
     }
 
     public func recipientsLine(_ message: MessageSummary, me: String) -> String {

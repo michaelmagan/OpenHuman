@@ -187,12 +187,13 @@ import Testing
         let hint = SequenceHint.make(prefix: KeyBinding.Chord(.character("g")), scopes: [.list, .global],
                                      descriptors: ActionCatalog.all)
         #expect(hint.text == "G…")
-        #expect(hint.completions.map { $0.keys[0] } == [";", "A", "D", "E", "H", "I", "L", "M", "R", "S", "T", "U", "W", "Y", "Z"])
+        #expect(hint.completions.map { $0.keys[0] } == [";", "A", "D", "E", "H", "I", "L", "M", "R", "S", "T", "U", "W", "Y"],
+                "g z, a hidden alias of g h, is not offered")
         #expect(hint.completions.first { $0.keys == ["A"] }?.title == "Go to All mail")
         let withoutModules = ActionCatalog.all.filter { $0.module == nil }
         let core = SequenceHint.make(prefix: KeyBinding.Chord(.character("g")), scopes: [.global],
                                      descriptors: withoutModules)
-        #expect(!core.completions.contains { $0.keys == ["Z"] }, "a disabled module's chord is not offered")
+        #expect(!core.completions.contains { $0.keys == ["H"] }, "a disabled module's chord is not offered")
     }
 
     @Test func sheetGroupsAndFilters() {
@@ -203,7 +204,8 @@ import Testing
         #expect(!act.contains { $0.action == .notSpam }, "palette-only actions have no line")
         #expect(act.first { $0.action == .unsubscribe }?.keys == ["⌘U"], "⌘U since the keymap fixes")
         #expect(!sheet.sections.flatMap(\.lines).contains { $0.action == .snooze }, "Snooze is part of Remind me")
-        #expect(sheet.filtered("⇧H").flatMap(\.lines).map(\.action) == [.remind])
+        #expect(sheet.filtered("⇧H").flatMap(\.lines).isEmpty, "⇧H works but is a hidden alias")
+        #expect(sheet.sections.flatMap(\.lines).first { $0.action == .remind }?.keys == ["H"])
         #expect(sheet.filtered("").count == 3)
     }
 }

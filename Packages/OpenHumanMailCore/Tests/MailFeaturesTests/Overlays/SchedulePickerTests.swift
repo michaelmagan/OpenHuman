@@ -42,7 +42,64 @@ import Testing
         picker.chooseNumber(2)
         await f.settled()
         #expect(f.hasToast("Reminder set for "))
-        #expect(try await Self.reminders(f).map(\.thread).contains(key))
+        let placed = try await Self.reminders(f).filter { $0.thread == key }
+        #expect(placed.count == 1, "the new time replaces the old one")
+        #expect(placed.first.map { $0.dueAt != ScheduleStamp.floorToMinute(first) } == true)
+        #expect(try await Self.snooze(of: key, f) == nil, "the old reminder is gone")
+        #expect(await f.run(.undo))
+        await f.settled()
+        #expect(try await Self.snooze(of: key, f)?.wakeAt == ScheduleStamp.floorToMinute(first), "undo restores the old time")
+        #expect(try await Self.reminders(f).filter { $0.thread == key }.isEmpty)
+    }
+
+    @Test func doneInRemindersDropsTheReminderAndUndoBringsItBack() async throws {
+        let f = OverlayFixture()
+        await f.loaded(10)
+        let key = try #require(f.router.list?.cursor)
+        let due = fixedNow.addingTimeInterval(2 * 86_400)
+        await f.registry.threadActions?.remind(key, at: due, kind: .ifNoReply, host: f.router)?.value
+        f.router.go(to: .system(.reminders))
+        await untilObserved { f.rows.contains { $0.id == key } }
+        f.router.list?.setCursor(key)
+        #expect(await f.run(.markDone))
+        await f.settled()
+        #expect(f.hasToast("Marked done"))
+        #expect(!f.rows.contains { $0.id == key }, "the row leaves Reminders")
+        #expect(try await Self.reminders(f).isEmpty)
+        f.router.go(to: .system(.inbox))
+        await f.settled()
+        #expect(!f.rows.contains { $0.id == key }, "and stays archived")
+        #expect(await f.run(.undo))
+        await f.settled()
+        let back = try await Self.reminders(f)
+        #expect(back.map(\.thread) == [key] && back.first?.kind == .ifNoReply)
+    }
+
+    @Test func severalConversationsShowACurrentTimeOnlyWhenTheyShareIt() async throws {
+        let f = OverlayFixture()
+        await f.loaded(10)
+        let keys = Array(f.rows.prefix(3).map(\.id))
+        let due = fixedNow.addingTimeInterval(2 * 86_400)
+        await f.registry.threadActions?.remind(keys[0], at: due, kind: .always, host: f.router)?.value
+
+        f.center.present(.remindPicker(targets: [keys[0], keys[1]]))
+        let mixed = try #require(f.timePicker)
+        await untilObserved { mixed.currentLine != nil }
+        #expect(mixed.current == .mixed && mixed.currentLine == "Current: different times")
+        #expect(!mixed.isWakeTimeUnknown && !mixed.onlyIfNoReply)
+        mixed.close()
+
+        await f.registry.threadActions?.remind(keys[1], at: due, kind: .always, host: f.router)?.value
+        f.center.present(.remindPicker(targets: [keys[0], keys[1]]))
+        let shared = try #require(f.timePicker)
+        await untilObserved { shared.currentLine != nil }
+        #expect(shared.current == .reminder(due, .always))
+        shared.close()
+
+        f.center.present(.remindPicker(targets: [keys[1], keys[2]]))
+        let partly = try #require(f.timePicker)
+        await untilObserved { partly.currentLine != nil }
+        #expect(partly.current == .mixed, "the first one's reminder is not shown as the selection's")
     }
 
     @Test func aMalformedReminderOffersCancelAndANewTime() async throws {

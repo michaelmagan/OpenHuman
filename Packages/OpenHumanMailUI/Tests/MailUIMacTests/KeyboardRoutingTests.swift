@@ -179,7 +179,7 @@ import WebKit
         #expect(f.router.location == .system(.inbox))
         let on = await fixture()
         #expect(on.keys.bindings[.list]?[.char("h")] == .remind)
-        #expect(on.keys.bindings[.list]?[.char("H")] == .remind, "⇧H, the old snooze key, opens the same picker")
+        #expect(on.keys.bindings[.list]?[.char("H")] == .snooze, "⇧H: a hidden alias of h")
     }
 
     @Test func commandFIsSearchInTheListAndFindInAConversation() async throws {
@@ -273,7 +273,7 @@ extension KeyboardRoutingTests {
         #expect(try action(event(20, .maskShift)) == .trash, "⇧3 is #")
         #expect(try action(event(18, .maskShift)) == .spam, "⇧1 is !")
         #expect(try action(event(44, .maskShift), .global) == .shortcutHelp, "⇧/ is ?")
-        #expect(try action(event(4, .maskShift)) == .remind, "⇧H")
+        #expect(try action(event(4, .maskShift)) == .snooze, "⇧H, the hidden alias of h")
         #expect(try action(event(4)) == .remind, "h")
         #expect(try action(event(14, .maskShift)) == .moveToInbox, "⇧E")
         #expect(try action(event(38, .maskShift)) == .extendSelectionDown, "⇧J")

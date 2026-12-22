@@ -39,6 +39,33 @@ extension RenderSweepTests {
         overlays.dismiss()
     }
 
+    @Test(arguments: SweepTheme.lightAndDark)
+    func remindMePickerCurrent(_ theme: SweepTheme) async throws {
+        let w = try await SweepWindow.make(SweepOverlayFixture.environment(), theme: theme)
+        defer { w.close() }
+        let overlays = w.environment.overlays
+        SweepOverlayFixture.pinClock(overlays)
+        let account = try #require(w.router.accounts.first?.account)
+        let rows = try await w.environment.data.threadPage(.system(.inbox), account: account.id, after: nil, limit: 8).rows
+        try #require(rows.count >= 3)
+        let handler = try #require(w.environment.actions.threadActions)
+        _ = await handler.remind(rows[0].id, at: SweepOverlayFixture.reminderDue, kind: .ifNoReply, host: w.router)?.value
+        SweepOverlayFixture.dismissToasts(w.environment)
+
+        overlays.present(.remindPicker(targets: [rows[0].id]))
+        let current = try SweepOverlayFixture.timePicker(overlays)
+        try await until { current.currentLine != nil }
+        #expect(current.onlyIfNoReply && current.rows.last?.title == TimePickerModel.cancelTitle)
+        try await sweepShoot(w.window, screen: "remind-me-picker-current", theme: theme)
+        overlays.dismiss()
+
+        overlays.present(.remindPicker(targets: [rows[0].id, rows[1].id]))
+        let mixed = try SweepOverlayFixture.timePicker(overlays)
+        try await until { mixed.current == .mixed }
+        try await sweepShoot(w.window, screen: "remind-me-picker-mixed", theme: theme)
+        overlays.dismiss()
+    }
+
     @Test(arguments: SweepTheme.builtIns)
     func remindersListAndRowMarkers(_ theme: SweepTheme) async throws {
         let w = try await SweepWindow.make(SweepOverlayFixture.environment(), theme: theme)

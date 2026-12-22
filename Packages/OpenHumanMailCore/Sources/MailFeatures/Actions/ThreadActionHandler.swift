@@ -55,6 +55,7 @@ public final class ThreadActionHandler: ActionHandler {
         let n = targets.count
         switch request.id {
         case .markDone:
+            if c.location?.isRemindersList == true { return doneWithReminders(targets, request) }
             return apply(.markDone(targets), request, title: Titles.markDone(n), advances: true)
         case .moveToInbox:
             let command: MailCommand = switch c.location {
@@ -119,6 +120,28 @@ public final class ThreadActionHandler: ActionHandler {
         default:
             return .notHandled
         }
+    }
+
+    /// Done in Reminders drops the reminder and leaves the conversation archived. Reminders are ended in groups of
+    /// one due time, so each group keeps its undo.
+    private func doneWithReminders(_ targets: [ThreadKey], _ request: ActionRequest) -> ActionPerformance {
+        let router = request.router
+        let list = (router?.accounts.first { $0.id == request.context.account } ?? router?.active)?.list
+        var byDue: [Date: [ThreadKey]] = [:]
+        var order: [Date] = []
+        var single: [[ThreadKey]] = []
+        for key in targets {
+            guard let row = list?.row(for: key), let due = row.reminderAt ?? row.snoozedUntil else {
+                single.append([key])
+                continue
+            }
+            if byDue[due] == nil { order.append(due) }
+            byDue[due, default: []].append(key)
+        }
+        let groups = order.compactMap { byDue[$0] } + single
+        let steps = MailSteps.muting(endingSnoozes: groups) { [try await $0.apply(.markDone(targets))] }
+        return apply(.clearSnooze(targets), request, title: Titles.markDone(targets.count), advances: true,
+                     failure: Titles.failure(.markDone(targets)), steps: steps)
     }
 
     /// A plain reminder on several conversations at once. Each one leaves the Inbox until `date`.

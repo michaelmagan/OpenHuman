@@ -14,6 +14,8 @@ public enum TimePickerCurrent: Sendable, Hashable {
     case snoozedUntil(Date)
     case wakeTimeUnknown
     case reminder(Date, ReminderKind)
+    /// Several conversations with different reminders, or some with one and some without
+    case mixed
 }
 
 @MainActor @Observable
@@ -103,36 +105,59 @@ public final class TimePickerModel {
         case .none: nil
         case .snoozedUntil(let date): "Current: \(ReminderItem.isSomeday(date) ? "Someday" : format(date))"
         case .wakeTimeUnknown: "Current: time unknown"
+        case .mixed: "Current: different times"
         case .reminder(let date, let kind):
             "Current: \(ReminderItem.isSomeday(date) ? "Someday" : format(date))" + (kind == .ifNoReply ? " (if no reply)" : "")
         }
     }
 
     public func load(from data: any MailDataSource) async {
-        guard let key = targets.first else { return }
-        do {
-            for try await detail in data.threadDetail(key) {
-                apply(snooze: detail?.snooze, reminder: detail?.reminder)
+        guard !targets.isEmpty else { return }
+        var states: [(snooze: SnoozeState?, reminder: ReminderItem?)] = []
+        for key in targets {
+            do {
+                var found = false
+                for try await detail in data.threadDetail(key) {
+                    states.append((detail?.snooze, detail?.reminder))
+                    found = true
+                    break
+                }
+                if !found { states.append((nil, nil)) }
+            } catch {
                 return
             }
-        } catch {
-            return
         }
+        guard let first = states.first else { return }
+        // Why: one conversation's reminder must not read as the reminder of the whole selection
+        let currents = states.map { currentState(snooze: $0.snooze, reminder: $0.reminder) }
+        if currents.allSatisfy({ $0 == currents[0] }) {
+            apply(snooze: first.snooze, reminder: first.reminder)
+        } else {
+            setCurrent(.mixed)
+        }
+    }
+
+    private func currentState(snooze: SnoozeState?, reminder: ReminderItem?) -> TimePickerCurrent {
+        if let reminder { return .reminder(reminder.dueAt, reminder.kind) }
+        switch snooze {
+        case .until(let date, _)?: return .snoozedUntil(date)
+        case .wakeTimeUnknown?: return .wakeTimeUnknown
+        case nil: return .none
+        }
+    }
+
+    private func setCurrent(_ value: TimePickerCurrent) {
+        guard kind == .remind else { return }
+        current = value
+        refresh()
     }
 
     public func apply(snooze: SnoozeState?, reminder: ReminderItem?) {
         switch kind {
         case .remind:
-            if let reminder {
-                current = .reminder(reminder.dueAt, reminder.kind)
-                onlyIfNoReply = reminder.kind == .ifNoReply && offersOnlyIfNoReply
-            } else {
-                switch snooze {
-                case .until(let date, _)?: current = .snoozedUntil(date)
-                case .wakeTimeUnknown?: current = .wakeTimeUnknown
-                case nil: current = .none
-                }
-            }
+            current = currentState(snooze: snooze, reminder: reminder)
+            // Why: picking a new time keeps "only if no one replies" unless the user unticks it
+            if let reminder { onlyIfNoReply = reminder.kind == .ifNoReply && offersOnlyIfNoReply }
         case .sendLater:
             current = .none
         }

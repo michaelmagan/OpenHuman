@@ -210,6 +210,32 @@ struct NotificationsSettingsModelTests {
         #expect(ok.notifier.delivered.first?.title == "Test notification" && okModel.testSent)
     }
 
+    @Test func theTwoOldReminderSwitchesBecomeOneWithoutLosingNotices() async throws {
+        func unified(scheduler: Bool, returned: Bool?) async throws -> (Bool, Bool) {
+            let f = SystemFixture()
+            let defaults = ScopedDefaults("openhuman.test.reminders.\(scheduler).\(String(describing: returned))")
+            defer { defaults.cleanup() }
+            if let returned { defaults.set(returned, forKey: SystemPreferences.snoozeReturnedKey) }
+            let preferences = SystemPreferences(defaults: defaults)
+            try await f.store.set(AppSettings.schedulerReminders, scheduler)
+            await preferences.unifyReminderNotices(f.store)
+            return (try await f.store.get(AppSettings.schedulerReminders), preferences.snoozeReturned)
+        }
+        #expect(try await unified(scheduler: true, returned: false) == (true, true), "either one on keeps notices on")
+        #expect(try await unified(scheduler: false, returned: true) == (true, true))
+        #expect(try await unified(scheduler: false, returned: false) == (false, false))
+        #expect(try await unified(scheduler: false, returned: nil) == (false, false), "an untouched switch is no choice")
+        #expect(try await unified(scheduler: true, returned: nil) == (true, true))
+
+        let f = SystemFixture()
+        let model = NotificationsSettingsModel(environment: f.env)
+        model.start()
+        await eventually(timeout: .seconds(15)) { model.reminderNotices }
+        try await f.store.set(AppSettings.schedulerReminders, false)
+        await eventually(timeout: .seconds(15)) { !model.reminderNotices }
+        #expect(!model.reminderNotices, "the switch shows the one setting the notices follow")
+    }
+
     @Test func preferencesPersistInTheirDefaultsSuite() {
         let defaults = ScopedDefaults("openhuman.test.system")
         defer { defaults.cleanup() }

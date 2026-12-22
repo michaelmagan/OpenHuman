@@ -637,8 +637,9 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     private func customActions(for row: ThreadRow) -> [NSAccessibilityCustomAction] {
         guard let host = resolvedHost else { return [] }
-        let ids: [ActionID] = [.markDone, .trash, .remind, ThreadListActionIDs.reply,
+        var ids: [ActionID] = [.markDone, .trash, .remind, ThreadListActionIDs.reply,
                                ThreadListActionIDs.toggleRead]
+        if row.reminderAt != nil || row.snoozedUntil != nil { ids.insert(.unsnooze, at: 3) }
         let key = row.id
         var actions = ids.filter(host.threadListCanPerform).map { action in
             NSAccessibilityCustomAction(name: Self.title(action, row: row)) { [weak self] in

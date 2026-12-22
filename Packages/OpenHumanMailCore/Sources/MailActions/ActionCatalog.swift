@@ -52,8 +52,7 @@ public enum ActionCatalog {
                          target: .threads, cliCommand: ["gmail", "thread", "modify"], keywords: ["unlabel", "untag"]),
         ActionDescriptor(.createLabel, "Create label…", category: .thread, scopes: listAndReader, changesMail: true,
                          target: .threads, cliCommand: ["gmail", "labels", "create"], keywords: ["new label", "add label"]),
-        // Why: snooze and reminders are one feature, "Remind me"; H was the snooze key and stays as an alias of h
-        ActionDescriptor(.remind, "Remind me…", category: .thread, bindings: [.key("h"), .key("H")],
+        ActionDescriptor(.remind, "Remind me…", category: .thread, bindings: [.key("h")],
                          scopes: listAndReader, changesMail: true, target: .threads, cliCommand: ["gmail", "remind"],
                          keywords: ["reminder", "snooze", "later", "defer", "hide until", "follow up", "nudge",
                                     "if no reply", "someday"],
@@ -62,8 +61,10 @@ public enum ActionCatalog {
                          target: .threads, cliCommand: ["gmail", "unsnooze"],
                          keywords: ["unsnooze", "wake now", "clear reminder", "remove reminder", "unremind", "back to inbox"],
                          module: .reminders),
-        // Older ids, kept so CLI, Shortcuts and stored keymaps still resolve; they do the same as the two above
-        ActionDescriptor(.snooze, "Remind me…", category: .thread, scopes: listAndReader, changesMail: true,
+        // Older ids, kept so CLI, Shortcuts and stored keymaps still resolve; they do the same as the two above.
+        // Why: snooze and reminders are one feature, "Remind me"; H was the snooze key and stays as a hidden alias
+        ActionDescriptor(.snooze, "Remind me…", category: .thread, bindings: [.key("H")], scopes: listAndReader,
+                         changesMail: true,
                          target: .threads, cliCommand: ["gmail", "snooze"], appearsInPalette: false, appearsInMenu: false,
                          module: .reminders),
         ActionDescriptor(.clearReminder, "Cancel reminder", category: .thread, scopes: listAndReader, changesMail: true,
@@ -298,11 +299,11 @@ public enum ActionCatalog {
         ActionDescriptor(.goAllMail, "Go to All mail", category: .navigation, bindings: [.sequence("g", "a")]),
         ActionDescriptor(.goReview, "Go to Review queue", category: .navigation, bindings: [.sequence("g", "r")],
                          cliCommand: ["gmail", "review", "open"], module: .review),
-        // Why: Snoozed became part of Reminders; g z, the Snoozed key, stays as an alias of g h
-        ActionDescriptor(.goSnoozed, "Go to Reminders", category: .navigation, appearsInPalette: false,
-                         appearsInMenu: false, module: .reminders),
-        ActionDescriptor(.goReminders, "Go to Reminders", category: .navigation,
-                         bindings: [.sequence("g", "h"), .sequence("g", "z")], module: .reminders),
+        // Why: Snoozed became part of Reminders; g z, the Snoozed key, stays as a hidden alias of g h
+        ActionDescriptor(.goSnoozed, "Go to Reminders", category: .navigation, bindings: [.sequence("g", "z")],
+                         appearsInPalette: false, appearsInMenu: false, module: .reminders),
+        ActionDescriptor(.goReminders, "Go to Reminders", category: .navigation, bindings: [.sequence("g", "h")],
+                         module: .reminders),
         ActionDescriptor(.goScheduled, "Go to Scheduled", category: .navigation, bindings: [.sequence("g", "y")],
                          module: .sendLater),
         ActionDescriptor(.goLabel, "Go to label…", category: .navigation, bindings: [.sequence("g", "l")],

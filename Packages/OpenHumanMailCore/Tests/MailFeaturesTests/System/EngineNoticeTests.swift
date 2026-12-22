@@ -78,7 +78,9 @@ struct EngineNoticeTests {
         await eventually(timeout: .seconds(15)) { !f.env.notices.toasts.isEmpty }
         #expect(f.env.notices.toasts.first?.message.contains("back in your inbox") == true)
         #expect(f.notifier.delivered.isEmpty)
-        f.env.system.preferences.snoozeReturned = false
+        // The one Reminders switch covers this notice too
+        try await f.store.set(AppSettings.schedulerReminders, false)
+        await eventually(timeout: .seconds(15)) { !f.env.system.preferences.snoozeReturned }
         f.active.isActive = false
         await f.env.system.handle(.snoozeWoke(row.id, overdue: 0))
         await service.flushNow()

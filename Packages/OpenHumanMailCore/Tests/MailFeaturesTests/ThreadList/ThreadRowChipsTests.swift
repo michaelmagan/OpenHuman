@@ -93,6 +93,17 @@ private let labels: [Int64: LabelInfo] = [
     #expect(local.text == label.text && local.isUpcoming)
 }
 
+@Test func theRemindersListShowsTheDueTimeOnEveryDay() {
+    let tomorrow = now.addingTimeInterval(86_400 - 5 * 3_600)
+    let shown = format.dateColumn(row(reminderAt: tomorrow), location: .system(.reminders), now: now)
+    #expect(shown.text.hasPrefix("TOMORROW ") && shown.text.contains(":00"), "\(shown.text)")
+    let later = Date(timeIntervalSince1970: 1_792_310_400)
+    let far = format.dateColumn(row(snoozedUntil: later), location: .system(.reminders), now: now)
+    #expect(far.text.hasPrefix("OCT 18 ") && far.text.contains(":00"), "\(far.text)")
+    let scheduled = format.upcomingDate(later, now: now)
+    #expect(scheduled == "OCT 18", "other lists keep the short date")
+}
+
 @Test func voiceOverReadsTheWholeRow() {
     let context = ThreadRowChipContext(location: .system(.inbox), labels: labels)
     let r = row(important: true, categories: [10], labels: [20], starred: true, attachments: 1)

@@ -712,7 +712,10 @@ final class ThreadRowStyle {
         default: nil
         }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return (String(localized: "Someday"), true) }
-        if let upcoming { return (format.spokenUpcomingDate(upcoming, now: now), true) }
+        // Why: a reminder's time matters as much as its day, so Reminders shows it on every row ("Tomorrow 8:00 AM")
+        if let upcoming {
+            return (format.spokenUpcomingDate(upcoming, now: now, withTime: location.isRemindersList), true)
+        }
         return (listDate(row.lastMessageAt, format: format, now: now), false)
     }
 

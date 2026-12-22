@@ -28,6 +28,7 @@ public final class NotificationService {
 
     private var accountsTask: Task<Void, Never>?
     private var reviewTask: Task<Void, Never>?
+    private var settingsTask: Task<Void, Never>?
     private var mailTasks: [AccountID: Task<Void, Never>] = [:]
     private var seen: [AccountID: [ThreadKey: Date]] = [:]
     private var newMail: [AccountID: [ThreadRow]] = [:]
@@ -62,6 +63,7 @@ public final class NotificationService {
     isolated deinit {
         accountsTask?.cancel()
         reviewTask?.cancel()
+        settingsTask?.cancel()
         for task in mailTasks.values { task.cancel() }
         for task in flushTasks.values { task.cancel() }
     }
@@ -79,6 +81,10 @@ public final class NotificationService {
                 }
             } catch {}
         }
+        if let settings = environment?.settings {
+            let preferences = self.preferences
+            settingsTask = Task { await preferences.followReminderNotices(settings) }
+        }
         reviewTask = Task { [weak self] in
             do {
                 for try await drafts in data.reviewQueue(nil) {
@@ -92,8 +98,10 @@ public final class NotificationService {
     public func stop() {
         accountsTask?.cancel()
         reviewTask?.cancel()
+        settingsTask?.cancel()
         accountsTask = nil
         reviewTask = nil
+        settingsTask = nil
         for task in mailTasks.values { task.cancel() }
         mailTasks = [:]
         notifier.setResponder(nil)

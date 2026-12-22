@@ -145,7 +145,7 @@ import Testing
     #expect(report.cancelledReminders.count == 1)
     let inbox = try await keys(store, .system(.inbox))
     #expect(inbox.first == archived, "a fired reminder brings the thread back, boosted")
-    #expect(!inbox.contains(snoozed), "the snooze keeps control of the inbox")
+    #expect(inbox.contains(snoozed), "the reminder replaced the snooze, so it returns like the others")
     #expect(try await first(store.reminders(work)).map(\.thread) == [special(11).row.id], "the not-yet-due one stays")
 }
 

@@ -40,7 +40,7 @@ public struct SequenceHint: Hashable, Sendable {
     public static func make(prefix: KeyBinding.Chord, scopes: [ActionScope],
                             descriptors: [ActionDescriptor]) -> SequenceHint {
         var lines: [ShortcutLine] = []
-        for descriptor in descriptors {
+        for descriptor in descriptors where !descriptor.isHiddenAlias {
             for binding in descriptor.defaultBindings where binding.chords.count == 2 && binding.chords[0] == prefix {
                 guard !descriptor.scopes(of: binding).isDisjoint(with: scopes) else { continue }
                 lines.append(ShortcutLine(action: descriptor.id, title: descriptor.title,
@@ -68,7 +68,7 @@ public struct ShortcutSheet: Hashable, Sendable {
 
     public init(descriptors: [ActionDescriptor]) {
         var navigate: [ShortcutLine] = [], act: [ShortcutLine] = [], write: [ShortcutLine] = []
-        for descriptor in descriptors where !descriptor.defaultBindings.isEmpty {
+        for descriptor in descriptors where !descriptor.defaultBindings.isEmpty && !descriptor.isHiddenAlias {
             let places = descriptor.defaultBindings.map {
                 descriptor.id == .instantIntro ? "Composer" : ShortcutLine.placeName(of: descriptor.scopes(of: $0))
             }
