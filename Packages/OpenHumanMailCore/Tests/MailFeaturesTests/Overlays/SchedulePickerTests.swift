@@ -75,6 +75,31 @@ import Testing
         #expect(back.map(\.thread) == [key] && back.first?.kind == .ifNoReply)
     }
 
+    @Test func doneOnTwoRemindersAtOneTimeUndoesBothWithTheirConditions() async throws {
+        let f = OverlayFixture()
+        await f.loaded(10)
+        let keys = Array(f.rows.prefix(2).map(\.id))
+        let due = fixedNow.addingTimeInterval(2 * 86_400)
+        await f.registry.threadActions?.remind(keys[0], at: due, kind: .always, host: f.router)?.value
+        await f.registry.threadActions?.remind(keys[1], at: due, kind: .ifNoReply, host: f.router)?.value
+        f.router.go(to: .system(.reminders))
+        await untilObserved { keys.allSatisfy { key in f.rows.contains { $0.id == key } } }
+        let list = try #require(f.router.list)
+        list.setCursor(keys[0])
+        for key in keys { f.router.active?.selection.toggle(key) }
+        #expect(await f.run(.markDone))
+        await f.settled()
+        #expect(f.hasToast("Marked 2 conversations done"))
+        #expect(try await Self.reminders(f).filter { keys.contains($0.thread) }.isEmpty)
+        #expect(await f.run(.undo))
+        await f.settled()
+        let back = try await Self.reminders(f).filter { keys.contains($0.thread) }
+        #expect(Set(back.map(\.thread)) == Set(keys))
+        #expect(back.first { $0.thread == keys[0] }?.kind == .always)
+        #expect(back.first { $0.thread == keys[1] }?.kind == .ifNoReply)
+        #expect(back.allSatisfy { $0.dueAt == ScheduleStamp.floorToMinute(due) || $0.dueAt == due })
+    }
+
     @Test func severalConversationsShowACurrentTimeOnlyWhenTheyShareIt() async throws {
         let f = OverlayFixture()
         await f.loaded(10)

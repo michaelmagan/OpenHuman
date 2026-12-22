@@ -186,6 +186,11 @@ enum SnoozeMutations {
         return ActionReceipt(operationIDs: ops, undo: undo, exactUndo: fresh && !anyInInbox ? .clearSnooze(acted) : nil)
     }
 
+    static func isMalformed(_ name: String) -> Bool {
+        if case .malformed = ScheduleLabel.parse(name) { return true }
+        return false
+    }
+
     /// The action that sets these reminders back. A condition only travels on a single thread's reminder action.
     static func restore(_ refs: [ThreadRef], wakeAt: Int64, condition: ScheduleLabel.Condition) -> MailAction? {
         let due = MailStore.storeDate(millis: wakeAt)
@@ -202,7 +207,6 @@ enum SnoozeMutations {
         var acted: [ThreadRef] = []
         var mids = Set<Int64>(), tids = Set<Int64>()
         var exact = ExactUndo()
-        var retiredLocal = false
         let markUnread = toInbox ? try MailStore.snoozeMarkUnread(in: db) : false
         let now = nowMillis()
 
@@ -221,7 +225,6 @@ enum SnoozeMutations {
             // Why: a local reminder not yet moved to labels has nothing in Gmail for a cancelled op to bring back; undo
             // puts it back as the label reminder it migrates to
             let before = try namesBefore(states, index: index, account: a, in: db)
-            if states.contains(where: { $0.localReminder != nil }) { retiredLocal = true }
             let stateTids = states.map(\.ref.rowID.rawValue)
             try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
             // Why: a queued return already brings the thread back to the Inbox, as this change does
@@ -266,8 +269,10 @@ enum SnoozeMutations {
         try ThreadAggregator.refresh(tids: tids, in: db)
         guard !acted.isEmpty else { return ActionReceipt(operationIDs: []) }
         let undo = Previous.common(previous).flatMap { restore(acted, wakeAt: $0.wakeAt, condition: $0.condition) }
-        let edits = exact.edits
-        if retiredLocal, validEdits(edits) {
+        // Why: one restore action cannot carry several if-no-reply reminders or mixed conditions; the exact edits can.
+        // An unreadable stamp is never put back.
+        let edits = exact.edits.filter { !$0.add.contains { isMalformed($0.rawValue) } }
+        if validEdits(edits) {
             return ActionReceipt(operationIDs: ops, undo: undo ?? tag(acted, labels: edits.flatMap(\.add)),
                                  exactUndo: .modifyMessages(edits))
         }
