@@ -151,13 +151,15 @@ import Testing
     }
 }
 
-@Test func onlyMovementRepeats() {
+@Test func onlyMovementAndZoomStepsRepeat() {
+    // Zoom In and Zoom Out repeat while ⌘+ or ⌘- is held, as in browsers. Actual Size runs once per press.
     let movement: Set<ActionID> = [.nextThread, .previousThread, .nextSplit, .previousSplit, .extendSelectionDown,
-                                   .extendSelectionUp, .nextMessage, .previousMessage, .reviewNext, .reviewPrevious]
+                                   .extendSelectionUp, .nextMessage, .previousMessage, .reviewNext, .reviewPrevious,
+                                   .zoomIn, .zoomOut]
     for descriptor in ActionCatalog.all {
         #expect(descriptor.allowsKeyRepeat == movement.contains(descriptor.id), "\(descriptor.id)")
     }
-    for id in [ActionID.compose, .composeInWindow, .search, .reply, .replyAll, .forward, .commandPalette, .shortcutHelp] {
+    for id in [ActionID.compose, .composeInWindow, .search, .reply, .replyAll, .forward, .commandPalette, .shortcutHelp, .zoomReset] {
         #expect(ActionCatalog.descriptor(id)?.allowsKeyRepeat == false, "\(id) runs once per press")
     }
     #expect(ActionCatalog.descriptor(.reviewNext)?.rebound([.key("y")]).allowsKeyRepeat == true, "a keymap keeps it")
