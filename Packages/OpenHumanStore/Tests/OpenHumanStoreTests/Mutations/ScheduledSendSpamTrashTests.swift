@@ -43,10 +43,22 @@ import Testing
         try f.ops([.pending]).filter { if case .upsertDraft = $0.payload { return true } else { return false } }.count
     }
 
+    // Why: the store reads the wall clock, so the time passing is simulated by moving the send time into the past. A
+    // hold's mark records the send time it was made for, and a different time means the user rescheduled, which drops
+    // the hold. So the mark moves with it, as though the earlier time had been the schedule all along
     private func pastSendTime(_ f: MutationFixture, _ id: DraftID) throws {
         let past = epochMillis(Date().addingTimeInterval(-60))
         try f.store.write { db in
+            let previous = try Int64.fetchOne(db, sql: "SELECT send_at FROM drafts WHERE draft_uuid = ?",
+                                              arguments: [id.rawValue])
             try db.execute(sql: "UPDATE drafts SET send_at = ? WHERE draft_uuid = ?", arguments: [past, id.rawValue])
+            var marks = try ScheduledSendHolds.marks(account: f.account.rawValue, in: db)
+            guard var mark = marks[id.rawValue], mark.sendAt == previous else { return }
+            mark.sendAt = past
+            marks[id.rawValue] = mark
+            let json = String(decoding: try JSONEncoder().encode(marks), as: UTF8.self)
+            try db.execute(sql: "UPDATE settings SET value_json = ? WHERE key = ?",
+                           arguments: [json, ScheduledSendHolds.marksKey])
         }
     }
 

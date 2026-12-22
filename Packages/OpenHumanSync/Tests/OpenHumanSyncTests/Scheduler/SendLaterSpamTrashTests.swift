@@ -77,7 +77,8 @@ import Testing
         let held = try #require(try h.store.draft(id))
         #expect(held.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason))
         #expect(held.sendAt == synced.sendAt, "the draft keeps its time")
-        #expect(events.needsConfirmation.contains(id))
+        // Why: events reach the recorder through the engine's stream on another task, after the store write
+        try await eventually("the hold is announced") { events.needsConfirmation.contains(id) }
 
         h.clock.advance(to: sendAt.addingTimeInterval(1))
         try await anotherPass(scheduler)
