@@ -144,10 +144,13 @@ public struct ThreadRowFormatting: Sendable {
         return date.formatted(style)
     }
 
+    /// When a row in Reminders is due: a reminder kept on this device, or one held in Gmail labels.
+    static func reminderDue(_ row: ThreadRow) -> Date? { row.reminderAt ?? row.snoozedUntil }
+
     public func dateColumn(_ row: ThreadRow, location: MailLocation, now: Date) -> (text: String, isUpcoming: Bool) {
         let upcoming: Date? = switch location {
         case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.reminders): Self.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
@@ -323,7 +326,7 @@ public struct ThreadRowFormatting: Sendable {
     private func spokenDate(_ row: ThreadRow, location: MailLocation, now: Date, column: String) -> String {
         let upcoming: Date? = switch location {
         case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.reminders): Self.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }

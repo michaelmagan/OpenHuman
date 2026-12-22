@@ -23,9 +23,9 @@ extension ScheduleDerivation {
         for message in messages where message.visible {
             for name in message.names {
                 switch ScheduleLabel.parse(name) {
-                case let .schedule(label) where label.kind == .snoozed:
+                case let .schedule(label) where label.isReminder:
                     stamps[name] = label
-                case .marker(.snoozed), .malformed(.snoozed):
+                case .marker(.snoozed), .malformed(.snoozed), .marker(.reminder), .malformed(.reminder):
                     marked = true
                 default:
                     break

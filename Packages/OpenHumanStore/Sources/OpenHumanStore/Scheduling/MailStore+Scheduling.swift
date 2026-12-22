@@ -57,8 +57,8 @@ extension MailStore: SchedulingStoring {
                 SELECT MIN(due_at) FROM reminders WHERE account_id = ? AND state = 'active'
                 """, arguments: [a]) { times.append(t) }
             if kinds.contains(.snooze), let t = try Int64.fetchOne(db, sql: """
-                SELECT MIN(wake_at) FROM snoozes WHERE account_id = ? AND status = 'active'
-                """, arguments: [a]) { times.append(t) }
+                SELECT MIN(wake_at) FROM snoozes WHERE account_id = ? AND status = 'active' AND wake_at < ?
+                """, arguments: [a, Self.somedayMillis]) { times.append(t) }
             if kinds.contains(.sendLater), let t = try Int64.fetchOne(db, sql: """
                 SELECT MIN(send_at) FROM drafts WHERE account_id = ? AND state = 'scheduled'
                   AND local_version <= synced_version AND gmail_draft_id IS NOT NULL
@@ -71,14 +71,14 @@ extension MailStore: SchedulingStoring {
                            now: Date) throws -> ActionReceipt {
         try write { db in
             let add = try Self.snoozeMarkUnread(in: db) ? ["INBOX", "UNREAD"] : ["INBOX"]
-            return try Self.schedulerLabels(thread, removeNames: [OHGmailLabels.snoozed] + confirmedLabels, add: add,
+            return try Self.schedulerLabels(thread, removeNames: [OHGmailLabels.snoozed, OHGmailLabels.reminder] + confirmedLabels, add: add,
                                             messageIDs: messageIDs, boostAt: Self.storeMillis(now), notBefore: Self.storeMillis(now), in: db)
         }
     }
 
     public func clearSnooze(_ thread: ThreadRef, confirmedLabels: [String], messageIDs: [GmailMessageID]) throws -> ActionReceipt {
         try write { db in
-            try Self.schedulerLabels(thread, removeNames: [OHGmailLabels.snoozed] + confirmedLabels, add: [],
+            try Self.schedulerLabels(thread, removeNames: [OHGmailLabels.snoozed, OHGmailLabels.reminder] + confirmedLabels, add: [],
                                      messageIDs: messageIDs, boostAt: nil, notBefore: 0, in: db)
         }
     }
@@ -90,6 +90,9 @@ extension MailStore: SchedulingStoring {
                                      boostAt: nil, notBefore: 0, in: db)
         }
     }
+
+    /// Someday reminders never come due; anything at or past this is one.
+    static let somedayMillis: Int64 = 221_845_392_000_000
 
     public static let scheduledUploadFailedReason = "upload failed"
 

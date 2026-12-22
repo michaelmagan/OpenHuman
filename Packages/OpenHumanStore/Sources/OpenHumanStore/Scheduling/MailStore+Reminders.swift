@@ -10,6 +10,7 @@ extension MailStore: ReminderStoring {
             let tid: Int64 = r["tid"], account: Int64 = r["account_id"]
             func finish(_ state: String) throws {
                 try db.execute(sql: "UPDATE reminders SET state = ? WHERE reminder_id = ?", arguments: [state, id])
+                try ReminderMigration.forget([id], account: account, in: db)
             }
             let ifNoReply = (r["condition"] as String) == ReminderCondition.ifNoReply.rawValue
             let replied = try ifNoReply && Self.hasReply(tid: tid, account: account, anchor: r["anchor_message_id"], in: db)
@@ -25,7 +26,11 @@ extension MailStore: ReminderStoring {
                 return nil
             }
             try finish("fired")
-            if try Int.fetchOne(db, sql: "SELECT 1 FROM snoozes WHERE tid = ?", arguments: [tid]) != nil {
+            // Why: a reminder label due no later than this one returns the thread itself; a later one must not
+            // swallow this reminder
+            if try Int.fetchOne(db, sql: """
+                SELECT 1 FROM snoozes WHERE tid = ? AND status = 'active' AND wake_at IS NOT NULL AND wake_at <= ?
+                """, arguments: [tid, r["due_at"] as Int64]) != nil {
                 try ThreadAggregator.refresh(tids: [tid], in: db)
                 return nil
             }

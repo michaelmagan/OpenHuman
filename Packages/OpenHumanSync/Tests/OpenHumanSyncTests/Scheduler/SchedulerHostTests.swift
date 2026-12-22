@@ -157,7 +157,9 @@ private final class Emitted: Sendable {
         let done = try await engine.perform(.archive([try h.ref(thread)]), origin: .app)
         try await eventually("Mark done drained") { try h.store.operation(done.operationIDs[0])?.status == .succeeded }
         let due = h.clock.now.addingTimeInterval(300)
-        _ = try await engine.perform(.setReminder(try h.ref(thread), dueAt: due, condition: .always), origin: .app)
+        // A reminder kept only on this Mac (made by an older build): the reminder runner fires it on its own
+        try h.store.setLocalReminderForTesting(try h.ref(thread), dueAt: due, condition: .always)
+        await scheduler.poke()
         h.clock.advance(to: due)
         try await eventually("reminder fired") { events.remindersFired.count == 1 }
         try await eventually("back in the inbox on Gmail") { (await h.serverLabels(ofThread: thread)).contains("INBOX") }

@@ -119,7 +119,7 @@ struct DraftMessage: Sendable {
         switch ScheduleLabel.parse(name) {
         case .schedule(let label): return label.kind == .scheduled
         case .marker(let kind), .malformed(let kind): return kind == .scheduled
-        case .notOurs: return false
+        case .returned, .notOurs: return false
         }
     }
 

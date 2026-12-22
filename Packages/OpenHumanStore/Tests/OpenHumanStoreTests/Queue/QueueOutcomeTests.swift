@@ -63,7 +63,7 @@ import Testing
         #expect(try f.ops([.pending]).filter { $0.kind == .createLabel }.count == 3)
         _ = try f.store.apply(.moveToInbox([refs[0]]), origin: .app)
         try f.drain()
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
         let id = try #require(try f.store.activeReminders(account: f.account, limit: 1).first?.reminder.id)
         _ = try f.store.apply(.archive([refs[0]]), origin: .app)
         let fired = try #require(try f.store.fireReminder(id, now: nine, satisfied: false))
@@ -105,11 +105,11 @@ import Testing
         let f = try MutationFixture()
         let refs = try f.seed(1)
         _ = try f.store.apply(.snooze(refs, until: nine), origin: .app)
-        try f.labels([("L_mark", OHGmailLabels.snoozed)])
+        try f.labels([("L_mark", OHGmailLabels.reminder)])
         let create = try #require(try f.claim().first)
         try f.store.complete(create.id, outcome: .labelCreated(LabelUpsert(gmailLabelID: GmailLabelID("L_mark"),
-                                                                           name: OHGmailLabels.snoozed, type: "user")))
-        #expect(try f.raw("SELECT count(*) AS n FROM labels WHERE name = ?", [OHGmailLabels.snoozed]).first?["n"] as Int? == 1)
+                                                                           name: OHGmailLabels.reminder, type: "user")))
+        #expect(try f.raw("SELECT count(*) AS n FROM labels WHERE name = ?", [OHGmailLabels.reminder]).first?["n"] as Int? == 1)
         try f.drain()
         #expect(try f.server("m1").contains("L_mark"))
     }

@@ -11,6 +11,12 @@ enum ThreadActions {
         for (account, accountTids) in try MailStore.byAccount(refs, in: db) {
             try MailStore.requireWritableAccount(account, in: db)
             let targets = try Targets.select(account: account.rawValue, tids: accountTids, scope: scope, in: db)
+            var remove = remove
+            // Why: the "Reminder" marker only means something while the thread is in the Inbox
+            if remove.contains("INBOX"), let returned = try returnedKey(account: account.rawValue, in: db),
+               targets.contains(where: { $0.labels.contains(returned) }) {
+                remove.append(returned)
+            }
             guard Targets.wouldChange(targets, add: add, remove: remove) else { continue }
             let op = try OpWriter.modifyLabels(account: account.rawValue, targets: targets, add: add, remove: remove,
                                                origin: origin, in: db)
@@ -23,6 +29,11 @@ enum ThreadActions {
         try ThreadAggregator.refresh(tids: tids, in: db)
         return ActionReceipt(operationIDs: ops, undo: ops.isEmpty ? nil : undo,
                              exactUndo: ops.isEmpty ? nil : undo.flatMap { delta.exactUndo(of: $0) })
+    }
+
+    static func returnedKey(account: Int64, in db: Database) throws -> String? {
+        try String.fetchOne(db.cached("SELECT key FROM labels WHERE account_id = ? AND name = ?"),
+                            arguments: [account, OHGmailLabels.reminderReturned])
     }
 
     static func clearInboxFromDrafts(tids: Set<Int64>, in db: Database) throws {

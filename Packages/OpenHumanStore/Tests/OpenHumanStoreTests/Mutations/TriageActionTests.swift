@@ -188,7 +188,7 @@ import Testing
         let f = try MutationFixture()
         try f.labels([("L_c", "Clients")])
         let refs = try f.seed(1)
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
         for action: MailAction in [.archive(refs), .markRead(refs), .star(refs), .modifyLabels(refs, add: [GmailLabelID("L_c")], remove: []),
                                    .markSpam(refs), .markNotSpam(refs), .trash(refs), .untrash(refs), .moveToInbox(refs)] {
             _ = try f.store.apply(action, origin: .app)
