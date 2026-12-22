@@ -100,13 +100,14 @@ import Testing
         let h = try await WriteHarness()
         let drainer = h.drainer(api: try h.client)
         let until = ScheduleStamp.floorToMinute(testNow.addingTimeInterval(86_400))
-        let stamp = ScheduleLabel(kind: .snoozed, due: until).name
+        let stamp = ScheduleLabel(kind: .reminder, due: until).name
+        #expect(stamp.hasPrefix("OpenHuman/Reminder/"))
         _ = try h.store.apply(.snooze([try h.ref(h.threads[0])], until: until), origin: .app)
         await drainer.drainOnce()
         #expect(try h.ops([.pending, .inFlight, .failed]).isEmpty)
         let stampLabel = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: stamp)))
         #expect(stampLabel.labelListVisibility == "labelHide" && stampLabel.messageListVisibility == "hide")
-        let marker = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: OHGmailLabels.snoozed)))
+        let marker = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: OHGmailLabels.reminder)))
         #expect(marker.labelListVisibility == "labelShow" && marker.messageListVisibility == "hide")
         let labels = await h.serverLabels(ofThread: h.threads[0])
         #expect(!labels.contains("INBOX") && labels.contains(stampLabel.id) && labels.contains(marker.id))

@@ -43,7 +43,7 @@ import Testing
         #expect(r.err.contains("Without --dry-run this command exits 5 mail_changes_in_app"))
         let remind = await h.run(["gmail", "remind", "t1", "--at", "+2h", "--dry-run", "--json"])
         #expect(remind.code == 0 && remind.data["verb"] as? String == "remind")
-        #expect(remind.data["note"] as? String == "Reminders are kept on this Mac only.")
+        #expect(remind.data["note"] as? String == "Reminders sync to your other devices through Gmail.")
         let alias = await h.run(["gmail", "archive", "t3", "--dry-run", "--json"])
         #expect(alias.code == 0 && alias.json["command"] as? String == "gmail.done")
         #expect((await h.run(["gmail", "snooze", "t1", "--until", "nonsense", "--dry-run", "--json"])).errorCode == "bad_date")

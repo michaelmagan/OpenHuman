@@ -59,9 +59,9 @@ enum ConfigKeys {
                       try store.setSetting(.bodyMaxMessages, try integer(text, 0...10_000_000), scope: .global)
                   }, abstract: "Most message bodies the background download keeps per account; `none` for no cap."),
         boolKey(.snoozeMarkUnread, "Snoozed threads come back unread."),
-        boolKey(.schedulerSnoozeEnabled, "The app wakes snoozed threads (safety key).", mail: true),
+        boolKey(.schedulerSnoozeEnabled, "Older snooze switch; due snoozes always return (safety key).", mail: true),
         boolKey(.schedulerSendLaterEnabled, "The app sends scheduled messages (safety key).", mail: true),
-        boolKey(.schedulerRemindersEnabled, "The app fires reminders (safety key).", mail: true),
+        boolKey(.schedulerRemindersEnabled, "Reminder notices; due reminders always return (safety key).", mail: true),
         boolKey(.cliReadonlyDefault, "The CLI is read-only unless a command opts out (safety key)."),
         ConfigKey(name: SettingKey<[String]?>.cliAllowedCommands.name, safety: true,
                   get: { OutValue.optString(try $0.setting(.cliAllowedCommands, scope: .global)?.joined(separator: ",")) ?? .string("") },

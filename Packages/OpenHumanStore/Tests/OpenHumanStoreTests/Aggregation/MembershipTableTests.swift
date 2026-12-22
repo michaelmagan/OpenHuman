@@ -96,7 +96,7 @@ private func at(_ minutes: Int) -> Int64 { baseMillis + Int64(minutes) * 60_000 
         _ = try f.store.deleteMessages([GmailMessageID("m1")], account: f.account, historyID: HistoryID(5))
         let row = try f.threadRow("t1")
         #expect(row["message_count"] as Int == 0 && row["draft_count"] as Int == 1 && !(row["in_inbox"] as Bool))
-        #expect(try f.keys("t1") == ["oh:reminders"])
+        #expect(try f.keys("t1") == ["oh:reminders", "oh:snoozed"])
         try f.mutate { db in try db.execute(sql: "UPDATE drafts SET state = 'discarded'") }
         #expect(try f.store.thread(account: f.account, gmailThreadID: GmailThreadID("t1")) == nil)
         #expect(try f.store.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM reminders") } == 0)

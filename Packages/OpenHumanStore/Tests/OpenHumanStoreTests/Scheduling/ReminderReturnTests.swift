@@ -10,7 +10,8 @@ private let yearThreeThousand = Date(timeIntervalSince1970: 32_503_680_000)
 private extension MutationFixture {
     @discardableResult
     func fireAlways(_ thread: String, at now: Date) throws -> ActionReceipt? {
-        _ = try store.apply(.setReminder(try ref(thread), dueAt: now, condition: .always), origin: .app)
+        let target = try ref(thread)
+        _ = try store.write { db in try ReminderMutations.set(target, dueAt: now, condition: .always, in: db) }
         let id = try #require(try store.activeReminders(account: account, limit: 50)
             .first { $0.ref.gmailThreadID.rawValue == thread }?.reminder.id)
         return try store.fireReminder(id, now: now, satisfied: false)
@@ -153,7 +154,8 @@ private extension MutationFixture {
         let f = try MutationFixture()
         try f.archivedAndInbox()
         try f.fireAlways("t1", at: nine)
-        let again = try f.store.apply(.setReminder(try f.ref("t1"), dueAt: ten, condition: .always), origin: .app)
+        let t1 = try f.ref("t1")
+        let again = try f.store.write { db in try ReminderMutations.set(t1, dueAt: ten, condition: .always, in: db) }
         #expect(try !f.isReturned("t1"))
         _ = try f.store.undo(again, origin: .app)
         #expect(try f.isReturned("t1"))
@@ -164,7 +166,8 @@ private extension MutationFixture {
         try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: []),
                       .fixture("m2", thread: "t2", minutes: 2, labels: ["TRASH"])])
         for thread in ["t1", "t2"] {
-            _ = try f.store.apply(.setReminder(try f.ref(thread), dueAt: nine, condition: .ifNoReply), origin: .app)
+            let target = try f.ref(thread)
+            _ = try f.store.write { db in try ReminderMutations.set(target, dueAt: nine, condition: .ifNoReply, in: db) }
         }
         let ids = Dictionary(uniqueKeysWithValues: try f.store.activeReminders(account: f.account, limit: 10).map {
             ($0.ref.gmailThreadID.rawValue, $0.reminder.id)
@@ -261,7 +264,7 @@ private extension MutationFixture {
         try store.upsertLabels(OpenHumanStoreTesting.systemLabels, account: account, removeMissing: false)
         _ = try store.upsertMessages([.fixture("m1", thread: "t1", minutes: 1, labels: [])], account: account, generation: 1)
         let ref = try #require(try store.thread(account: account, gmailThreadID: GmailThreadID("t1")))
-        _ = try store.apply(.setReminder(ref, dueAt: nine, condition: .always), origin: .app)
+        _ = try store.write { db in try ReminderMutations.set(ref, dueAt: nine, condition: .always, in: db) }
         let id = try #require(try store.activeReminders(account: account, limit: 10).first?.reminder.id)
         _ = try store.fireReminder(id, now: nine, satisfied: false)
         #expect(try store.thread(ref)?.returnedByReminder == true)

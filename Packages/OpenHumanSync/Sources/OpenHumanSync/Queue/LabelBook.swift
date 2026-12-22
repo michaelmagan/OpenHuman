@@ -62,7 +62,7 @@ struct LabelBook: Sendable {
         }
         switch ScheduleLabel.parse(name) {
         case .schedule: return ("labelHide", "hide")
-        case .marker: return ("labelShow", "hide")
+        case .marker, .returned: return ("labelShow", "hide")
         case .malformed, .notOurs: return (nil, nil)
         }
     }

@@ -211,7 +211,8 @@ extension MailStore: OperationQueueStoring {
 }
 
 extension MailStore {
-    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", deletedElsewhere, sentUnrecorded]
+    // Why: "superseded" is a reminder change another device made first; it ends cancelled, never as a failure
+    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", "superseded", deletedElsewhere, sentUnrecorded]
     public static let deletedElsewhere = "deleted_elsewhere"
     // Gmail sent the draft, but its sent copy could not be recorded here: the op and the draft end as sent, and the
     // copy arrives with the next sync

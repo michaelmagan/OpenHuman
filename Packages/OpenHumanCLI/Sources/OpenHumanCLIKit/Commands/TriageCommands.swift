@@ -149,7 +149,7 @@ struct GmailUnsnooze: MailChangeCommand {
 struct GmailRemind: MailChangeCommand {
     static let path = "gmail.remind"
     static let verb = "remind"
-    static let dataNote: String? = "Reminders are kept on this Mac only."
+    static let dataNote: String? = "Reminders sync to your other devices through Gmail."
     static let configuration = CommandConfiguration(commandName: "remind", abstract: "Remind me about a thread. Refused: make mail changes in OpenHuman Mail.")
     @OptionGroup var global: GlobalOptions
     @OptionGroup var write: WriteOptions
@@ -163,7 +163,7 @@ struct GmailRemind: MailChangeCommand {
 struct GmailUnremind: MailChangeCommand {
     static let path = "gmail.unremind"
     static let verb = "unremind"
-    static let dataNote: String? = "Reminders are kept on this Mac only."
+    static let dataNote: String? = "Reminders sync to your other devices through Gmail."
     static let configuration = CommandConfiguration(commandName: "unremind", abstract: "Cancel the thread's reminder. Refused: make mail changes in OpenHuman Mail.")
     @OptionGroup var global: GlobalOptions
     @OptionGroup var write: WriteOptions
