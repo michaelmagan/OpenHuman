@@ -189,8 +189,7 @@ extension SnoozeMutations {
             let has = now[t.mid] ?? []
             var add = wanted.subtracting(family(has)), remove = family(has).subtracting(wanted)
             // Why: cancelling the change's unsent op can bring back an INBOX that an earlier, superseded op removed
-            // Why: a reminder never stays on an Inbox message, as in remind()
-            let inbox = !wanted.contains(where: isStamp) && (toInbox || (!fromInbox && inInbox[t.gmailID] == true))
+            let inbox = toInbox || (!fromInbox && inInbox[t.gmailID] == true)
             if inbox && !has.contains("INBOX") { add.insert("INBOX") }
             if !inbox && has.contains("INBOX") { remove.insert("INBOX") }
             guard !add.isEmpty || !remove.isEmpty else { continue }
