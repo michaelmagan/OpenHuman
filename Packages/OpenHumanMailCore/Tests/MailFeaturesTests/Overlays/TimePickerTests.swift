@@ -368,7 +368,7 @@ private final class Recorder {
         model.text = "today 5pm"
         #expect(model.hint == nil)
         model.confirm()
-        #expect(out.values == [.at(at(17), .ifNoReply)])
+        #expect(out.values == [.at(at(17), .always)], "only if no one replies is off until it is ticked")
     }
 
     @Test func thePickersGridAndInitialsFollowItsFirstWeekday() {

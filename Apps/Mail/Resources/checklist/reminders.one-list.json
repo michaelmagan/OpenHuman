@@ -9,7 +9,7 @@
     "Press g h, then open All mail"
   ],
   "deepLink": null,
-  "expected": "Each choice says Reminder set for … and the rows leave the Inbox. The sidebar has Reminders and no Snoozed. Reminders lists them soonest first with the due time in the date column, If no reply on the conditional one, Someday last. With Someday under the cursor the checkbox is greyed. In All mail those rows show a small bell.",
+  "expected": "Each choice says Reminder set for … and the rows leave the Inbox. The sidebar has Reminders and no Snoozed. Reminders lists them soonest first with the due time in the date column, If no reply on the conditional one, Someday last. On Someday the checkbox is greyed: Not for Someday. In All mail those rows show a small bell.",
   "requires": "fake",
   "addedIn": "2026-12-21"
 }

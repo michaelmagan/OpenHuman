@@ -75,13 +75,15 @@ extension State {
             reminders[key] = FakeReminder(id: ids.nextReminder(), thread: key, dueAt: dueAt, kind: kind,
                                           anchor: threads[key]?.messages.last?.summary.id)
             invalidate([key])
-            let ops = labelEdit("setReminder", [key], .visible, add: [], remove: [FakeLabels.inbox])
+            let leaves = changes([key], .visible, add: [], remove: [FakeLabels.inbox])
+            let ops = leaves ? labelEdit("setReminder", [key], .visible, add: [], remove: [FakeLabels.inbox]) : []
             return (ops, [previous.map { .setReminder(key, dueAt: $0.dueAt, kind: $0.kind) } ?? .cancelReminder(key)])
         case .cancelReminder(let key):
             // "Cancel reminder" moves the conversation back to the Inbox, so nothing quietly disappears
             guard let previous = reminders.removeValue(forKey: key) else { return unsnooze([key], now: now) }
             invalidate([key])
-            let ops = labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: [])
+            let returns = changes([key], .visible, add: [FakeLabels.inbox], remove: [])
+            let ops = returns ? labelEdit("cancelReminder", [key], .visible, add: [FakeLabels.inbox], remove: []) : []
             return (ops, [.setReminder(key, dueAt: previous.dueAt, kind: previous.kind)])
         }
     }
@@ -256,7 +258,24 @@ extension State {
             return try perform(receipt.undo, now: now)
         }
         guard cancelled > 0 else { return nil }
+        // Why: cancelling the pending label edits does not reach reminders kept in local state, so put those back too
+        restoreReminders(receipt.undo)
         return FakeReceipt(operations: [], undo: receipt.redo, redo: receipt.undo)
+    }
+
+    mutating func restoreReminders(_ commands: [MailCommand]) {
+        for command in commands {
+            switch command {
+            case .setReminder(let key, let dueAt, let kind):
+                reminders[key] = FakeReminder(id: ids.nextReminder(), thread: key, dueAt: dueAt, kind: kind,
+                                              anchor: threads[key]?.messages.last?.summary.id)
+                invalidate([key])
+            case .cancelReminder(let key):
+                if reminders.removeValue(forKey: key) != nil { invalidate([key]) }
+            default:
+                continue
+            }
+        }
     }
 
     func canReachGmail(_ account: AccountID) -> Bool {

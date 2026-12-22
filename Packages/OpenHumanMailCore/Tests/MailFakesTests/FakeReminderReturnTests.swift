@@ -34,7 +34,8 @@ private func inboxRow(_ store: FakeMailStore, _ thread: ThreadKey) async throws 
     let archived = special(20).row.id
     try await fire(store, archived, at: fixedNow.addingTimeInterval(3_600))
     let again = try await store.apply(.setReminder(archived, dueAt: fixedNow.addingTimeInterval(86_400), kind: .always))
-    #expect(try await inboxRow(store, archived)?.returnedByReminder == false)
+    #expect(try await inboxRow(store, archived) == nil, "a new reminder takes it out of the Inbox")
+    #expect(try await first(store.threadDetail(archived))?.returnedByReminder == false)
     _ = try await store.undo(again)
     #expect(try await inboxRow(store, archived)?.returnedByReminder == true)
 }

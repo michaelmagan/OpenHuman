@@ -45,7 +45,7 @@ public final class TimePickerModel {
     public static let unparseableHint = "Try “tomorrow 9am”, “in 3 days” or “later today”"
     public static func couldntReadHint(_ typed: String) -> String { "Couldn’t read “\(typed)” — try “today 5pm”" }
     public static let onlyIfNoReplyLabel = "Only if no one replies"
-    public static let onlyIfNoReplySomedayNote = "Someday comes back only when someone replies"
+    public static let onlyIfNoReplySomedayNote = "Not for Someday"
     public static let cancelTitle = "Cancel reminder"
     public static let cancelDetail = "Back to Inbox"
     public static let laterTodayMovedNote = "Nothing left today"

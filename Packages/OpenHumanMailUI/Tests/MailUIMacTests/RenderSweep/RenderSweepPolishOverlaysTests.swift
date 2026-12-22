@@ -37,6 +37,12 @@ extension RenderSweepTests {
             _ = await w.environment.actions.threadActions?.remind(thread, at: SweepOverlayFixture.reminderDue,
                                                                    kind: .ifNoReply, host: w.router)?.value
             SweepOverlayFixture.dismissToasts(w.environment)
+            // A reminder takes the conversation out of the Inbox, so change it from the Reminders list
+            #expect(w.router.perform(.goReminders))
+            try await until {
+                w.router.list?.location == .system(.reminders) && w.router.list?.rows.contains { $0.id == thread } == true
+            }
+            w.router.list?.setCursor(thread)
             #expect(w.router.perform(.remind))
             let current = try SweepOverlayFixture.timePicker(overlays)
             try await until { current.currentLine != nil }

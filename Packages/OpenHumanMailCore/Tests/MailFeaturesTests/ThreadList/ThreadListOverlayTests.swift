@@ -39,8 +39,10 @@ private func row(_ n: Int64, unread: Bool = false, starred: Bool = false, labels
         #expect(OptimisticEffect.of(.markRead([key(1)]), in: .system(.inbox)).patches[key(1)] == RowPatch(isUnread: false))
         #expect(OptimisticEffect.of(.star([key(1), key(2)]), in: .system(.inbox)).patches.count == 2)
         let due = Date(timeIntervalSince1970: 1_800_000_000)
-        #expect(OptimisticEffect.of(.setReminder(key(1), dueAt: due, kind: .always), in: .system(.inbox))
-            .patches[key(1)]?.reminderAt == .some(due))
+        #expect(OptimisticEffect.of(.setReminder(key(1), dueAt: due, kind: .always), in: .system(.inbox)).hidden == [key(1)],
+                "a reminder leaves the Inbox")
+        #expect(OptimisticEffect.of(.setReminder(key(1), dueAt: due, kind: .always), in: .system(.allMail))
+            .patches[key(1)]?.snoozedUntil == .some(due))
         #expect(OptimisticEffect.of(.cancelReminder(key(1)), in: .system(.reminders)).hidden == [key(1)])
     }
 

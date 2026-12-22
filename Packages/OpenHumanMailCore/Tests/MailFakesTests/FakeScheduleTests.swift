@@ -113,7 +113,7 @@ import Testing
     let replace = try await store.apply(.setReminder(target, dueAt: second, kind: .ifNoReply))
     list = try #require(try await reminders.next())
     #expect(list.filter { $0.thread == target }.map(\.dueAt) == [second])
-    #expect(try await window(store, .system(.inbox)).rows.first { $0.id == target }?.reminderAt == second)
+    #expect(try await window(store, .system(.reminders)).rows.first { $0.id == target }?.reminderAt == second)
     _ = try await store.undo(replace)
     list = try #require(try await reminders.next())
     #expect(list.filter { $0.thread == target }.map(\.dueAt) == [first])

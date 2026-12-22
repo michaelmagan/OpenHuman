@@ -152,7 +152,7 @@ private let labels: [Int64: LabelInfo] = [
     #expect(make(.split(SplitKey("team")), title: "GitHub")?.subtitle == nil, "no playful second line")
     #expect(make(.search("zz"))?.symbol == "magnifyingglass")
     #expect(make(.system(.trash))?.symbol == "tray" && make(.system(.drafts))?.symbol == "tray")
-    #expect(make(.system(.reminders))?.detail == "Reminders stay on this Mac.")
+    #expect(make(.system(.reminders))?.detail == "It leaves the Inbox until then. Reminders sync through Gmail.")
     #expect(make(.system(.drafts))?.title == "No drafts.")
     #expect(make(.reviewQueue(nil))?.title == "No drafts waiting.")
     #expect(make(.system(.inbox), state: .failed("x"))?.style == .failure)

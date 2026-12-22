@@ -109,8 +109,7 @@ import Testing
                                       loadingShown: false, connectivity: nil, day: 0)
         }
         let remindKey = ActionCatalog.descriptor(.remind)?.shortcutHint ?? "?"
-        let snoozeKey = ActionCatalog.descriptor(.snooze)?.shortcutHint ?? "?"
         #expect(empty(.system(.reminders))?.title.contains("Press \(remindKey) on") == true)
-        #expect(empty(.system(.snoozed))?.subtitle?.contains("Press \(snoozeKey) on") == true)
+        #expect(empty(.system(.snoozed)) == empty(.system(.reminders)), "Snoozed is part of Reminders")
     }
 }

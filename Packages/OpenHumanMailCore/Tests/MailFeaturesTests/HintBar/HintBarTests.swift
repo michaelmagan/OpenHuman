@@ -70,7 +70,7 @@ import Testing
         #expect(model.hints.first.map(line) == "Y Mark done")
         let hints = HintBar.hints(for: .list, descriptors: env.actions.descriptors) { $0 == .remind ? .hidden : .enabled }
         #expect(hints.count == 4 && !hints.contains { $0.action == .remind })
-        #expect(hints.map(\.action).contains(.snooze), "the next candidate fills the slot")
+        #expect(hints.map(\.action).contains(.toggleMute), "the next candidate fills the slot")
     }
 
     @Test func hintsUseShortTitlesButTogglesKeepTheirDirection() {

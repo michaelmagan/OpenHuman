@@ -167,7 +167,8 @@ import Testing
     func keys(_ id: ActionID) -> [String]? { ActionCatalog.descriptor(id)?.defaultBindings.map(\.description) }
     #expect(keys(.unsubscribe) == ["⌘U"])
     #expect(keys(.toggleMute) == ["⇧M", "M"], "⇧M, and `m` keeps working")
-    #expect(keys(.goMuted) == ["G M"] && keys(.goReminders) == ["G H"] && keys(.goDone) == ["G E"])
+    #expect(keys(.goMuted) == ["G M"] && keys(.goReminders) == ["G H", "G Z"] && keys(.goDone) == ["G E"])
+    #expect(keys(.remind) == ["H", "⇧H"], "h is Remind me, and ⇧H, the old snooze key, does the same")
     #expect(keys(.aiSummarize) == ["I"] && keys(.showImages) == ["⇧I"], "`i` and ⇧I are two keys")
     #expect(keys(.calendarToggleSidebar) == ["0", "⌃⌘C"] && keys(.calendarCreateEvent) == ["B"])
     #expect(keys(.chooseFrom) == ["⇧⌘F", "⇧⌘E"] && keys(.attachFiles) == ["⇧⌘U"])

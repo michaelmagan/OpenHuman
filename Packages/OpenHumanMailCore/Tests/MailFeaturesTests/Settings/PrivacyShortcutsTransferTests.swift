@@ -39,7 +39,7 @@ struct ShortcutsSettingsTests {
         on.searchText = "mark done"
         #expect(on.sections.flatMap(\.lines).allSatisfy { $0.title.lowercased().contains("mark done") || $0.keys.contains { $0.lowercased() == "mark done" } })
         on.searchText = ""
-        let off = ShortcutsSettingsModel(environment: SettingsFixture(flags: FeatureFlags().with(.snooze, false)).env)
+        let off = ShortcutsSettingsModel(environment: SettingsFixture(flags: FeatureFlags().with(.reminders, false)).env)
         let titles: (ShortcutsSettingsModel) -> Set<String> = { Set($0.sections.flatMap(\.lines).map(\.title)) }
         #expect(titles(on).count > titles(off).count)
         #expect(on.cheatSheetText.hasPrefix("OpenHuman Mail: keyboard shortcuts") && on.cheatSheetText.contains("Mark done"))
