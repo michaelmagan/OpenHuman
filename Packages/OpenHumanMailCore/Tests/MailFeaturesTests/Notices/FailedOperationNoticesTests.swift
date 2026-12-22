@@ -74,6 +74,31 @@ import Testing
         #expect(!f.env.notices.toasts.contains { $0.message == message })
     }
 
+    // Retry runs the refused change on the messages it held; a reply that arrived since stays in the Inbox, unread
+    @Test func retryLeavesAReplyThatArrivedSinceAlone() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        let target = try #require(f.router.list?.cursor)
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        #expect(await failures(f.store).count == 1)
+        let reply = f.store.deliverMessage(account: target.account, to: target,
+                                           from: EmailAddress(name: "Sender", email: "sender@example.com"))
+
+        let notices = FailedOperationNotices(environment: f.env)
+        let follow = Task { await notices.run() }
+        defer { follow.cancel() }
+        await eventually { f.env.notices.toasts.contains { $0.actionTitle == "Retry" } }
+        let toast = try #require(f.env.notices.toasts.first { $0.actionTitle == "Retry" })
+        await f.env.notices.activate(toast.id)
+        await eventuallyAsync { await failures(f.store).isEmpty }
+        f.store.acknowledgeRemote()
+        await eventually { f.rows.contains { $0.id == target } }
+        let labels = f.store.serverLabels(of: reply)
+        #expect(labels.isSuperset(of: [GmailLabelID("INBOX"), GmailLabelID("UNREAD")]), "the reply is not archived")
+        #expect(f.rows.contains { $0.id == target }, "the conversation stays in the Inbox for its reply")
+    }
+
     @Test func dismissRemovesItFromTheList() async throws {
         let f = ActionFixture(options: .init(remoteAck: .manual))
         await f.loaded()

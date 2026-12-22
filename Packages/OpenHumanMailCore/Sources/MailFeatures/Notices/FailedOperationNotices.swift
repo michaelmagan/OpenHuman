@@ -39,10 +39,11 @@ public final class FailedOperationNotices {
         notices.postChoice(Self.message(for: failure), retry, dismiss, style: .error, duration: nil)
     }
 
+    // Why: the retry runs on the messages the failed change held, not on the conversations named in the notice, so a
+    // reply that arrived since is left alone. Clearing the failure is part of the same store write
     private func retry(_ failure: FailedOperationInfo, _ command: MailCommand) async {
         guard let environment else { return }
-        await environment.actions.threadActions?.retry(command)
-        await dismiss(failure)
+        await environment.actions.threadActions?.retry(failure, as: command)
     }
 
     private func dismiss(_ failure: FailedOperationInfo) async {

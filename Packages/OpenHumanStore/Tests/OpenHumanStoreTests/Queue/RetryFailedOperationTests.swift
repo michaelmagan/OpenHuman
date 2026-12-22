@@ -1,0 +1,136 @@
+import Foundation
+import GRDB
+import OpenHumanCore
+import OpenHumanStoreTesting
+import Testing
+@testable import OpenHumanStore
+
+// Retry on a failed change runs it again on the messages it held when it failed, never on the conversations as they
+// are at retry time
+@Suite struct RetryFailedOperationTests {
+    private func failed(_ f: MutationFixture, _ receipt: ActionReceipt) throws -> OperationID {
+        let op = try #require(receipt.operationIDs.first)
+        try f.claim()
+        return try f.store.failOperation(op, code: "bad_request", message: "refused")
+    }
+
+    private func targets(_ f: MutationFixture, _ id: OperationID) throws -> [String] {
+        try #require(MailStore.targetIDs(of: try f.op(id).payload)).map(\.rawValue)
+    }
+
+    @Test func aReplyThatArrivedAfterTheFailureIsLeftAlone() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(2)
+        let failure = try failed(f, try f.store.apply(.archive(refs), origin: .app))
+        #expect(try f.op(failure).status == .failed)
+        #expect(try f.inbox().sorted() == ["t1", "t2"], "the failed archive brought both back")
+        try f.upsert([.fixture("m1b", thread: "t1", minutes: 30, labels: ["INBOX", "UNREAD"])])
+
+        let receipt = try f.store.retryFailedOperation(failure, origin: .app)
+        let retried = try #require(receipt.operationIDs.first)
+        #expect(receipt.operationIDs.count == 1)
+        #expect(try targets(f, retried).sorted() == ["m1", "m2"])
+        #expect(try f.store.operation(failure) == nil, "the failure is cleared with the retry")
+        #expect(try f.effective("m1b").contains("INBOX"), "the new reply stays in the Inbox")
+        let archived = try f.effective("m1").union(try f.effective("m2"))
+        #expect(!archived.contains("INBOX"))
+        #expect(try f.inbox() == ["t1"], "the conversation with the new reply stays")
+
+        try f.drain()
+        #expect(try f.server("m1b") == ["INBOX", "UNREAD"])
+        let first = try f.server("m1")
+        #expect(!first.contains("INBOX"))
+    }
+
+    @Test func aFailedMarkReadDoesNotMarkANewReplyRead() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        let failure = try failed(f, try f.store.apply(.markRead(refs), origin: .app))
+        try f.upsert([.fixture("m1b", thread: "t1", minutes: 30, labels: ["INBOX", "UNREAD"])])
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        let read = try f.server("m1")
+        #expect(!read.contains("UNREAD"))
+        #expect(try f.server("m1b").contains("UNREAD"), "the reply is still unread")
+    }
+
+    // After part of a bulk trash went through, the failed row holds only the rest. The user then took one of the done
+    // messages back out of Trash; Retry must not trash it again
+    @Test func aPartlyDoneTrashRetriesOnlyTheMessagesThatFailed() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(3)
+        let receipt = try f.store.apply(.trash(refs), origin: .app)
+        let op = try #require(receipt.operationIDs.first)
+        try f.claim()
+        try f.store.recordProgress(op, done: [GmailMessageID("m1"), GmailMessageID("m2")])
+        let failure = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        #expect(failure != op)
+        #expect(try targets(f, failure) == ["m3"])
+        #expect(try f.op(op).status == .succeeded)
+        _ = try f.store.apply(.untrash([refs[0]]), origin: .app)
+        try f.drain()
+        let movedBack = try f.server("m1")
+        #expect(!movedBack.contains("TRASH"))
+
+        let retry = try f.store.retryFailedOperation(failure, origin: .app)
+        let retried = try #require(retry.operationIDs.first)
+        #expect(retry.operationIDs.count == 1)
+        #expect(try targets(f, retried) == ["m3"])
+        try f.drain()
+        let after = try f.server("m1")
+        #expect(!after.contains("TRASH"), "the message moved back stays out of Trash")
+        #expect(try f.server("m2").contains("TRASH"))
+        #expect(try f.server("m3").contains("TRASH"))
+    }
+
+    // The retry is a new change: it queues after what the user did since, so it applies last and runs last
+    @Test func theRetryQueuesAfterChangesMadeSinceTheFailure() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        let failure = try failed(f, try f.store.apply(.archive(refs), origin: .app))
+        let since = try #require(try f.store.apply(.star(refs), origin: .app).operationIDs.first)
+
+        let retried = try #require(try f.store.retryFailedOperation(failure, origin: .app).operationIDs.first)
+        #expect(retried.rawValue > since.rawValue)
+        let order = try f.drain().map(\.id)
+        #expect(order == [since, retried])
+        #expect(try f.server("m1") == ["STARRED", "UNREAD"])
+    }
+
+    @Test func undoTakesTheRetryBack() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        let failure = try failed(f, try f.store.apply(.archive(refs), origin: .app))
+        let receipt = try f.store.retryFailedOperation(failure, origin: .app)
+        #expect(try f.inbox().isEmpty)
+        _ = try f.store.undo(receipt, origin: .app)
+        #expect(try f.inbox() == ["t1"])
+        #expect(try f.ops([.pending, .inFlight]).isEmpty, "the unsent retry is cancelled")
+    }
+
+    @Test func onlyAFailedTriageChangeCanBeRetried() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        let live = try #require(try f.store.apply(.archive(refs), origin: .app).operationIDs.first)
+        #expect(throws: StoreError.self) { try f.store.retryFailedOperation(live, origin: .app) }
+        #expect(try f.op(live).status == .pending, "a live op is left as it was")
+
+        let create = try f.store.apply(.createLabel(f.account, name: "Synthetic", applyTo: refs), origin: .app)
+        let label = try #require(try create.operationIDs.first { try f.op($0).kind == .createLabel })
+        try f.claim()
+        _ = try f.store.failOperation(label, code: "bad_request", message: "refused")
+        #expect(throws: StoreError.self) { try f.store.retryFailedOperation(label, origin: .app) }
+        #expect(try f.op(label).status == .failed, "the failure stays for its notice")
+    }
+
+    @Test func theFailedConversationsAreReadInOrderOnce() throws {
+        let f = try MutationFixture()
+        _ = try f.seed(3)
+        try f.upsert([.fixture("m2b", thread: "t2", minutes: 30, labels: ["INBOX"])])
+        let ids = ["m3", "m2", "unknown", "m2b", "m1"].map { GmailMessageID($0) }
+        let refs = try f.store.threadRefs(account: f.account, messages: ids)
+        #expect(refs.map(\.gmailThreadID.rawValue) == ["t3", "t2", "t1"])
+        #expect(try f.store.threadRefs(account: f.account, messages: []).isEmpty)
+    }
+}

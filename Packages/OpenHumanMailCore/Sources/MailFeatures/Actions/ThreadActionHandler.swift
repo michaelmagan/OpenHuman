@@ -360,12 +360,20 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
-    func retry(_ command: MailCommand) async {
+    /// Runs a failed change again. `command` names it for the toast and the undo entry; the change itself is the
+    /// failed one, on the messages it held.
+    func retry(_ failure: FailedOperationInfo, as command: MailCommand) async {
         guard let commands = environment?.commands, let undo = environment?.undo else {
             feedback.refuse(.markDone, .unavailable(String(localized: "Retry")))
             return
         }
-        await Self.run(command, title: Titles.done(command), undo: undo, commands: commands, feedback: feedback)
+        do {
+            try await undo.perform(Titles.done(command), threads: command.threads) {
+                try await commands.retryFailedOperation(failure.id)
+            }
+        } catch {
+            feedback.failed(Titles.failure(command)) { [weak self] in await self?.retry(failure, as: command) }
+        }
     }
 
     static func changing(_ targets: [ThreadKey], _ request: ActionRequest,
