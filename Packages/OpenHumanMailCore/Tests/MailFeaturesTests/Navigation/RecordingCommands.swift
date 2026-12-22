@@ -14,6 +14,7 @@ final class RecordingCommands: MailCommanding {
     private let sendStartHook = Mutex<(@Sendable (DraftKey) async -> Void)?>(nil)
     private let cancelScheduleHook = Mutex<(@Sendable () async -> Void)?>(nil)
     private let cancelSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
+    private let cancelledSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
     private let discardFailure = Mutex<MailPortError?>(nil)
     private let sendFailures = Mutex<[DraftKey: MailPortError]>([:])
     private let createFailure = Mutex<MailPortError?>(nil)
@@ -39,6 +40,10 @@ final class RecordingCommands: MailCommanding {
     func beforeCancellingSchedules(_ body: @escaping @Sendable () async -> Void) { cancelScheduleHook.withLock { $0 = body } }
     // Runs just before the store cancels a send, as a drainer that takes the send first would
     func beforeCancellingSends(_ body: @escaping @Sendable (SendToken) async -> Void) { cancelSendHook.withLock { $0 = body } }
+    // Runs once the store has cancelled a send, before the call returns, as a busy writer would
+    func afterCancellingSends(_ body: @escaping @Sendable (SendToken) async -> Void) {
+        cancelledSendHook.withLock { $0 = body }
+    }
     func failDiscards(with error: MailPortError) { discardFailure.withLock { $0 = error } }
     func failSend(of key: DraftKey, with error: MailPortError) { sendFailures.withLock { $0[key] = error } }
     // Every draft creation fails until cleared with nil
@@ -95,7 +100,9 @@ final class RecordingCommands: MailCommanding {
     func cancelSend(_ token: SendToken) async throws -> Bool {
         record("cancelSend")
         if let hook = cancelSendHook.withLock({ $0 }) { await hook(token) }
-        return try await store.cancelSend(token)
+        let cancelled = try await store.cancelSend(token)
+        if let hook = cancelledSendHook.withLock({ $0 }) { await hook(token) }
+        return cancelled
     }
     func sendNow(_ token: SendToken) async throws -> Bool { record("sendNow"); return try await store.sendNow(token) }
     func scheduleSend(_ key: DraftKey, at: Date) async throws {

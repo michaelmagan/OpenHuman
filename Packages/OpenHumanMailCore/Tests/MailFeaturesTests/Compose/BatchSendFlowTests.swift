@@ -290,7 +290,8 @@ final class BatchUndoProbe {
         let id = try #require(start.batch)
         let hold = Double(AppSettings.undoSendHold((try? await f.store.get(AppSettings.undoSendSeconds)) ?? 10))
         let offsets = f.compose.batches[id]?.items.map { $0.token.sendAfter.timeIntervalSince(fixedNow) }
-        #expect(offsets == [hold, hold, hold + 4, hold + 4, hold + 8], "two at a time, four seconds apart")
+        let ends = hold + ComposeManager.batchHoldGrace
+        #expect(offsets == [ends, ends, ends + 4, ends + 4, ends + 8], "two at a time, four seconds apart")
         #expect((f.env.undo?.stack.count ?? 0) == entriesBefore + 1)
         #expect(f.env.undo?.stack.last.map { String(localized: $0.title) } == "Sending 5 drafts…")
 
@@ -399,7 +400,9 @@ final class BatchUndoProbe {
                 "the same Undo is up at every draft, from the first")
         let id = try #require(start.batch)
         let sendAfter = f.compose.batches[id]?.items.map(\.token.sendAfter) ?? []
-        #expect(sendAfter.count == 4 && sendAfter.allSatisfy { $0 >= expiry }, "nothing goes while Undo is offered")
+        let ends = expiry.addingTimeInterval(ComposeManager.batchHoldGrace)
+        #expect(sendAfter.count == 4 && sendAfter.allSatisfy { abs($0.timeIntervalSince(ends)) < 0.001 },
+                "every hold ends a short grace after Undo goes, so a last-moment Undo reaches the store")
         await letThemGo(f)
         #expect(Set(sent(f)) == Set(made.map(\.id)))
         await f.posted("Sending 4 drafts…", "Sent 4 drafts.")
@@ -456,7 +459,7 @@ final class BatchUndoProbe {
         let undoing = Task { await f.env.undo?.undoLast() }
         await eventually { batchItems(f).first?.state == .cancelled }
         // The first draft's hold ends while the second is still being queued
-        clock.advance(11)
+        clock.advance(13)
         f.heldGate.release()
         checkpoint.release()
         let start = await sending.value
@@ -515,9 +518,77 @@ final class BatchUndoProbe {
 
         #expect(await f.draftRow(made[1].id)?.status == .editing)
         #expect(await f.draftRow(made[2].id)?.status == .editing)
-        await f.posted("Too late to undo 1 draft")
+        await f.posted("2 back in Drafts. Too late for 1.")
         await f.settled()
         #expect(sent(f) == [made[0].id])
+    }
+
+    @Test func undoCancelsADraftQueuedWhileTheFirstCancelsAreUnderWay() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let made = try await drafts(f, count: 3)
+        let checkpoint = holdSend(of: made[1].id, f)
+        let sending = Task { await f.compose.sendBatch(made, reminders: nil) }
+        // The first draft is held; the second is with a slow queue
+        await checkpoint.arrived()
+        // The second draft's send returns while the first is being cancelled, and queuing stops on the Undo before
+        // that cancel is done
+        let first = made[0].id
+        let compose = f.compose
+        f.recorder.beforeCancellingSends { token in
+            guard token.draft == first else { return }
+            checkpoint.release()
+            await eventually { compose.batches.values.first?.queuing == false }
+        }
+        let undoing = Task { await f.env.undo?.undoLast() }
+        let start = await sending.value
+        await undoing.value
+
+        #expect(start.queued == [made[0].id, made[1].id], "nothing is queued after Undo")
+        #expect(f.recorder.calls.filter { $0 == "cancelSend" }.count == 2, "the draft queued meanwhile is cancelled")
+        for draft in made { #expect(await f.draftRow(draft.id)?.status == .editing) }
+        #expect(f.store.heldSendCount == 0 && f.compose.heldSendCount == 0)
+        await f.posted("Not sent. The 3 drafts are back in Drafts.")
+        await letThemGo(f)
+        #expect(sent(f).isEmpty)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Sent ") || $0.hasPrefix("Too late") })
+    }
+
+    @Test func undoCancellingADraftMarkedSendingDoesNotReportItAsFailed() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let made = try await drafts(f, count: 2)
+        // The second draft's queue call is under way when Undo comes, and then fails
+        f.recorder.failSend(of: made[1].id, with: .unavailable("injected failure"))
+        let checkpoint = Checkpoint()
+        let second = made[1].id
+        f.recorder.beforeSending { key in if key == second { await checkpoint.pass() } }
+        let sending = Task { await f.compose.sendBatch(made, reminders: nil) }
+        await checkpoint.arrived()
+        // The first draft's hold has ended, but the send queue has not taken it
+        f.heldGate.release()
+        await eventually { batchItems(f).first?.state == .sending }
+        // Queuing ends while the first draft is cancelled, and its follower sees it back in Drafts before Undo hears
+        // back from the store
+        let compose = f.compose
+        f.recorder.beforeCancellingSends { _ in
+            checkpoint.release()
+            await eventually { compose.batches.values.first?.queuing == false }
+        }
+        f.recorder.afterCancellingSends { _ in
+            await eventually { compose.batches.isEmpty || compose.batches.values.first?.unfollowed.isEmpty == false }
+        }
+        let undoing = Task { await f.env.undo?.undoLast() }
+        let start = await sending.value
+        await undoing.value
+
+        #expect(start.queued == [made[0].id] && start.failed == [made[1].id])
+        #expect(await f.draftRow(made[0].id)?.status == .editing)
+        await f.posted("Not sent. The draft is back in Drafts.")
+        #expect(f.compose.lastBatchFailures == [made[1].id], "Retry would not send the draft Undo brought back")
+        #expect(!f.postedToasts.contains("Couldn't send 2 drafts. They stay in Drafts."))
+        await letThemGo(f)
+        #expect(sent(f).isEmpty)
     }
 
     @Test func quitWhileQueuingStopsTheBatchAndLeavesTheRestInDrafts() async throws {
