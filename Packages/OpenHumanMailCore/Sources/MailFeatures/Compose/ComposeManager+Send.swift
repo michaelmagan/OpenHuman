@@ -256,7 +256,7 @@ extension ComposeManager {
         let (session, token) = (heldSend.session, heldSend.token)
         return Task { [weak self] in
             let wait = token.sendAfter.timeIntervalSince(timing.now())
-            if wait > 0 { try? await timing.sleep(.milliseconds(Int(wait * 1000))) }
+            if wait > 0 { try? await timing.sleepUntilSend(.milliseconds(Int(wait * 1000))) }
             guard let self, self.held[session.id]?.watcher == heldSend.watcher else { return }
             self.held[session.id] = nil
             self.goingOut[session.id] = heldSend
@@ -860,7 +860,7 @@ extension ComposeManager {
     public var heldSendCount: Int { held.count + heldBatchSendCount }
 
     public var hasQuitWork: Bool {
-        !held.isEmpty || heldBatchSendCount > 0 || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
+        !held.isEmpty || heldBatchSendCount > 0 || isQueuingBatch || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
             || !pendingDraftDiscards.isEmpty
             || sessions.contains { $0.canPersist && $0.hasUserEdits }
     }
@@ -872,7 +872,7 @@ extension ComposeManager {
 
     @discardableResult
     func push(_ title: LocalizedStringResource, _ action: ComposeUndoAction, expiresAt: Date? = nil,
-              threads: [ThreadKey] = [], view: UUID? = nil) -> UndoCoordinator.Entry.ID? {
+              threads: [ThreadKey] = [], view: UUID? = nil, showsToast: Bool = true) -> UndoCoordinator.Entry.ID? {
         let secondary = view.map { viewChoice($0) }
         guard let undo = environment.undo, let payload = try? JSONEncoder().encode(action) else {
             environment.notices.post(String(localized: title), style: .info, secondary: secondary)
@@ -881,7 +881,7 @@ extension ComposeManager {
         let entry = UndoCoordinator.Entry(title: title, token: UndoToken(payload: payload), expiresAt: expiresAt,
                                           threads: threads, undoer: undoer, secondary: secondary)
         if let view { sendingUndoEntries[view] = entry.id }
-        undo.push(entry)
+        undo.push(entry, showsToast: showsToast)
         return entry.id
     }
 }

@@ -35,11 +35,15 @@ final class ComposeFixture {
         compose.staging = DirectoryAttachmentStaging(directory: stagingDirectory.url)
         let discard = discardGate
         let held = heldGate
-        compose.timing = ComposeTiming(autosaveDelay: .milliseconds(1), discardWindow: .seconds(6), now: now,
+        // Held sends wait on `heldGate` whatever their remaining hold; the other sleeps are autosave, which returns at
+        // once, and the discard window, which waits on `discardGate`
+        let autosave = Duration.milliseconds(1)
+        compose.timing = ComposeTiming(autosaveDelay: autosave, discardWindow: .seconds(6), now: now,
                                        sleep: { duration in
-                                           if duration == .milliseconds(1) { return }
-                                           if duration == .seconds(6) { await discard.wait() } else { await held.wait() }
-                                       })
+                                           if duration == autosave { return }
+                                           await discard.wait()
+                                       },
+                                       sendWait: { _ in await held.wait() })
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = Self.utc
         compose.calendar = calendar

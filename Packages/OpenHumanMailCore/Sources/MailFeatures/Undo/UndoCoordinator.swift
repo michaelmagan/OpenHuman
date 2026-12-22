@@ -64,9 +64,16 @@ public final class UndoCoordinator {
     public var canUndo: Bool { !isWorking && stack.contains { isLive($0) } }
     public var canRedo: Bool { !isWorking && !redoStack.isEmpty }
 
-    public func push(_ entry: Entry) {
+    /// Records `entry`. With `showsToast` false its toast waits for `showToast`; ⌘Z can undo it meanwhile.
+    public func push(_ entry: Entry, showsToast: Bool = true) {
         redoStack.removeAll()
-        record(entry)
+        record(entry, showsToast: showsToast)
+    }
+
+    /// Shows the toast of an entry pushed without one, if it is still undoable and its toast is not up yet.
+    public func showToast(_ id: Entry.ID) {
+        guard toastIDs[id] == nil, let entry = stack.first(where: { $0.id == id }), isLive(entry) else { return }
+        postToast(entry)
     }
 
     @discardableResult
@@ -154,12 +161,16 @@ public final class UndoCoordinator {
         }
     }
 
-    private func record(_ entry: Entry) {
+    private func record(_ entry: Entry, showsToast: Bool = true) {
         stack.append(entry)
         if stack.count > Self.maxEntries {
             let dropped = stack.removeFirst()
             toastIDs[dropped.id] = nil
         }
+        if showsToast { postToast(entry) }
+    }
+
+    private func postToast(_ entry: Entry) {
         guard let notices else { return }
         let id = entry.id
         toastIDs[id] = notices.post(String(localized: entry.title), style: .undo,
