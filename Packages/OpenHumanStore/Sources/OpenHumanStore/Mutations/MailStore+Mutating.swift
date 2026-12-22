@@ -27,6 +27,14 @@ extension MailStore: MailMutating {
 
 extension MailStore {
     static func apply(_ action: MailAction, origin: OperationOrigin, in db: Database) throws -> ActionReceipt {
+        let receipt = try applyAction(action, origin: origin, in: db)
+        // Why: a scheduled reply must not go out from a conversation just sent to Trash or Spam, and moving it back
+        // restores the schedule; both happen in the same transaction as the move
+        try ScheduledSendHolds.update(operations: receipt.operationIDs, in: db)
+        return receipt
+    }
+
+    private static func applyAction(_ action: MailAction, origin: OperationOrigin, in db: Database) throws -> ActionReceipt {
         switch action {
         case let .archive(refs):
             return try ThreadActions.labels(refs, add: [], remove: ["INBOX"], scope: .visible, origin: origin,
@@ -144,6 +152,7 @@ extension MailStore {
         }
         try LabelOverlay.recompute(mids: mids, in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
+        try ScheduledSendHolds.update(tids: tids, in: db)
 
         if needsInverse { return try apply(receipt.exactUndo ?? inverse, origin: origin, in: db) }
         guard !cancelled.isEmpty else { return nil }
