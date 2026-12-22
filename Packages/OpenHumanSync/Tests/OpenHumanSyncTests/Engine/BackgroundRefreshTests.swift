@@ -519,19 +519,19 @@ import Testing
 
         let cut = await engine.refreshOnce(deadline: deadline)
 
+        // Send and draft ops claim ahead of label work, so the two refused ones end before the archive; the deadline
+        // the archive reaches releases only the CLI change
         let drained = try #require(cut.operations[h.account])
-        #expect(drained.succeeded == 1 && drained.released == 3)
+        #expect(drained.succeeded == 1 && drained.failed == 2 && drained.released == 1)
         #expect(try h.store.operation(mine)?.status == .succeeded)
-        for earlier in before {
+        for earlier in before where earlier.id == cli {
             let op = try #require(try h.store.operation(earlier.id))
             #expect(op.status == .pending && op.attempts == 0 && op.origin == earlier.origin, "\(op.kind)")
             #expect(op.notBefore == earlier.notBefore && op.lastErrorCode == nil, "\(op.kind)")
         }
 
         let limited = await engine.refreshOnce(deadline: h.clock.now.addingTimeInterval(20), maxOperations: 2)
-        #expect(limited.operations[h.account]?.claimed == 2 && limited.operations[h.account]?.failed == 2)
-        let rest = await engine.refreshOnce(deadline: h.clock.now.addingTimeInterval(20), maxOperations: 2)
-        #expect(rest.operations[h.account]?.claimed == 1 && rest.operations[h.account]?.failed == 1)
+        #expect(limited.operations[h.account]?.claimed == 1 && limited.operations[h.account]?.failed == 1)
         for id in refused {
             let op = try #require(try h.store.operation(id))
             #expect(op.status == .failed && op.lastErrorCode == "not_applied_outside_app", "\(op.kind)")

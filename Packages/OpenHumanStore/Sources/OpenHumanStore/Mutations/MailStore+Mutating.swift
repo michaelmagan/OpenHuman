@@ -120,7 +120,7 @@ extension MailStore {
         let now = nowMillis()
         for id in receipt.operationIDs.map(\.rawValue) {
             guard let row = try Row.fetchOne(db, sql: """
-                SELECT kind, status, attempts, payload_json FROM pending_operations WHERE op_id = ?
+                SELECT kind, status, attempts, payload_json, last_error_code FROM pending_operations WHERE op_id = ?
                 """, arguments: [id]) else {
                 needsInverse = true
                 continue
@@ -129,13 +129,15 @@ extension MailStore {
             let payload = try OperationPayloadCodec.decode(kind: kind, json: row["payload_json"])
             if kind == .createLabel { creates.append((id, payload)); continue }
             let attempts: Int = row["attempts"]
+            // Why: an op Gmail already applied to some of its messages cannot be taken back by cancelling it
+            let progressed = (row["last_error_code"] as String?) == Self.partlyApplied
             switch OperationStatus(rawValue: row["status"]) {
-            case .pending where attempts == 0:
+            case .pending where attempts == 0 && !progressed:
                 let linked = try linkedMessages(op: id, in: db)
                 try db.execute(sql: """
                     UPDATE pending_operations SET status = 'cancelled', updated_at = ?
-                    WHERE op_id = ? AND status = 'pending' AND attempts = 0
-                    """, arguments: [now, id])
+                    WHERE op_id = ? AND status = 'pending' AND attempts = 0 AND last_error_code IS NOT ?
+                    """, arguments: [now, id, Self.partlyApplied])
                 guard db.changesCount == 1 else { needsInverse = true; continue }
                 try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id])
                 for r in linked { mids.insert(r.mid); tids.insert(r.tid) }

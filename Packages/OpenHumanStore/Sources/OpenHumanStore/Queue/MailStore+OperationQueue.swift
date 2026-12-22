@@ -26,7 +26,7 @@ extension MailStore: OperationQueueStoring {
                 WHERE o.account_id = ? AND o.status = 'pending' AND o.not_before <= ? AND o.next_retry_at <= ?
                   AND (o.depends_on IS NULL OR d.status = 'succeeded')
                   AND \(Self.notBehindAnOlderOp)
-                ORDER BY o.op_id LIMIT ?
+                ORDER BY CASE WHEN o.kind IN (\(Self.priorityKindsSQL)) THEN 0 ELSE 1 END, o.op_id LIMIT ?
                 """, arguments: [account.rawValue, t, t, max(limit, 0)])
             guard !ids.isEmpty else { return [] }
             var claimed: [OperationItem] = []
@@ -43,7 +43,10 @@ extension MailStore: OperationQueueStoring {
                     SELECT * FROM pending_operations WHERE op_id IN (SELECT value FROM json_each(?)) ORDER BY op_id
                     """), arguments: [idsJSON]).map(Self.operationItem)
             }
-            return claimed
+            // Why: a send or draft save is what a person waits on; it runs before label work claimed with it. Draft ops
+            // keep their own order, and label work keeps its order behind them
+            let rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            return claimed.sorted { (rank[$0.id.rawValue] ?? 0) < (rank[$1.id.rawValue] ?? 0) }
         }
     }
 
@@ -109,9 +112,12 @@ extension MailStore: OperationQueueStoring {
                 try db.execute(sql: """
                     UPDATE pending_operations
                     SET status = 'pending', attempts = attempts + 1, next_retry_at = ?, claimed_by = NULL,
-                        last_error_code = ?, last_error_message = ?, updated_at = ?
+                        last_error_code = CASE WHEN last_error_code = ? THEN last_error_code ELSE ? END,
+                        last_error_message = CASE WHEN last_error_code = ? THEN last_error_message ELSE ? END,
+                        updated_at = ?
                     WHERE op_id = ? AND status IN ('pending', 'in_flight')
-                    """, arguments: [Self.storeMillis(retryAt), code, message, nowMillis(), id.rawValue])
+                    """, arguments: [Self.storeMillis(retryAt), Self.partlyApplied, code, Self.partlyApplied, message,
+                                     nowMillis(), id.rawValue])
                 return nil
             }
             if Self.cancellingCodes.contains(code) {
@@ -426,7 +432,12 @@ extension MailStore {
         return tids
     }
 
-    static func failPermanently(_ id: Int64, code: String, message: String, countsAttempt: Bool, in db: Database) throws {
+    @discardableResult
+    static func failPermanently(_ id: Int64, code: String, message: String, countsAttempt: Bool,
+                                in db: Database) throws -> Int64 {
+        if let failed = try splitFailure(id, code: code, message: message, countsAttempt: countsAttempt, in: db) {
+            return failed
+        }
         let linked = try linkedMessages(op: id, in: db)
         try db.execute(sql: """
             UPDATE pending_operations
@@ -434,7 +445,7 @@ extension MailStore {
                 last_error_message = ?, updated_at = ?
             WHERE op_id = ? AND status IN ('pending', 'in_flight')
             """, arguments: [countsAttempt ? 1 : 0, code, message, nowMillis(), id])
-        guard db.changesCount == 1 else { return }
+        guard db.changesCount == 1 else { return id }
         try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id])
         if let op = try operationItem(id: id, in: db) {
             switch op.payload {
@@ -450,6 +461,7 @@ extension MailStore {
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: Set(linked.map(\.tid)), in: db)
         try failDependents(of: id, in: db)
+        return id
     }
 
     @discardableResult
