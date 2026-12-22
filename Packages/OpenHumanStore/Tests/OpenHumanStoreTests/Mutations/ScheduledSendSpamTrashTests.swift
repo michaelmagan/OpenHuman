@@ -151,7 +151,8 @@ import Testing
         #expect(cancelled.status == .cancelled && cancelled.lastErrorCode == "target_gone")
         let row = try snapshot(f, id)
         #expect(row.state == DraftState.failed.rawValue)
-        #expect(row.lastError == ScheduledSendHold.deletedReason)
+        #expect(row.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason),
+                "the hold keeps the reason it was made for")
         #expect(row.sendAt == before.sendAt)
         let due = try isDue(f, id)
         #expect(!due)
