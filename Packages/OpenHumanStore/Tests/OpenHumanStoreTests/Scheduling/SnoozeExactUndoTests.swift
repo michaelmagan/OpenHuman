@@ -207,9 +207,16 @@ import Testing
         try f.drain()
         let (kMark, k10) = (try key(f, marker), try key(f, snooze10))
         let m1 = try f.server("m1")
-        #expect(m1 == [kMark, k10, "INBOX", "UNREAD"])
+        #expect(m1 == [kMark, k10, "UNREAD"])
+        #expect(try f.inbox().isEmpty)
         let wake: Int64? = try f.snoozeRow("t1")?["wake_at"]
         #expect(wake == epochMillis(ten))
+        // The scheduler keeps it: not read as moved to the Inbox elsewhere, and it wakes at 10:00
+        let early = try f.store.dueItems(account: f.account, now: nine)
+        #expect(early.snoozesWokenByMail.isEmpty && early.snoozesToWake.isEmpty)
+        let due = try f.store.dueItems(account: f.account, now: ten)
+        #expect(due.snoozesWokenByMail.isEmpty)
+        #expect(due.snoozesToWake.map(\.0.gmailThreadID) == [refs[0].gmailThreadID])
     }
 
     // MARK: Changes made since

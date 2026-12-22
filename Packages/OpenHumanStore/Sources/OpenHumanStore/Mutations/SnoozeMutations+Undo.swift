@@ -35,7 +35,8 @@ extension SnoozeMutations {
     }
 
     /// The labels each message of these threads had before a reminder change. A local-only reminder, which the change
-    /// retires, counts as the label reminder it migrates to, so undo keeps it.
+    /// retires, counts as the label reminder it migrates to, so undo keeps it. A label reminder holds the thread out of
+    /// the Inbox; with INBOX kept the scheduler would read it as moved to the Inbox elsewhere and drop it.
     static func namesBefore(_ states: [ThreadState], index: LabelIndex, account: Int64,
                             in db: Database) throws -> [Int64: Set<String>] {
         var names = try undoNames(states.flatMap(\.targets), index: index, account: account, in: db)
@@ -45,6 +46,7 @@ extension SnoozeMutations {
                               condition: local.condition == .ifNoReply ? .ifNoReply : .always).name
             for t in s.targets where !(names[t.mid] ?? []).contains(where: isStamp) {
                 names[t.mid, default: []].formUnion([marker, stamp])
+                names[t.mid]?.remove("INBOX")
             }
         }
         return names
