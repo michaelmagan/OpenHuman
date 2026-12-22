@@ -90,6 +90,7 @@ import Testing
         let store = store(corpus, without: newer)
         let source = GatedSource(base: store)
         let model = await loaded(source, count: 2_010)
+        model.everythingRefreshPause = {}
         model.checkAll()
         #expect(model.checkEverythingOffer == 2_010)
         source.holdPages(true)
@@ -221,6 +222,90 @@ import Testing
         #expect(model.checkEverythingOutcome?.kind == .failed && model.checkedCount == 100)
         source.holdKeys(false)
     }
+
+    /// Held place, new mail on top and older mail below: the list loads only until every check is back in it.
+    @Test func aHeldPlaceLoadsOnlyUntilEveryCheckIsIn() async throws {
+        let corpus = FakeCorpus.make(threadCount: 5_650, now: fixedNow)
+        let newer = Array(corpus.threads[0..<2_500]), held = Array(corpus.threads[2_500..<2_650])
+        let older = Array(corpus.threads[2_650...])
+        let store = store(corpus, without: newer + older)
+        let model = await loaded(store, count: 150)
+        model.everythingRefreshPause = {}
+        model.checkAll()
+        model.checkEverything()
+        await eventually { !model.checkingEverything && model.checkedCount == 150 }
+
+        store.insertAtTop(newer + older)
+        await eventually { model.conversationTotal == 5_650 && held.allSatisfy { model.index(of: $0.row.id) != nil } }
+        #expect(model.checkedCount == 150 && model.holdsEverything, "pushed down, not gone")
+        #expect(model.hasUnloadedConversations)
+        #expect(model.requestedThrough <= 3_000, "no paging past the last check")
+        #expect(model.rows.count < 5_650)
+
+        let gone = held[10].row.id
+        store.removeThreads([gone])
+        await eventually { !model.isChecked(gone) }
+        #expect(model.checkedCount == 149 && !model.actionTargets.contains(gone), "a conversation that left is not acted on")
+        #expect(model.holdsEverything)
+    }
+
+    /// A held place that grows past the bound is let go: the checks shrink to the loaded rows, and the user is told.
+    @Test func aHeldPlaceThatGrowsPastTheBoundLetsGo() async throws {
+        let corpus = FakeCorpus.make(threadCount: 5_100, now: fixedNow)
+        let newer = Array(corpus.threads[0..<1_950]), held = Array(corpus.threads[1_950..<2_100])
+        let older = Array(corpus.threads[2_100...])
+        let store = store(corpus, without: newer + older)
+        let model = await loaded(store, count: 150)
+        model.checkEverythingRowLimit = 2_500
+        var ended: [CheckEverythingOutcome] = []
+        model.onCheckEverythingEnded = { ended.append($0) }
+        model.checkAll()
+        model.checkEverything()
+        await eventually { !model.checkingEverything && model.checkedCount == 150 }
+        let settledThrough = model.requestedThrough
+
+        store.insertAtTop(newer + older)
+        await eventually { !model.holdsEverything }
+        #expect(ended.map(\.kind) == [.finished, .failed])
+        #expect(model.checkedCount == 50, "only the checks still loaded stay")
+        #expect(ended.last?.notice == "Couldn't load every conversation. 50 checked.")
+        #expect(model.requestedThrough == settledThrough, "the place past the bound is not paged in")
+        #expect(held.prefix(50).allSatisfy { model.isChecked($0.row.id) })
+    }
+
+    /// Pages past the live window are read again at most once per pause while the place stays checked.
+    @Test func theRefreshOfAHeldPlaceIsPaced() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 2_600, now: fixedNow))
+        let model = await loaded(store, count: 2_600)
+        let gate = PauseGate()
+        model.everythingRefreshPause = gate.pause
+        model.checkAll()
+        model.checkEverything()
+        await eventually { !model.checkingEverything && model.checkedCount == 2_600 && gate.pauses == 1 }
+
+        let live = model.rows[10].id, tail = try #require(model.rows.last?.id)
+        store.removeThreads([live, tail])
+        await eventually { model.index(of: live) == nil }
+        #expect(model.index(of: tail) != nil, "the page past the window waits for the pause")
+
+        gate.hold(false)
+        await eventually { model.index(of: tail) == nil && gate.pauses == 2 }
+        #expect(!model.isChecked(tail) && !model.isChecked(live))
+    }
+
+    /// Unchecking a row while the place loads ends the load at once, said together with the new count.
+    @Test func uncheckingStopsTheLoadInOneAnnouncement() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
+        let model = await loaded(store, count: 150)
+        var ended: [CheckEverythingOutcome] = []
+        model.onCheckEverythingEnded = { ended.append($0) }
+        model.checkAll()
+        model.checkEverything()
+        model.toggleCheck(model.rows[0].id)
+        #expect(model.stopCheckEverythingForChecks())
+        #expect(ended.map(\.kind) == [.stopped] && ended.first?.announced == true)
+        #expect(!model.stopCheckEverythingForChecks(), "ends once")
+    }
 }
 
 /// Forwards to a fake store, with the place's keys read at once but delivered when released, pages that can be
@@ -228,8 +313,8 @@ import Testing
 private final class GatedSource: MailDataSource, @unchecked Sendable {
     private let base: FakeMailStore
     private let lock = NSLock()
-    private let keysGate = Gate()
-    private let pagesGate = Gate()
+    private let keysGate = CheckGate()
+    private let pagesGate = CheckGate()
     private var read = false
     var failPages: Bool {
         get { lock.withLock { pagesFail } }
@@ -277,8 +362,27 @@ private final class GatedSource: MailDataSource, @unchecked Sendable {
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> { base.body(key) }
 }
 
+/// The pause between refreshes of a held place, as a gate the test opens; it counts the pauses begun.
+final class PauseGate: @unchecked Sendable {
+    private let gate = CheckGate()
+    private let lock = NSLock()
+    private var begun = 0
+
+    init(held: Bool = true) { gate.hold(held) }
+
+    var pauses: Int { lock.withLock { begun } }
+    func hold(_ on: Bool) { gate.hold(on) }
+
+    var pause: @Sendable () async -> Void {
+        { [self] in
+            lock.withLock { begun += 1 }
+            try? await gate.passed()
+        }
+    }
+}
+
 /// A gate callers wait at while it is held. Releasing it resumes every waiter; cancelling a waiter ends its wait.
-private final class Gate: @unchecked Sendable {
+final class CheckGate: @unchecked Sendable {
     private let lock = NSLock()
     private var held = false
     private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]

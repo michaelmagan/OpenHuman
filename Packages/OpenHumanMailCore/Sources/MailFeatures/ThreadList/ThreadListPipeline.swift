@@ -40,8 +40,8 @@ actor ThreadListPipeline {
     private var liveFailed = false
     private var refreshing = Set<Int>()
     private var refreshesEverything = false
-    private var staleCheckPending = false
-    private var lastEverythingRefresh: ContinuousClock.Instant?
+    private var everythingPaused = false
+    private var everythingPause: @Sendable () async -> Void = {}
 
     static let minimumRefreshInterval: TimeInterval = 2
     static let maximumPageAge: TimeInterval = 30
@@ -189,38 +189,39 @@ actor ThreadListPipeline {
         scheduleBuild()
     }
 
-    /// While every conversation of the place is checked, pages out of view must follow the place too: a conversation
-    /// that left it must leave the checks, so every stale page is read again after each change.
-    func refreshEverything(_ on: Bool) {
+    /// While every conversation of the place is checked, pages out of view follow the place too, so the header count
+    /// stays near the truth: stale pages are read again now, then at most once per pause. An action does not rely on
+    /// them; it matches its targets with the place's keys first.
+    func refreshEverything(_ on: Bool, pause: @escaping @Sendable () async -> Void) {
         refreshesEverything = on
-        if on { refreshStalePages() }
+        everythingPause = pause
+        guard on, !everythingPaused else { return }
+        refreshStalePages()
+        pauseEverything()
     }
 
     private func refreshStalePages() {
-        guard refreshesEverything else { return }
+        guard refreshesEverything, !everythingPaused else { return }
         let size = ThreadListModel.pageSize
         let stale = assembler.pages.indices.filter { k in
             (k + 1) * size > assembler.live.count && assembler.pages[k].generation < liveGeneration && !refreshing.contains(k)
         }
         guard !stale.isEmpty else { return }
-        // Why: a monotonic clock, so the pace holds whatever date the list is shown with
-        let clock = ContinuousClock(), interval = Duration.seconds(Self.minimumRefreshInterval)
-        if let last = lastEverythingRefresh, clock.now - last < interval {
-            guard !staleCheckPending else { return }
-            staleCheckPending = true
-            let wait = interval - (clock.now - last)
-            Task {
-                try? await Task.sleep(for: wait)
-                await self.recheckStalePages()
-            }
-            return
-        }
-        lastEverythingRefresh = clock.now
         for k in stale { startRefresh(k) }
+        pauseEverything()
     }
 
-    private func recheckStalePages() {
-        staleCheckPending = false
+    private func pauseEverything() {
+        everythingPaused = true
+        let pause = everythingPause
+        Task { [weak self] in
+            await pause()
+            await self?.resumeEverything()
+        }
+    }
+
+    private func resumeEverything() {
+        everythingPaused = false
         refreshStalePages()
     }
 

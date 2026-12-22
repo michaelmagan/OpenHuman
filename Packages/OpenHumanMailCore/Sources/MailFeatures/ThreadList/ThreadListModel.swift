@@ -60,6 +60,14 @@ public final class ThreadListModel {
     @ObservationIgnored var everythingHold: Int?
     @ObservationIgnored var checkEverythingTimeout: Duration = .seconds(120)
     @ObservationIgnored var checkEverythingCap = ThreadListModel.checkEverythingLimit
+    @ObservationIgnored var checkEverythingRowLimit = ThreadListModel.checkEverythingRowBound
+    /// Waits between reads of the pages past the live window while the whole place is checked.
+    @ObservationIgnored var everythingRefreshPause: @Sendable () async -> Void = {
+        try? await Task.sleep(for: ThreadListModel.everythingRefreshInterval)
+    }
+    /// Checked conversations not loaded yet that the last read of the place's keys found still in it.
+    @ObservationIgnored var heldInPlace = Set<ThreadKey>()
+    @ObservationIgnored var holdKeysTask: Task<Void, Never>?
     @ObservationIgnored var checkEverythingRuns = 0
     @ObservationIgnored private var checkEverythingTasks: [Task<Void, Never>] = []
     @ObservationIgnored private var refreshesEverything = false
@@ -80,7 +88,7 @@ public final class ThreadListModel {
     @ObservationIgnored private var provisionalLabels: [Int64: LabelInfo] = [:]
     @ObservationIgnored private var provisionalTickets: [OptimisticTicket: Int64] = [:]
     @ObservationIgnored private var nextProvisionalLabel: Int64 = -1
-    @ObservationIgnored private var requestedThrough = -1
+    @ObservationIgnored private(set) var requestedThrough = -1
     @ObservationIgnored private var visiblePages: ClosedRange<Int>?
     @ObservationIgnored private var groupsStamp: GroupsStamp?
     @ObservationIgnored private(set) var groupBuilds = 0
@@ -313,11 +321,12 @@ public final class ThreadListModel {
         return new.rows[min(oldIndex, new.rows.count - 1)].id
     }
 
-    private func pruneSelection(local: Bool) {
+    func pruneSelection(local: Bool) {
         guard !selection.checked.isEmpty || selection.anchor != nil else { return }
-        // Why: while the whole place is checked, rows pushed past the loaded part by new mail are still in it; the
-        // list loads them again, and only a complete list shows which conversations really left
-        if holdsEverything, hasUnloadedConversations, !pagingFailed, !isPagingUnavailable { return }
+        // Why: while the whole place is checked, rows pushed past the loaded part by new mail are still in it; a read
+        // of the place's keys tells those from conversations that left, and the list loads only the ones still in it
+        if holdsEverything, hasUnloadedConversations, rows.count < checkEverythingRowLimit, !pagingFailed,
+           !isPagingUnavailable { return }
         let present = selection.checked.filter { snapshot.index(of: $0) != nil }
         var keep = Set(present)
         if let anchor = selection.anchor, snapshot.index(of: anchor) != nil { keep.insert(anchor) }
@@ -386,11 +395,11 @@ public final class ThreadListModel {
 
     /// Grows the list toward every conversation in the place, for a check of all of them. Called again on each update
     /// while more remain, so a place that grows during the load is still covered.
-    func loadEverything() {
+    func loadEverything(through wanted: Int? = nil) {
         guard let pipeline else { return }
         let grows = limit < Self.maximumLiveWindow
         if grows { limit = Self.maximumLiveWindow }
-        let through = conversationTotal + Self.pageSize
+        let through = min(wanted ?? conversationTotal + Self.pageSize, checkEverythingRowLimit + Self.pageSize)
         let more = through > requestedThrough
         if more { requestedThrough = through }
         guard grows || more else { return }
@@ -404,7 +413,17 @@ public final class ThreadListModel {
     func setRefreshesEverything(_ on: Bool) {
         guard on != refreshesEverything, let pipeline else { return }
         refreshesEverything = on
-        Task { await pipeline.refreshEverything(on) }
+        let pause = everythingRefreshPause
+        Task { await pipeline.refreshEverything(on, pause: pause) }
+    }
+
+    /// The conversations in the place now; nil when the read fails or the place is past what a hold covers.
+    func placeKeys() async -> Set<ThreadKey>? {
+        let limit = checkEverythingRowLimit + 1
+        guard let keys = try? await data.threadKeys(location, account: account, limit: limit), keys.count < limit else {
+            return nil
+        }
+        return Set(keys)
     }
 
     /// Reads the place's keys once, the set "Select all" checks, and bounds the load in time.
@@ -426,13 +445,13 @@ public final class ThreadListModel {
         ]
     }
 
-    func endCheckEverything(_ kind: CheckEverythingOutcome.Kind) {
+    func endCheckEverything(_ kind: CheckEverythingOutcome.Kind, announced: Bool = false) {
         guard let request = checkEverythingRequest else { return }
         checkEverythingTasks.forEach { $0.cancel() }
         checkEverythingTasks = []
         checkEverythingRequest = nil
         if !holdsEverything { setRefreshesEverything(false) }
-        let outcome = CheckEverythingOutcome(kind: kind, checked: checkedCount, run: request.run)
+        let outcome = CheckEverythingOutcome(kind: kind, checked: checkedCount, run: request.run, announced: announced)
         checkEverythingOutcome = outcome
         onCheckEverythingEnded?(outcome)
     }
@@ -442,6 +461,9 @@ public final class ThreadListModel {
         checkEverythingTasks = []
         checkEverythingRequest = nil
         everythingHold = nil
+        holdKeysTask?.cancel()
+        holdKeysTask = nil
+        heldInPlace = []
         if refreshesEverything { setRefreshesEverything(false) }
     }
 

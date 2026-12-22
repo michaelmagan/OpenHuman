@@ -24,6 +24,8 @@ public final class ThreadActionHandler: ActionHandler {
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     public private(set) var lastTask: Task<Void, Never>?
     private var heldUnsubscribes: [UUID: Task<Void, Never>] = [:]
+    /// Set while an action runs on targets just matched with the place, so they are not matched again.
+    private var matchingPlace = false
     private var canceledUnsubscribes: Set<UUID> = []
 
     init(environment: AppEnvironment, feedback: ActionFeedback) {
@@ -50,6 +52,18 @@ public final class ThreadActionHandler: ActionHandler {
 
     public func perform(_ request: ActionRequest) -> ActionPerformance {
         if refusesUnseenTarget(request) { return .done }
+        // Why: an intent names its conversations itself; only actions on the list's checks are matched with its place
+        if request.source != .intent, !Self.picks.contains(request.id), ActionCatalog.descriptor(request.id)?.changesMail == true,
+           let list = heldPlace(request.context.selection, host: request.host) {
+            let started = inPlace(request.context.selection, list: list) { [weak self] kept in
+                var context = request.context
+                context.selection = kept
+                let narrowed = ActionRequest(id: request.id, context: context, source: request.source, host: request.host)
+                guard let self, case .started(let task) = self.perform(narrowed) else { return nil }
+                return task
+            }
+            return .started(started)
+        }
         let c = request.context
         let targets = c.selection
         let n = targets.count
@@ -166,6 +180,9 @@ public final class ThreadActionHandler: ActionHandler {
     public func remind(_ targets: [ThreadKey], at date: Date, host: (any ActionHost)?,
                        source: ActionSource = .palette) -> Task<Void, Never>? {
         guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.remind($0, at: date, host: host, source: source) }
+        }
         let request = callbackRequest(.remind, targets: targets, host: host, source: source)
         return task(apply(.snooze(targets, until: date), request, title: reminderTitle(date, kind: .always, count: targets.count),
                           advances: request.context.location != .system(.reminders)))
@@ -202,6 +219,9 @@ public final class ThreadActionHandler: ActionHandler {
         guard !targets.isEmpty, !(add.isEmpty && remove.isEmpty), !refusesPickedTargets(targets, host: host) else {
             return nil
         }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.setLabels($0, add: add, remove: remove, host: host) }
+        }
         let request = callbackRequest(.label, targets: targets, host: host)
         let title: LocalizedStringResource = switch (add.count, remove.count) {
         case (1, 0): Titles.labeled(add[0].displayName)
@@ -215,6 +235,9 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func move(_ targets: [ThreadKey], to label: LabelInfo, host: (any ActionHost)?) -> Task<Void, Never>? {
         guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.move($0, to: label, host: host) }
+        }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(label.displayName), advances: true))
@@ -224,6 +247,9 @@ public final class ThreadActionHandler: ActionHandler {
     public func moveToSplit(_ targets: [ThreadKey], split: SplitInfo, label: LabelInfo,
                             host: (any ActionHost)?) -> Task<Void, Never>? {
         guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.moveToSplit($0, split: split, label: label, host: host) }
+        }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(split.name), advances: true))
@@ -231,7 +257,7 @@ public final class ThreadActionHandler: ActionHandler {
 
     @discardableResult
     public func moveToPlace(_ place: MovePlace, context: ActionContext, host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard let registry = environment?.actions else { return nil }
+        guard let registry = environment?.actions, !refusesPickedTargets(context.selection, host: host) else { return nil }
         let performed = registry.performCount
         guard registry.perform(place.actionID, source: .palette, host: host, context: context),
               registry.performCount > performed else { return nil }
@@ -244,6 +270,11 @@ public final class ThreadActionHandler: ActionHandler {
                             host: (any ActionHost)?) -> Task<Void, Never>? {
         guard let commands = environment?.commands, let undo = environment?.undo,
               !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in
+                self?.createLabel(named: name, account: account, applyTo: $0, host: host)
+            }
+        }
         let list = (host as? AppRouter)?.accounts.first { $0.id == account }?.list
         let ticket = list?.applyOptimisticLabel(named: name, to: targets)
         let restore: @MainActor () -> Void = { [weak list] in if let ticket { list?.revertOptimistic(ticket) } }
@@ -360,19 +391,60 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
-    /// A picker keeps the targets it opened with. Once "Select all" for the whole place changed the checks after that,
-    /// those targets no longer match the header, so the pick is refused rather than run on a different set.
+    /// A picker keeps the targets it opened with. While the list has checks, a pick runs only on exactly those checks,
+    /// so it never acts on a set the header no longer shows; while "Select all" loads, it waits like every action.
     func refusesPickedTargets(_ targets: [ThreadKey], host: (any ActionHost)?) -> Bool {
-        guard let router = host as? AppRouter, let account = targets.first?.account,
-              let state = router.accounts.first(where: { $0.id == account }), state.mode == .list,
-              let list = state.list else { return false }
+        guard !matchingPlace, let list = listInView(for: targets, host: host) else { return false }
         if list.checkingEverything {
             notice(DisabledReason.stillSelecting.description)
             return true
         }
-        guard list.holdsEverything, !list.selection.checked.isSubset(of: targets) else { return false }
+        let checked = list.selection.checked
+        guard !checked.isEmpty, Set(targets) != checked else { return false }
         notice("The checks changed. Nothing was changed.")
         return true
+    }
+
+    // Actions that only open a picker; the pick runs later and is matched with the place then
+    static let picks: Set<ActionID> = [.label, .move, .createLabel, .snooze, .remind]
+
+    private func listInView(for targets: [ThreadKey], host: (any ActionHost)?) -> ThreadListModel? {
+        guard let router = host as? AppRouter, let account = targets.first?.account,
+              let state = router.accounts.first(where: { $0.id == account }), state.mode == .list else { return nil }
+        return state.list
+    }
+
+    /// The list whose whole place "Select all" checked, when these targets are its checks. Pages past the live window
+    /// are read again only now and then, so before acting the targets are matched with the place as it is now.
+    func heldPlace(_ targets: [ThreadKey], host: (any ActionHost)?) -> ThreadListModel? {
+        guard !matchingPlace, let list = listInView(for: targets, host: host), list.holdsEverything,
+              !list.selection.checked.isDisjoint(with: targets) else { return nil }
+        return list
+    }
+
+    /// Runs `body` on the targets still in the place. Those another device or a rule moved out are left alone and
+    /// counted in a notice; when the place can't be read, nothing runs.
+    func inPlace(_ targets: [ThreadKey], list: ThreadListModel,
+                 _ body: @escaping @MainActor ([ThreadKey]) -> Task<Void, Never>?) -> Task<Void, Never> {
+        let started = Task { [weak self] in
+            let place = await list.placeKeys()
+            guard let self else { return }
+            guard let place else { return notice("Couldn't check the conversations. Nothing was changed.") }
+            let kept = targets.filter(place.contains)
+            if kept.count < targets.count { notice(Self.leftNotice(targets.count - kept.count)) }
+            guard !kept.isEmpty else { return }
+            matchingPlace = true
+            let task = body(kept)
+            matchingPlace = false
+            await task?.value
+        }
+        lastTask = started
+        return started
+    }
+
+    static func leftNotice(_ count: Int) -> String {
+        count == 1 ? "1 conversation had already left and was not changed."
+                   : "\(count.formatted()) conversations had already left and were not changed."
     }
 
     private func notice(_ message: String) {

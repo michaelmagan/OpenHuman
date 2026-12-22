@@ -65,4 +65,52 @@ import Testing
         await f.registry.threadActions?.setLabels(all, add: [clients], remove: [], host: f.router)?.value
         #expect(all.allSatisfy { f.store.labelNames(of: $0).contains("Clients") }, "a pick on the whole set runs")
     }
+
+    /// Pages past the live window are read again only now and then, so an action matches its targets with the place
+    /// first: a conversation another device moved out just before is left alone.
+    @Test(arguments: [ActionID.trash, .spam])
+    func anActionLeavesAloneWhatLeftThePlace(_ action: ActionID) async throws {
+        let (f, list) = try await selecting(.make(threadCount: 2_600, now: fixedNow))
+        let gate = PauseGate()
+        list.everythingRefreshPause = gate.pause
+        list.checkEverything()
+        await eventually { !list.checkingEverything && list.checkedCount == 2_600 }
+        let destination: MailLocation = action == .trash ? .system(.trash) : .system(.spam)
+        let account = try #require(list.rows.first?.id.account)
+        let before = Set(try await f.store.threadKeys(destination, account: account, limit: .max))
+        let left = try #require(list.rows.last?.id)
+        _ = try await f.store.apply(.markDone([left]))
+        #expect(list.isChecked(left) && list.actionTargets.contains(left), "its page is not read again yet")
+        let others = Set(list.actionTargets).subtracting([left])
+
+        #expect(await f.run(action))
+        let after = Set(try await f.store.threadKeys(destination, account: account, limit: .max))
+        #expect(!after.contains(left), "left alone")
+        #expect(after.subtracting(before) == others, "the rest acted on")
+        #expect(f.toastMessages.contains("1 conversation had already left and was not changed."))
+        gate.hold(false)
+    }
+
+    /// A picker opened on the whole place, then the user unchecks one: the pick is refused, not run on the old set.
+    @Test func aPickAfterTheChecksChangedIsRefused() async throws {
+        let (f, list) = try await selecting(.rich(threadCount: 200, now: fixedNow), in: .system(.allMail))
+        let state = try #require(f.router.active)
+        await eventually { state.labels.contains { $0.displayName == "Clients" } }
+        let clients = try #require(state.labels.first { $0.displayName == "Clients" })
+        list.checkEverything()
+        await eventually { !list.checkingEverything && list.checkedCount > 100 }
+        let picked = list.actionTargets
+        let before = Dictionary(uniqueKeysWithValues: picked.map { ($0, f.store.labelNames(of: $0)) })
+
+        list.toggleCheck(picked[0])
+        #expect(!list.holdsEverything)
+        #expect(f.registry.threadActions?.setLabels(picked, add: [clients], remove: [], host: f.router) == nil)
+        #expect(f.registry.threadActions?.move(picked, to: clients, host: f.router) == nil)
+        #expect(f.toastMessages.contains("The checks changed. Nothing was changed."))
+        #expect(picked.allSatisfy { f.store.labelNames(of: $0) == before[$0] }, "nothing was labeled")
+
+        let current = list.actionTargets
+        await f.registry.threadActions?.setLabels(current, add: [clients], remove: [], host: f.router)?.value
+        #expect(current.allSatisfy { f.store.labelNames(of: $0).contains("Clients") }, "a pick on the current checks runs")
+    }
 }

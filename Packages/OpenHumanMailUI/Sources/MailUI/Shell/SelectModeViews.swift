@@ -96,7 +96,7 @@ struct CheckEverythingOffer: View {
         let checking = list.checkingEverything
         HStack(spacing: theme.space5) {
             if checking {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
+                SelectingSpinner(color: toast.text.color)
             }
             Text(checking ? "Selecting \(count.formatted())…" : SelectAllCheckbox.checkedPhrase(list) ?? "")
                 .font(theme.typeBody.swiftUIFont)
@@ -127,6 +127,28 @@ struct CheckEverythingOffer: View {
             return CheckEverythingOffer(list: list, count: request.count)
         }
         return list.checkEverythingOffer.map { CheckEverythingOffer(list: list, count: $0) }
+    }
+}
+
+/// A spinner drawn in the pill's own text color: the system one keeps the window's appearance, which the inverted
+/// pill does not share, and fades into it in dark mode.
+private struct SelectingSpinner: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let size: CGFloat = 12
+    static let line: CGFloat = 1.75
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
+            let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+            Circle()
+                .trim(from: 0, to: 0.75)
+                .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .frame(width: Self.size, height: Self.size)
+        .accessibilityHidden(true)
     }
 }
 

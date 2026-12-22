@@ -70,6 +70,9 @@ extension ThreadListModel {
     /// The most rows a check of the whole place loads before it gives up, for a place that keeps growing.
     nonisolated static let checkEverythingRowBound = checkEverythingLimit * 2
 
+    /// How often pages past the live window are read again while the whole place stays checked.
+    nonisolated static let everythingRefreshInterval: Duration = .seconds(30)
+
     /// Checks every conversation in the place at the click: its keys are read once from the data source, the list
     /// loads until it holds all of them, and only those are checked. Mail that joins the place later stays unchecked.
     public func checkEverything() {
@@ -96,7 +99,7 @@ extension ThreadListModel {
     func settleCheckEverything() {
         guard let request = checkEverythingRequest else { return keepEverythingLoaded() }
         guard request.revision == selection.revision else { return endCheckEverything(.stopped) }
-        guard !isPagingUnavailable, !pagingFailed, rows.count <= Self.checkEverythingRowBound else {
+        guard !isPagingUnavailable, !pagingFailed, rows.count <= checkEverythingRowLimit else {
             return endCheckEverything(.failed)
         }
         if hasUnloadedConversations { loadEverything() }
@@ -106,17 +109,64 @@ extension ThreadListModel {
         for row in rows where keys.contains(row.id) { checked.insert(row.id) }
         selection.replaceChecked(with: checked, anchor: rows.first { checked.contains($0.id) }?.id)
         everythingHold = selection.revision
+        heldInPlace = []
         endCheckEverything(.finished)
     }
 
+    /// Ends a load that the user's own change to the checks stopped, at once, so the list can say both in one
+    /// announcement. Returns true when it did.
+    @discardableResult
+    public func stopCheckEverythingForChecks() -> Bool {
+        guard let request = checkEverythingRequest, request.revision != selection.revision else { return false }
+        endCheckEverything(.stopped, announced: true)
+        return true
+    }
+
+    /// While the whole place stays checked, loads only until every checked conversation still in the place is in the
+    /// list. A checked conversation that is not loaded is first looked up in the place's keys: one that left loses
+    /// its check, so neither the header nor an action counts it.
     private func keepEverythingLoaded() {
         guard everythingHold != nil else { return }
-        guard holdsEverything, !pagingFailed, !isPagingUnavailable else {
-            everythingHold = nil
-            setRefreshesEverything(false)
-            return
+        guard holdsEverything, !pagingFailed, !isPagingUnavailable else { return releaseEverything() }
+        guard hasUnloadedConversations else { return }
+        let missing = selection.checked.filter { index(of: $0) == nil }
+        guard !missing.isEmpty else { return }
+        guard rows.count < checkEverythingRowLimit else { return releaseEverything(failed: true) }
+        guard missing.isSubset(of: heldInPlace) else { return lookUpHeldChecks() }
+        loadEverything(through: rows.count + Self.pageSize)
+    }
+
+    private func lookUpHeldChecks() {
+        guard holdKeysTask == nil, let hold = everythingHold else { return }
+        holdKeysTask = Task { [weak self] in
+            let place = await self?.placeKeys()
+            guard !Task.isCancelled, let self else { return }
+            self.holdKeysTask = nil
+            guard self.everythingHold == hold, self.holdsEverything else { return }
+            guard let place else { return self.releaseEverything(failed: true) }
+            let kept = self.selection.checked.intersection(place)
+            self.heldInPlace = kept.filter { self.index(of: $0) == nil }
+            if kept.count != self.selection.checked.count {
+                var keep = kept
+                if let anchor = self.selection.anchor, place.contains(anchor) { keep.insert(anchor) }
+                self.selection.prune(keeping: keep, vanished: true)
+            }
+            self.keepEverythingLoaded()
         }
-        if hasUnloadedConversations { loadEverything() }
+    }
+
+    /// Stops keeping the place loaded. Past the row bound, the checks shrink to the loaded rows and the user is told.
+    private func releaseEverything(failed: Bool = false) {
+        everythingHold = nil
+        holdKeysTask?.cancel()
+        holdKeysTask = nil
+        heldInPlace = []
+        setRefreshesEverything(false)
+        guard failed else { return }
+        pruneSelection(local: false)
+        let outcome = CheckEverythingOutcome(kind: .failed, checked: checkedCount, run: checkEverythingRuns)
+        checkEverythingOutcome = outcome
+        onCheckEverythingEnded?(outcome)
     }
 
     public var offersCheckBefore: Bool {
@@ -163,6 +213,8 @@ public struct CheckEverythingOutcome: Equatable, Sendable {
     public let kind: Kind
     public let checked: Int
     let run: Int
+    /// True when the list already said it, together with the change to the checks that stopped the load.
+    public var announced = false
 
     /// A notice for an outcome the user did not ask for.
     public var notice: String? {
