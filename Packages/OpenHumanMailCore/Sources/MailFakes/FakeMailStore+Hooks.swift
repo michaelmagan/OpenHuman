@@ -45,6 +45,17 @@ extension FakeMailStore {
         }
     }
 
+    /// Files one message elsewhere, as Gmail on the web can: the rest of its conversation stays where it is
+    public func setServerLabels(of message: MessageKey, add: Set<GmailLabelID> = [], remove: Set<GmailLabelID> = []) {
+        mutate { s in
+            guard let key = s.messageIndex[message],
+                  let index = s.threads[key]?.messages.firstIndex(where: { $0.summary.id == message }) else { return }
+            s.threads[key]?.messages[index].labels.subtract(remove)
+            s.threads[key]?.messages[index].labels.formUnion(add)
+            s.invalidate([key])
+        }
+    }
+
     public func labelNames(of thread: ThreadKey) -> Set<String> {
         state.withLock { s in
             guard let t = s.threads[thread], let account = s.accounts[thread.account] else { return [] }

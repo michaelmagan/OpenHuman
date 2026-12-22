@@ -60,6 +60,11 @@ extension MailStoreAdapter {
         }
     }
 
+    public func searchPlaces(_ query: String) -> SearchPlaces {
+        guard let parsed = try? Self.parsedSearch(query, store).query else { return .none }
+        return SearchPlaces(trash: parsed.includesTrash, spam: parsed.includesSpam)
+    }
+
     func searchWindow(_ text: String, account: AccountID, limit: Int) -> AsyncThrowingStream<ThreadListWindow, Error> {
         guard let ranking = searchRanking else { return searchWindowOnce(text, account: account, limit: limit) }
         return AsyncThrowingStream { continuation in

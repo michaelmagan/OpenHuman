@@ -285,7 +285,7 @@ extension State {
 
     mutating func searchEntries(_ text: String, accounts selected: [AccountID]?) throws -> [SearchHitInfo] {
         let query = try FakeQuery.parse(text, mode: .search)
-        let includeHidden = query.includesTrashOrSpam
+        let places = query.places, includeHidden = places.trash || places.spam
         var hits: [SearchHitInfo] = []
         for accountID in (selected ?? Array(accounts.keys)).sorted() {
             guard let account = accounts[accountID] else { continue }

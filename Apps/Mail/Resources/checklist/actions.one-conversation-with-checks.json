@@ -1,0 +1,14 @@
+{
+  "id": "actions.one-conversation-with-checks",
+  "area": "Actions",
+  "title": "One-conversation actions stay off while other rows are checked",
+  "steps": [
+    "Launch with -UseFakeGmail, open the Inbox, check two conversations with x, then move the cursor with j to an unchecked row",
+    "Press Option-Command-B, then open Cmd-K and look at Block sender and Not important",
+    "Press h"
+  ],
+  "deepLink": null,
+  "expected": "Option-Command-B blocks nothing and says Block sender only works when nothing else is checked; the palette shows both dimmed. h opens the reminder picker for the two checked conversations, not the cursor row.",
+  "requires": "fake",
+  "addedIn": "2026-12-22"
+}

@@ -17,34 +17,37 @@ extension State {
 
     private mutating func performOne(_ command: MailCommand, now: Date) throws -> ([Int64], [MailCommand]) {
         for key in command.threads where threads[key] == nil { throw MailPortError.notFound("thread") }
+        // As in the store, undo reaches only the conversations this command changed
         func simple(_ select: Selection, add: [GmailLabelID] = [], remove: [GmailLabelID] = [],
-                    keys: [ThreadKey], undo: MailCommand) -> ([Int64], [MailCommand]) {
-            guard changes(keys, select, add: Set(add), remove: Set(remove)) else { return ([], []) }
+                    keys: [ThreadKey], undo: ([ThreadKey]) -> MailCommand) -> ([Int64], [MailCommand]) {
+            let changed = keys.filter { changes([$0], select, add: Set(add), remove: Set(remove)) }
+            guard !changed.isEmpty else { return ([], []) }
             let ops = labelEdit(command.name, keys, select, add: Set(add), remove: Set(remove))
-            return (ops, ops.isEmpty ? [] : [undo])
+            return (ops, ops.isEmpty ? [] : [undo(changed)])
         }
         switch command {
         case .markDone(let keys):
-            return simple(.visible, remove: [FakeLabels.inbox], keys: keys, undo: .moveToInbox(keys))
+            return simple(.visible, remove: [FakeLabels.inbox], keys: keys, undo: MailCommand.moveToInbox)
         case .moveToInbox(let keys):
-            return simple(.visible, add: [FakeLabels.inbox], keys: keys, undo: .markDone(keys))
+            return simple(.visible, add: [FakeLabels.inbox], keys: keys, undo: MailCommand.markDone)
         case .trash(let keys):
             return simple(.visible, add: [FakeLabels.trash], remove: [FakeLabels.inbox, FakeLabels.spam], keys: keys,
-                          undo: .untrash(keys))
+                          undo: MailCommand.untrash)
         case .untrash(let keys):
-            return simple(.trashed, remove: [FakeLabels.trash], keys: keys, undo: .trash(keys))
+            return simple(.trashed, remove: [FakeLabels.trash], keys: keys, undo: MailCommand.trash)
         case .markRead(let keys):
-            return simple(.visible, remove: [FakeLabels.unread], keys: keys, undo: .markUnread(keys))
+            return simple(.visible, remove: [FakeLabels.unread], keys: keys, undo: MailCommand.markUnread)
         case .markUnread(let keys):
-            return simple(.visible, add: [FakeLabels.unread], keys: keys, undo: .markRead(keys))
+            return simple(.visible, add: [FakeLabels.unread], keys: keys, undo: MailCommand.markRead)
         case .star(let keys):
-            return simple(.latestVisible, add: [FakeLabels.starred], keys: keys, undo: .unstar(keys))
+            return simple(.latestVisible, add: [FakeLabels.starred], keys: keys, undo: MailCommand.unstar)
         case .unstar(let keys):
-            return simple(.visible, remove: [FakeLabels.starred], keys: keys, undo: .star(keys))
+            return simple(.visible, remove: [FakeLabels.starred], keys: keys, undo: MailCommand.star)
         case .markSpam(let keys):
-            return simple(.visible, add: [FakeLabels.spam], remove: [FakeLabels.inbox], keys: keys, undo: .markNotSpam(keys))
+            return simple(.visible, add: [FakeLabels.spam], remove: [FakeLabels.inbox], keys: keys,
+                          undo: MailCommand.markNotSpam)
         case .markNotSpam(let keys):
-            return simple(.spam, add: [FakeLabels.inbox], remove: [FakeLabels.spam], keys: keys, undo: .markSpam(keys))
+            return simple(.spam, add: [FakeLabels.inbox], remove: [FakeLabels.spam], keys: keys, undo: MailCommand.markSpam)
         case .modifyLabels(let keys, let add, let remove):
             for key in keys {
                 for id in add + remove where !Self.isGmailSystemLabel(id) {

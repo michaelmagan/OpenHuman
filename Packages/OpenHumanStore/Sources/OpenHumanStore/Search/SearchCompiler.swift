@@ -9,6 +9,13 @@ struct CompiledSearch {
     var usesShortTermScan: Bool
 }
 
+extension SearchQuery {
+    /// Whether this search lists messages in Trash: the query names `in:trash` or `in:anywhere` outside a negation.
+    public var includesTrash: Bool { SearchCompiler.Scope(terms).trash }
+    /// Whether this search lists messages in Spam: the query names `in:spam` or `in:anywhere` outside a negation.
+    public var includesSpam: Bool { SearchCompiler.Scope(terms).spam }
+}
+
 enum SearchCompiler {
     static let minimumTrigramLength = 3
 
@@ -41,7 +48,8 @@ enum SearchCompiler {
             usesShortTermScan: context.usedShortTerm)
     }
 
-    private struct Scope {
+    /// Which hidden places a query opens. Negated terms never open a place.
+    struct Scope {
         var trash = false, spam = false, drafts = false
         init(_ terms: [SearchTerm]) { for term in terms { visit(term) } }
         mutating func visit(_ term: SearchTerm) {
