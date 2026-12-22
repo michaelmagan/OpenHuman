@@ -7,10 +7,15 @@ import Testing
 @testable import OpenHumanSync
 
 @Suite struct SendLaterIfNoReplyTests {
-    private func scheduleReply(_ h: EngineHarness, thread: String, condition: String, at sendAt: Date) async throws -> String {
+    private func scheduleReply(_ h: EngineHarness, thread: String, condition: String, at sendAt: Date,
+                               naming parentHeaders: Bool = true) async throws -> String {
         var raw = String(decoding: rawDraft(subject: "Re: Synthetic plan", sendAt: sendAt), as: UTF8.self)
+        // A reply names its parent, as Gmail needs to keep the draft in the thread
+        let parent = try #require(await h.gmail.messageIDs(inThread: thread).last)
+        let threading = parentHeaders
+            ? "In-Reply-To: <\(parent)@fake.openhuman.invalid>\r\nReferences: <\(parent)@fake.openhuman.invalid>\r\n" : ""
         raw = raw.replacingOccurrences(of: "MIME-Version: 1.0",
-                                       with: "\(OHGmailLabels.sendAtConditionHeader): \(condition)\r\nMIME-Version: 1.0")
+                                       with: "\(OHGmailLabels.sendAtConditionHeader): \(condition)\r\n\(threading)MIME-Version: 1.0")
         let draft = try await h.gmail.createDraft(rawRFC822: Data(raw.utf8), threadID: thread)
         let stamp = ScheduleLabel(kind: .scheduled, due: sendAt).name
         var marker = await h.gmail.labelID(named: OHGmailLabels.scheduled)
@@ -52,6 +57,32 @@ import Testing
         let headers = try #require(try h.store.draft(id)?.extraHeaders)
         #expect(!headers.keys.contains { $0.lowercased().hasPrefix("x-openhuman-send-at") }, "the schedule and its condition are gone")
         #expect(!events.needsConfirmation.contains(id))
+        await engine.stop()
+    }
+
+    @Test func aReplyInTheAnchorsThreadCancelsADraftGmailFiledInAnotherThread() async throws {
+        let h = try await EngineHarness()
+        let first = await h.gmail.deliver(subject: "Synthetic plan", body: "Synthetic question.")
+        let sendAt = h.clock.now.addingTimeInterval(600)
+        let condition = SendAtCondition(anchor: GmailMessageID(first.messageID)).headerValue
+        let gmailDraft = try await scheduleReply(h, thread: first.threadID, condition: condition, at: sendAt,
+                                                 naming: false)
+        let engine = h.engine()
+        await engine.setTestSeams(jitter: .zero)
+        let events = EngineEvents(engine)
+        await engine.start()
+        try await h.waitForSyncs(engine)
+        let id = try #require(try await engine.fetchDraft(account: h.account, gmailDraftID: GmailDraftID(gmailDraft)))
+        let draftThread = try h.store.draft(id)?.thread?.gmailThreadID.rawValue
+        #expect(draftThread != first.threadID, "Gmail filed the draft apart from the anchor")
+
+        await h.gmail.deliver(from: "Bob Example <bob@example.invalid>", subject: "Re: Synthetic plan",
+                              body: "Synthetic answer.", threadID: first.threadID)
+        h.clock.advance(to: sendAt.addingTimeInterval(1))
+        try await eventually("cancelled") { try h.store.draft(id)?.state == .editing }
+        try await eventually("the notice event") { events.cancelledByReply.contains(id) }
+        #expect(try sendOps(h, id).isEmpty)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
         await engine.stop()
     }
 

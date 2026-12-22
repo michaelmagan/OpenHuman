@@ -308,7 +308,8 @@ extension MailStore {
     public func scheduledSendHasReply(_ draft: DraftListItem) throws -> Bool? {
         guard let value = DraftRowCodec.header(OHGmailLabels.sendAtConditionHeader, in: draft.extraHeaders) else { return false }
         guard let condition = SendAtCondition(headerValue: value) else { return nil }
-        guard let thread = draft.thread else { return false }
+        // Why: a reply to a known message cannot be ruled out without the draft's conversation, so the send waits
+        guard let thread = draft.thread else { return condition.anchor == nil ? false : nil }
         return try read { db in
             try Self.hasReply(tid: thread.rowID.rawValue, account: thread.accountID.rawValue,
                               anchor: condition.anchor?.rawValue, in: db)

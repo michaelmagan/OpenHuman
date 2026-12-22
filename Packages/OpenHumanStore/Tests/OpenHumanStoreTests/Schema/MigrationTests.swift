@@ -31,7 +31,7 @@ import Testing
         #expect(facts.labels >= 5)
         #expect(facts.hasNote)
         #expect(facts.fkViolations == 0)
-        #expect(facts.applied == MailStore.migrator().migrations + ["test-appended"])
+        #expect(facts.applied == Set(MailStore.migrator().migrations + ["test-appended"]))
         #expect(try backups(of: store.location).isEmpty, "an appended migration is not a schema change of v1")
     }
 
