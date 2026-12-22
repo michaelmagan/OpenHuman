@@ -10,7 +10,9 @@ struct SendPipeline: Sendable {
     let context: DrainContext
 
     enum Presence { case exists(GmailDraft), gone, unknown(Error) }
-    enum SentCheck { case sent(GmailMessage), notFound, unknown(Error) }
+    // `elsewhere`: a message that may be this draft sent from another Gmail client, or nil when there is no thread to
+    // look in; the send is held for the user to confirm
+    enum SentCheck { case sent(GmailMessage), notFound, unknown(Error), elsewhere(GmailMessage?) }
 
     // What a sent copy of this draft can be found by
     struct Known {
@@ -121,6 +123,11 @@ struct SendPipeline: Sendable {
                                          + (progress.wroteMessageIDs + progress.priorGmailMessageIDs).map { Optional($0) }),
             threadID: draft.gmailThreadID)
 
+        // Why: a Gmail draft that was gone may have been sent from another Gmail client, which gives the copy new ids.
+        // Before this send's own first drafts.send, that copy is looked for by thread, subject and recipients
+        let elsewhere: SentElsewhere? = progress.looksForSentElsewhere && !sendIssued
+            ? SentElsewhere(draft: draft, progress: progress) : nil
+
         // Why: Gmail's copy is looked at before every send. It may be gone, already sent by an earlier attempt whose
         // answer was lost, or changed on another device since this Mac saved it. A local copy that may lack a body
         // part reads Gmail's whole copy, at no extra request, to tell (see `DegradedDraftBody`)
@@ -134,13 +141,21 @@ struct SendPipeline: Sendable {
                                       removedDraftMessages: removed, report: &report)
             }
             return await draftVanished(op, draft: draft, gmailDraftID: gmailDraftID, progress: progress, known: known,
-                                       message: message, removedDraftMessages: removed, report: &report)
+                                       message: message, removedDraftMessages: removed, elsewhere: elsewhere,
+                                       report: &report)
         case .unknown(let error):
             if sendIssued { return lookAgainLater(op, error, issuedAt: progress.issuedAt) }
             // Nothing was sent: a refusal of this read fails the send where the user sees it
             return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
         case .exists(let found):
             remote = found
+            // Why: a check still to come keeps the time the gone draft was last seen, not the copy created again.
+            // `now` was taken by this Mac's clock before the draft was read, so it gets the local-clock allowance;
+            // Gmail's date on the draft's message needs none. A time recorded in the last minute is not written again
+            let seen = [MailStore.seenByLocalClock(now), found.message?.internalDateValue].compactMap { $0 }.max()
+            if elsewhere == nil, let seen, progress.draftSeenAt.map({ seen.timeIntervalSince($0) >= 60 }) ?? true {
+                noteDraftSeen(op, at: seen, draft: draft)
+            }
         }
         known.messageIDs = Self.uniqueMessageIDs(known.messageIDs.map { Optional($0) } + [Self.header("Message-ID", of: remote)])
         known.gmailMessageIDs = Self.unique(known.gmailMessageIDs.map { Optional($0) } + [remote.message?.id])
@@ -150,11 +165,13 @@ struct SendPipeline: Sendable {
         // send from another device, may already have delivered this draft. The Gmail draft is still there, so this
         // send's own drafts.send has not taken it: a copy found now is checked as an earlier send's, also after this
         // send issued one.
-        switch await findSent(known, report: &report) {
+        switch await findSent(known, elsewhere: elsewhere, report: &report) {
         case .sent(let stub):
             context.log.notice("draft \(draft.id.rawValue): already sent as \(stub.id)")
             return await alreadySent(op, stub, draft: draft, progress: progress, message: message,
                                      removedDraftMessages: [draft.gmailMessageID].compactMap { $0 }, report: &report)
+        case .elsewhere(let copy):
+            return sentElsewhere(op, draft: draft, known: known, copy: copy)
         case .unknown(let error):
             if sendIssued { return lookAgainLater(op, error, issuedAt: progress.issuedAt) }
             return OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts)
@@ -233,7 +250,8 @@ struct SendPipeline: Sendable {
                                       removedDraftMessages: removed, report: &report)
             }
             return await draftVanished(op, draft: draft, gmailDraftID: gmailDraftID, progress: progress, known: known,
-                                       message: message, removedDraftMessages: removed, report: &report)
+                                       message: message, removedDraftMessages: removed, elsewhere: elsewhere,
+                                       report: &report)
         } catch {
             return afterWrite(OperationDrainer.classify(error, now: now, limit: OperationDrainer.maxSendAttempts),
                               op: op, wroteToGmail: wroteToGmail)
@@ -263,7 +281,7 @@ struct SendPipeline: Sendable {
         } catch {
             return await sendFailed(error, op: op, draft: draft, message: message, known: known, before: progress,
                                     gmailDraftID: gmailDraftID, wroteToGmail: wroteToGmail,
-                                    removedDraftMessages: removedDraftMessages, report: &report)
+                                    removedDraftMessages: removedDraftMessages, elsewhere: elsewhere, report: &report)
         }
         context.log.notice("draft \(draft.id.rawValue): sent as message \(sent.id)")
         return await delivered(op, sent, draft: draft, message: message, removedDraftMessages: removedDraftMessages,
@@ -399,7 +417,7 @@ struct SendPipeline: Sendable {
     // `before` is the progress as it was before this send was recorded
     private func sendFailed(_ error: Error, op: OperationItem, draft: DraftListItem, message: LazyMessage,
                             known: Known, before: SendProgress, gmailDraftID: GmailDraftID, wroteToGmail: Bool,
-                            removedDraftMessages: [GmailMessageID],
+                            removedDraftMessages: [GmailMessageID], elsewhere: SentElsewhere?,
                             report: inout OperationDrainer.PassReport) async -> Decision {
         let now = context.clock.now
         if !Self.mayHaveWritten(error) {
@@ -424,7 +442,8 @@ struct SendPipeline: Sendable {
                                       removedDraftMessages: removedDraftMessages, report: &report)
             }
             return await draftVanished(op, draft: draft, gmailDraftID: gmailDraftID, progress: before, known: known,
-                                       message: message, removedDraftMessages: removedDraftMessages, report: &report)
+                                       message: message, removedDraftMessages: removedDraftMessages,
+                                       elsewhere: elsewhere, report: &report)
         case .badRequest?, .forbidden?, .payloadTooLarge?, .preconditionFailed?:
             return OperationDrainer.classify(error, now: now)
         default:
@@ -465,7 +484,8 @@ struct SendPipeline: Sendable {
                                    report: &report)
         case .unknown(let error):
             return lookAgainLater(op, error, issuedAt: issuedAt)
-        case .notFound:
+        case .notFound, .elsewhere:
+            // Not asked for here: this send's own drafts.send may have reached Gmail
             break
         }
         // Why: only looks that came back empty count; the op's attempts also count sends that timed out
@@ -516,16 +536,18 @@ struct SendPipeline: Sendable {
     // The Gmail draft is gone and this send has not issued a drafts.send
     func draftVanished(_ op: OperationItem, draft: DraftListItem, gmailDraftID: GmailDraftID, progress: SendProgress,
                        known: Known, message: LazyMessage, removedDraftMessages: [GmailMessageID],
-                       report: inout OperationDrainer.PassReport) async -> Decision {
+                       elsewhere: SentElsewhere? = nil, report: inout OperationDrainer.PassReport) async -> Decision {
         if op.origin == .scheduler {
             return .init(.cancel(code: "target_gone", message: "the Gmail draft was sent or deleted elsewhere"))
         }
         let now = context.clock.now
-        switch await findSent(known, report: &report) {
+        switch await findSent(known, elsewhere: elsewhere, report: &report) {
         case .sent(let stub):
             context.log.notice("draft \(draft.id.rawValue): sent elsewhere before our send; found the sent copy \(stub.id)")
             return await alreadySent(op, stub, draft: draft, progress: progress, message: message,
                                      removedDraftMessages: removedDraftMessages, report: &report)
+        case .elsewhere(let copy):
+            return sentElsewhere(op, draft: draft, known: known, copy: copy)
         case .unknown(let error):
             // Why: a look that failed is not "not sent"; the send looks again, and after its tries fails as gone
             let code = OperationDrainer.code(error)
@@ -561,6 +583,26 @@ struct SendPipeline: Sendable {
         return .init(.fail(code: code, message: message))
     }
 
+    // Why: the copy found may be this draft, sent from Gmail's own client under new ids, or the thread could not be
+    // looked in. Nothing is sent; the text and the Gmail ids stay, and sending again after this sends it
+    func sentElsewhere(_ op: OperationItem, draft: DraftListItem, known: Known, copy: GmailMessage?) -> Decision {
+        if let copy {
+            context.log.notice("draft \(draft.id.rawValue): \(copy.id) in its thread has its subject and recipients; asking first")
+        } else {
+            context.log.notice("draft \(draft.id.rawValue): no thread to look in for a copy sent elsewhere; asking first")
+        }
+        return draftGone(op, draft: draft, known: known, code: "sent_elsewhere",
+                         message: MailStore.mayHaveBeenSentElsewhereError)
+    }
+
+    private func noteDraftSeen(_ op: OperationItem, at date: Date, draft: DraftListItem) {
+        do {
+            try context.store.updateSendProgress(op.id) { $0.noteDraftSeen(at: date) }
+        } catch {
+            context.log.notice("draft \(draft.id.rawValue): the time its Gmail draft was seen was not kept")
+        }
+    }
+
     // "Send again" after the Gmail draft was gone, and no sent copy turned up: the draft is created in Gmail again
     // from the text kept here, and sent on the next pass
     func recreate(_ op: OperationItem, draft: DraftListItem, replacing old: GmailDraftID, message: LazyMessage,
@@ -584,10 +626,13 @@ struct SendPipeline: Sendable {
             guard let returned = saved.message else { throw GmailError.decoding("drafts: message missing") }
             try context.store.attachRecreatedGmailDraft(draft.id, replacing: old, gmailDraftID: GmailDraftID(saved.id),
                                                         gmailMessageID: GmailMessageID(returned.id),
-                                                        gmailThreadID: returned.threadId.map { GmailThreadID($0) })
+                                                        gmailThreadID: returned.threadId.map { GmailThreadID($0) },
+                                                        requestedAt: now)
             try context.store.updateSendProgress(op.id) {
                 $0.wroteMessageIDs.append(returned.id)
                 $0.recreateGoneDraft = false
+                // The gone draft's threads were looked in just now, before creating it again
+                $0.checkSentElsewhere = false
             }
             context.log.notice("draft \(draft.id.rawValue): no sent copy found; created the Gmail draft again")
             return .init(.release(at: now))
@@ -599,8 +644,14 @@ struct SendPipeline: Sendable {
     // Looks for a sent copy three ways, since each can miss: Gmail's search by Message-ID (which can lag), the draft's
     // own message ids (a sent draft can keep its id but get a new Message-ID), and the thread's messages by Message-ID.
     // A look that fails makes the answer unknown, never "not sent".
-    func findSent(_ known: Known, report: inout OperationDrainer.PassReport) async -> SentCheck {
+    //
+    // `elsewhere`, before a first send after the Gmail draft was gone: the thread is also read for a copy sent from
+    // another Gmail client, in the same request, and so are the threads the gone Gmail drafts were in when the draft was
+    // created again in another one. With a gone draft's thread unknown the answer is `.elsewhere(nil)`.
+    func findSent(_ known: Known, elsewhere: SentElsewhere? = nil,
+                  report: inout OperationDrainer.PassReport) async -> SentCheck {
         var failure: Error?
+        var lookalike: GmailMessage?
         do {
             if let stub = try await sentCopy(of: known.messageIDs, report: &report) { return .sent(stub) }
         } catch {
@@ -618,23 +669,33 @@ struct SendPipeline: Sendable {
                 failure = failure ?? error
             }
         }
-        if let thread = known.threadID, !known.messageIDs.isEmpty {
-            let wanted = Set(known.messageIDs.map { $0.lowercased() })
+        var threads: [GmailThreadID] = []
+        if let thread = known.threadID, !known.messageIDs.isEmpty || elsewhere != nil { threads.append(thread) }
+        for thread in elsewhere?.threads ?? [] where !threads.contains(thread) { threads.append(thread) }
+        let wanted = Set(known.messageIDs.map { $0.lowercased() })
+        let headers = elsewhere == nil ? ["Message-ID"] : ["Message-ID"] + SentElsewhere.headers
+        for thread in threads {
             do {
                 report.gmailCalls += 1
                 let found = try await context.api.getThread(id: thread.rawValue, format: .metadata,
-                                                            metadataHeaders: ["Message-ID"], priority: .queue)
+                                                            metadataHeaders: headers, priority: .queue)
                 if let copy = found.messages?.first(where: { candidate in
                     Self.isSent(candidate) && Self.header("Message-ID", of: candidate)
                         .map { wanted.contains(Self.bare($0).lowercased()) } == true
                 }) {
                     return .sent(copy)
                 }
+                if let elsewhere, lookalike == nil { lookalike = found.messages?.first(where: elsewhere.matches) }
             } catch GmailError.notFound {
+                // No thread left: nothing was sent in it. A copy sent from Gmail's own client stays in the draft's
+                // thread, so that thread cannot be gone while it holds one
             } catch {
                 failure = failure ?? error
             }
         }
+        // Why: a likely copy holds the send even when another look failed; either way nothing is sent
+        if let lookalike { return .elsewhere(lookalike) }
+        if let elsewhere, elsewhere.cannotLook { return .elsewhere(nil) }
         if let failure { return .unknown(failure) }
         return .notFound
     }

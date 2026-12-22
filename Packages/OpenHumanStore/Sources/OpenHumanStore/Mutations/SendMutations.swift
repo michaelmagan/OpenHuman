@@ -52,7 +52,15 @@ enum SendMutations {
         // Why: saving or scheduling a draft already reported as gone clears its error but records the acknowledgement;
         // a send after that must still look for the copy that may have been sent elsewhere
         let goneBefore = (row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)) || row.goneAcknowledged
-        let prior = try earlierSends(of: row, recreate: goneBefore, in: db)
+        var prior = try earlierSends(of: row, recreate: goneBefore, in: db)
+        // Why: the user was told a copy may already have been sent from another client, in answer to their own Send,
+        // and sent it again anyway. A hold an upload made (`heldAsSentElsewhereError`) confirms nothing: the user may
+        // not have seen it, so this send looks again
+        prior.sentElsewhereConfirmed = row.state == .failed && row.lastError == MailStore.mayHaveBeenSentElsewhereError
+        // Why: a Gmail copy of this draft was gone and the draft was created again since. However the send was started
+        // (an autosave that recreated it quietly, an edit after a warning, a schedule), it looks in the gone copies'
+        // threads until one is sent, unless the user just confirmed after the warning
+        if let check = row.goneCheck { prior.lookForSentElsewhere(check) }
         let send = try OpWriter.insert(account: row.account, payload: .sendDraft(draftID: id), origin: origin,
                                        coalesceKey: nil, dependsOn: upsert, notBefore: sendAfter, in: db)
         try MailStore.storeSendProgress(prior, op: send, in: db)
@@ -172,6 +180,16 @@ enum SendMutations {
             if progress.priorSentMessageID == nil {
                 progress.priorSentMessageID = earlier.sentMessageID ?? earlier.priorSentMessageID
             }
+            progress.noteDraftSeen(at: earlier.draftSeenAt)
+        }
+        // Why: Gmail dates a draft's message when it was saved, and an upload or drafts sync records when it saw the
+        // draft, so the draft existed then; a copy of it sent from another client is dated later. The recorded time
+        // stays when sync removes the message row of a draft that is gone
+        progress.noteDraftSeen(at: MailStore.seenByLocalClock(row.gmailSeenAt).map { MailStore.storeDate(millis: $0) })
+        if let message = row.gmailMessageID, let saved = try Int64.fetchOne(db, sql: """
+            SELECT internal_date FROM messages WHERE account_id = ? AND gmail_message_id = ?
+            """, arguments: [row.account, message]) {
+            progress.noteDraftSeen(at: MailStore.storeDate(millis: saved))
         }
         // The draft's message as it is now may be the one an earlier send left; its row may be gone by the next look
         if hasEarlier || recreate, let message = row.gmailMessageID {
@@ -228,9 +246,24 @@ extension MailStore {
     public static let thisOrEarlierVersionSentError =
         "This message or an earlier version of it may already have been sent. Check Sent before doing anything else."
 
+    // The error a send (or an upload that would create the draft in Gmail again) is failed with when a message with the
+    // draft's subject and recipients was sent in its thread after the draft was last seen: Gmail's own clients send a
+    // draft under new ids, so this may be it. Also when a gone draft's thread was never known. Sending right after this
+    // error sends it; after an edit, a schedule or a cancelled send, the next send asks again. Only a send's check
+    // leaves this error: it answers the user's own Send press.
+    public static let mayHaveBeenSentElsewhereError =
+        "This message may already have been sent from Gmail or another app. Check Sent. To send it anyway, send it again."
+
+    // The error an upload (an autosave or a save) holds a draft with when it finds such a copy. The user may never
+    // have seen it: the compose window can still be open when it arrives. So it confirms nothing, and the next Send
+    // looks again and, on a match, fails with `mayHaveBeenSentElsewhereError`
+    public static let heldAsSentElsewhereError =
+        "This message may already have been sent from Gmail or another app. Check Sent before sending it."
+
     // The Gmail draft is gone after a send: "Send again" looks for a sent copy once more, then creates it again
     public static func isGmailDraftGoneError(_ error: String?) -> Bool {
         error == gmailDraftGoneSendError || error == legacyGmailDraftGoneSendError || error == sentCopyMissingSendError
+            || error == mayHaveBeenSentElsewhereError || error == heldAsSentElsewhereError
     }
 
     // A failed send whose text may be the only copy left: the drafts sweep keeps it even when its Gmail draft is gone
@@ -275,7 +308,8 @@ extension MailStore {
     public func scheduledSendHasReply(_ draft: DraftListItem) throws -> Bool? {
         guard let value = DraftRowCodec.header(OHGmailLabels.sendAtConditionHeader, in: draft.extraHeaders) else { return false }
         guard let condition = SendAtCondition(headerValue: value) else { return nil }
-        guard let thread = draft.thread else { return false }
+        // Why: a reply to a known message cannot be ruled out without the draft's conversation, so the send waits
+        guard let thread = draft.thread else { return condition.anchor == nil ? false : nil }
         return try read { db in
             try Self.hasReply(tid: thread.rowID.rawValue, account: thread.accountID.rawValue,
                               anchor: condition.anchor?.rawValue, in: db)
@@ -298,17 +332,24 @@ extension MailStore {
 
     // A send whose Gmail draft was gone created it again from the text kept here
     public func attachRecreatedGmailDraft(_ id: DraftID, replacing old: GmailDraftID, gmailDraftID: GmailDraftID,
-                                          gmailMessageID: GmailMessageID, gmailThreadID: GmailThreadID?) throws {
+                                          gmailMessageID: GmailMessageID, gmailThreadID: GmailThreadID?,
+                                          requestedAt: Date? = nil) throws {
         try write { db in
+            let before = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue])
+                .map { DraftRow($0) }
             try db.execute(sql: """
                 UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, gmail_thread_id = COALESCE(?, gmail_thread_id),
-                    updated_at = ?
+                    gmail_seen_at = ?, updated_at = ?
                 WHERE draft_uuid = ? AND gmail_draft_id = ? AND state = 'sending'
-                """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, gmailThreadID?.rawValue, nowMillis(),
-                                 id.rawValue, old.rawValue])
-            guard db.changesCount == 1 else {
+                """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, gmailThreadID?.rawValue,
+                                 min(requestedAt.map { Self.storeMillis($0) } ?? nowMillis(), nowMillis()),
+                                 nowMillis(), id.rawValue, old.rawValue])
+            guard db.changesCount == 1, let before else {
                 throw StoreError.conflict("draft \(id.rawValue) is no longer sending from Gmail draft \(old.rawValue)")
             }
+            // Why: the send looked in the gone copy's thread just now; a later send of this draft, if this one does not
+            // go out, still looks there and not only in the thread Gmail gave the new copy
+            try GoneDrafts.markGone(before, looked: true, in: db)
         }
     }
 }

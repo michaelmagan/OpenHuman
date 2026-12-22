@@ -1,14 +1,15 @@
 {
   "id": "drafts.delete-from-list",
   "area": "Composer",
-  "title": "Delete a draft from the Drafts list, undo it, then let it go",
+  "title": "Delete drafts from the Drafts list, one or several, undo it, then let them go",
   "steps": [
     "Launch Mail with -UseFakeGmail, write a new draft (not a reply), close it, then go to Drafts and click its row",
-    "Go back to Drafts, select a reply draft's row and press Delete, then ⌘Z while the toast is shown",
-    "Press Delete again and wait for the toast to go, then refresh"
+    "Go back to Drafts, select a reply draft's row and press Delete, then ⌘Z while the toast is shown; press Delete again, wait for the toast to go, then refresh",
+    "Check three Drafts rows (or ⌘⇧A for all) and press Delete, then ⌘Z while the toast is shown",
+    "With rows checked in Drafts, press e, then open the row's menu; do the same in Scheduled"
   ],
   "deepLink": null,
-  "expected": "The new draft's row opens its composer, not an empty conversation. Delete removes the row at once with a Deleted draft toast; ⌘Z brings it back. After the toast the row stays gone after a refresh, and the reply's conversation keeps its other messages, not in Trash.",
+  "expected": "The new draft's row opens its composer. Delete removes the row with a Deleted draft toast; ⌘Z restores it. It stays gone on refresh; the reply's conversation keeps its other messages, not in Trash. Several checked: Delete removes all (Deleted N drafts), one ⌘Z restores them. In Drafts and Scheduled, e says Mark done isn't available; menus grey out Mark done, Spam, Label, Move, Snooze, Mark read.",
   "requires": "fake",
   "addedIn": "2026-12-01"
 }

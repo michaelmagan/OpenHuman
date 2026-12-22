@@ -33,7 +33,11 @@ import Testing
         let drainer = h.drainer(api: h.gmail)
         let thread = h.threads[1]
         let original = try #require(await h.gmail.messageIDs(inThread: thread).first)
-        let id = try h.newDraft(subject: "Re: Seeded thread 1", mode: .reply, replyTo: GmailMessageID(original))
+        // As the compose engine does for a reply: Gmail keeps a draft in the thread it names only when it answers a
+        // message there
+        let parent = "<\(original)@fake.openhuman.invalid>"
+        let id = try h.newDraft(subject: "Re: Seeded thread 1", headers: ["In-Reply-To": parent, "References": parent],
+                                mode: .reply, replyTo: GmailMessageID(original))
         let draft = try await h.upload(id, drainer: drainer)
         let message = try #require(draft.gmailMessageID).rawValue
         #expect(await h.gmail.messageIDs(inThread: thread).contains(message))

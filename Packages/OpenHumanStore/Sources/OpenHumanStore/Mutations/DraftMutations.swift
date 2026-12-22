@@ -21,6 +21,11 @@ struct DraftRow {
     var lastError: String?
     // The content's digest at the last synced moment; meaningful only while the row is dirty (SchemaV4)
     var syncedDigest: String?
+    var gmailThreadID: String?
+    // The Gmail copies found gone while the draft was still to be sent (SchemaV5)
+    var goneCheck: GoneDraftCheck?
+    // When the Gmail copy was last known to exist, in store millis (SchemaV5)
+    var gmailSeenAt: Int64?
 
     var isDirty: Bool { localVersion > syncedVersion }
     var opOrigin: OperationOrigin {
@@ -62,6 +67,9 @@ struct DraftRow {
         conflict = DraftRowCodec.decodeConflict(r["remote_conflict_json"])
         lastError = r["last_error"]
         syncedDigest = r["synced_digest"]
+        gmailThreadID = r["gmail_thread_id"]
+        goneCheck = GoneDraftCheck(json: r["gone_check_json"])
+        gmailSeenAt = r["gmail_seen_at"]
     }
 
     // Stored in synced_digest instead of a digest when a draft already reported as gone is changed again

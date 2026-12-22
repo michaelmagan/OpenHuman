@@ -402,12 +402,24 @@ public actor FakeGmail: GmailAPI {
         }
     }
 
+    // As Gmail does, a draft joins the thread it names only when it answers a message there: one with no In-Reply-To
+    // or References header starts a thread of its own
     public func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         try await call(.createDraft) {
-            let mid = addRaw(rawRFC822, labels: ["DRAFT"], threadID: threadID)
+            let joins = threadID != nil && Self.hasThreadingHeaders(rawRFC822)
+            let mid = addRaw(rawRFC822, labels: ["DRAFT"], threadID: joins ? threadID : nil)
             let draftID = "r" + nextID()
             drafts[draftID] = mid
             return GmailDraft(id: draftID, message: render(messages[mid]!, format: .minimal, headers: []))
+        }
+    }
+
+    static func hasThreadingHeaders(_ raw: Data) -> Bool {
+        let text = String(decoding: raw, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+        let head = text.range(of: "\n\n").map { text[..<$0.lowerBound] } ?? Substring(text)
+        return head.split(separator: "\n").contains { line in
+            let name = line.lowercased()
+            return name.hasPrefix("in-reply-to:") || name.hasPrefix("references:")
         }
     }
 

@@ -483,7 +483,7 @@ public protocol SyncWriting: Sendable {
     func inboxThreads(account: AccountID, labelled label: GmailLabelID) throws -> [ThreadRef]
     // Returns the drafts whose scheduled send it stopped because their Gmail copy was gone
     @discardableResult
-    func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+    func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool, listedAt: Date?) throws
         -> [StoppedDraftSend]
     func setAttachmentDownloaded(aid: Int64, relativePath: String) throws
     func updateSyncState(account: AccountID, _ update: (inout SyncStateUpdate) -> Void) throws
@@ -498,4 +498,13 @@ public protocol SyncWriting: Sendable {
     // Moves these messages, and every message of these threads, into `generation` so a resync sweep keeps them
     func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
                           generation: Int) throws
+}
+
+extension SyncWriting {
+    // A reconcile with no listing time: drafts are recorded as seen now
+    @discardableResult
+    public func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+        -> [StoppedDraftSend] {
+        try reconcileRemoteDrafts(drafts, account: account, complete: complete, listedAt: nil)
+    }
 }

@@ -4,6 +4,8 @@ import OpenHumanCore
 
 enum ThreadAggregator {
     private static let log = Log(.store)
+    /// How far ahead of its due time a reminder that disappears still counts as woken, for clock skew between devices.
+    static let wakeGraceMillis: Int64 = 5 * 60_000
 
     struct Message {
         var mid: Int64
@@ -281,7 +283,10 @@ enum ThreadAggregator {
         var boost: Int64? = existing["sort_boost_at"]
         let wasInInbox: Bool = existing["in_inbox"]
         let previousLast: Int64 = existing["last_message_at"]
-        if snoozeDerived, previousSnooze != nil, snooze == nil, inInbox, !wasInInbox, lastMessageAt <= previousLast {
+        // Why: only a reminder that was due wakes; one removed before it was due (an undo or a cancel, here or on
+        // another device) leaves the thread where it was
+        if snoozeDerived, let wakeAt = previousSnooze?.wakeAt, wakeAt <= now + Self.wakeGraceMillis, snooze == nil,
+           inInbox, !wasInInbox, lastMessageAt <= previousLast {
             boost = boost ?? now
         }
         if inInbox, let back = reminderRule.returnAt(reminderCandidates, hidden: hiddenReminders, gmailThreadID: gmailThreadID),

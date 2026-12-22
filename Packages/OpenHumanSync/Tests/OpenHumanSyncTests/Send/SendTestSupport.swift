@@ -76,12 +76,15 @@ final class ProbeGmail: GmailAPI {
         ([], false, nil))
     private let lag = Mutex<(hideSentCopies: Bool, afterMetadataLook: SendableBox<Hook>?)>((false, nil))
     private let gates = Mutex<[GmailMethod: Gate]>([:])
+    private let threadless = Mutex<Bool>(false)
 
     init(_ inner: FakeGmail) { self.inner = inner }
 
     var accountEmail: String { inner.accountEmail }
     var writes: [Write] { state.withLock { $0.writes } }
     func hideSentLookups(_ on: Bool) { state.withLock { $0.hideSentLookups = on } }
+    // Created drafts are answered without their thread id, so this Mac never learns it
+    func answerCreatedDraftsWithoutThread(_ on: Bool) { threadless.withLock { $0 = on } }
     // Gmail has not caught up with a send yet: searches, message reads and thread reads all miss the sent copy
     func hideSentCopies(_ on: Bool) { lag.withLock { $0.hideSentCopies = on } }
     private var hidingSentCopies: Bool { lag.withLock { $0.hideSentCopies } }
@@ -220,7 +223,8 @@ final class ProbeGmail: GmailAPI {
     private let lagging = Mutex<(next: Int, drafts: [String: (draft: GmailDraft, looks: Int)])>((0, [:]))
     func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         note(.createDraft, rawRFC822)
-        let draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
+        var draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
+        if threadless.withLock({ $0 }) { draft.message?.threadId = nil }
         await answered(.createDraft)
         try await committed(.createDraft)
         return draft
