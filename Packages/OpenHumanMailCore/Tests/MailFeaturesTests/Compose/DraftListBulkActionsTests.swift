@@ -168,13 +168,15 @@ import Testing
         #expect(await f.run(.checkAll))
         let calls = f.recorder.calls.count
         let commands = f.recorder.commands.count
+        let shown = f.env.overlays.showing
         let refused = ActionRules.draftListBlocked.sorted { $0.rawValue < $1.rawValue }
         for id in refused {
             let availability = f.env.actions.availability(id, host: f.router)
             #expect(availability != .enabled, "\(id) is not offered in \(location)")
             await f.run(id)
         }
-        #expect(f.env.overlays.overlay == nil, "no picker opens for a label, move or snooze")
+        #expect(f.env.overlays.overlay.isNone, "no picker opens for a label, move or snooze")
+        #expect(f.env.overlays.showing == shown, "not even briefly")
         #expect(f.recorder.calls.count == calls && f.recorder.commands.count == commands, "nothing reaches Gmail")
         #expect(Set(listed(f)) == Set(rows), "every row stays")
         #expect(f.router.active?.selection.checked == Set(rows), "the checks stay for an action that applies")
