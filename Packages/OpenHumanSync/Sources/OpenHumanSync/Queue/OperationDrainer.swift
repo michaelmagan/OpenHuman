@@ -42,6 +42,8 @@ public actor OperationDrainer {
     private let context: DrainContext
     private let gate: BackfillGate?
     private let draftEchoes: DraftEchoCache?
+    // How many message ids go into one batchModify call; tests use a small value to cross chunk boundaries cheaply
+    nonisolated let idsPerCall: Int
     private let log = Log(.queue)
 
     private var loopTask: Task<Void, Never>?
@@ -59,6 +61,7 @@ public actor OperationDrainer {
                 onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil) {
         self.gate = gate
         self.draftEchoes = nil
+        self.idsPerCall = Self.maxIDsPerCall
         self.account = account
         self.store = store
         self.api = api
@@ -74,9 +77,10 @@ public actor OperationDrainer {
          storeClock: any OHClock = SystemClock(), ownerID: String? = nil,
          emit: @escaping @Sendable (EngineEvent) -> Void = { _ in },
          onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil,
-         draftEchoes: DraftEchoCache?) {
+         draftEchoes: DraftEchoCache?, idsPerCall: Int = OperationDrainer.maxIDsPerCall) {
         self.gate = gate
         self.draftEchoes = draftEchoes
+        self.idsPerCall = max(1, idsPerCall)
         self.account = account
         self.store = store
         self.api = api
@@ -483,8 +487,8 @@ public actor OperationDrainer {
         var refusal: GmailError?
         do {
             let named = try await context.labels.ensure(addNames, report: &report)
-            for start in stride(from: 0, to: ids.count, by: Self.maxIDsPerCall) {
-                let end = min(start + Self.maxIDsPerCall, ids.count)
+            for start in stride(from: 0, to: ids.count, by: idsPerCall) {
+                let end = min(start + idsPerCall, ids.count)
                 let chunk = Array(ids[start..<end])
                 var applied = Set<String>()
                 let rejected: [String]
