@@ -516,7 +516,7 @@ final class BatchUndoProbe {
         #expect(await f.draftRow(made[1].id)?.status == .editing)
         #expect(await f.draftRow(made[2].id)?.status == .editing)
         await f.posted("Too late to undo 1 draft")
-        await f.compose.settle()
+        await f.settled()
         #expect(sent(f) == [made[0].id])
     }
 
