@@ -49,6 +49,7 @@ public actor FakeGmail: GmailAPI {
     var sentHTMLByAttachmentID: String?
     var keepsUploadedAttachments = false
     var messageFaults: [String: GmailError] = [:]
+    var batchModifyFaults: [String: GmailError] = [:]
     var threadFaults: [String: GmailError] = [:]
     var omittedFields: [String: Set<FakeMessageField>] = [:]
 
@@ -79,6 +80,10 @@ public actor FakeGmail: GmailAPI {
 
     // Fails every messages.get of one message until cleared with nil.
     public func failMessage(_ id: String, with error: GmailError?) { messageFaults[id] = error }
+
+    // Fails every messages.batchModify that names this message until cleared with nil, as Gmail rejects a whole
+    // request over one message it refuses.
+    public func failBatchModify(ofMessage id: String, with error: GmailError?) { batchModifyFaults[id] = error }
 
     // Fails every threads.get of one thread until cleared with nil.
     public func failThread(_ id: String, with error: GmailError?) { threadFaults[id] = error }
@@ -347,7 +352,10 @@ public actor FakeGmail: GmailAPI {
             if batchModifyRejectsMissingIDs, ids.contains(where: { messages[$0] == nil }) {
                 throw GmailError.notFound("messages/batchModify")
             }
-            for id in ids where messages[id] != nil { change(id, add: Set(add), remove: Set(remove)) }
+            if let fault = ids.lazy.compactMap({ self.batchModifyFaults[$0] }).first { throw fault }
+            // Gmail takes a trashed message out of the Inbox (and Spam) itself, as messages.trash does
+            let implied: Set<String> = add.contains("TRASH") ? ["INBOX", "SPAM"] : []
+            for id in ids where messages[id] != nil { change(id, add: Set(add), remove: Set(remove).union(implied)) }
         }
     }
 

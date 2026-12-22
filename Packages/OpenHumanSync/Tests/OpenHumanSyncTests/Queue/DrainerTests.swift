@@ -97,7 +97,7 @@ import Testing
     @Test func undoOfARetryingTrashMustWin() async throws {
         let h = try await WriteHarness()
         let t = h.threads[0]
-        await h.gmail.failNext(.trashMessage, with: .server(status: 503, message: nil))
+        await h.gmail.failNext(.batchModify, with: .server(status: 503, message: nil))
         let receipt = try h.store.apply(.trash([try h.ref(t)]), origin: .app)
         let drainer = h.drainer(api: h.gmail)
         #expect(await drainer.drainOnce().retried == 1)
@@ -109,7 +109,7 @@ import Testing
         h.instant.advance(by: .seconds(5))
         #expect(await drainer.drainOnce().succeeded == 3)
         let writes = await h.gmail.callLog.filter { [.trashMessage, .untrashMessage, .batchModify].contains($0) }
-        #expect(writes == [.trashMessage, .trashMessage, .untrashMessage, .batchModify])
+        #expect(writes == [.batchModify, .batchModify, .batchModify, .batchModify])
         try await h.syncer.sync(reason: "poll")
         #expect(!(await h.serverLabels(ofThread: t)).contains("TRASH"))
         #expect(try h.inbox().contains(t))

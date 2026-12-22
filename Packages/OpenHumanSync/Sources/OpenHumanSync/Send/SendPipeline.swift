@@ -801,7 +801,7 @@ struct SendPipeline: Sendable {
         let now = context.clock.now
         var decision = OperationDrainer.classify(error, now: now, limit: .max)
         switch decision.disposition {
-        case .fail, .retry, .complete, .cancel:
+        case .fail, .partial, .retry, .complete, .cancel:
             if let issuedAt, now.timeIntervalSince(issuedAt) >= Self.unconfirmedGiveUpAfter {
                 context.log.notice("op \(op.id.rawValue): the check still fails a day after the last unconfirmed send")
                 return .init(.fail(code: "send_unconfirmed", message: MailStore.unconfirmedSendError))

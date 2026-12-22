@@ -94,6 +94,27 @@ import Testing
         #expect(dueAgain)
     }
 
+    // Gmail refusing the trash brings the conversation back, which releases the reply it held: when the whole op
+    // fails, and when only that conversation's message fails after the others were trashed
+    @Test(arguments: [false, true])
+    func aTrashGmailRefusesReleasesTheHeldReply(partly: Bool) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        let receipt = try move(f, refs, spam: false)
+        #expect(try snapshot(f, id).state == DraftState.failed.rawValue)
+        let op = try #require(receipt.operationIDs.first)
+        if partly {
+            let item = try #require(try f.store.operation(op))
+            let targets = try #require(MailStore.targetIDs(of: item.payload))
+            try f.store.recordProgress(op, done: targets.filter { $0.rawValue != "m2" })
+        }
+
+        let failed = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        #expect((failed != op) == partly)
+        #expect(try snapshot(f, id) == before, "the reply is scheduled again as it was")
+    }
+
     @Test(arguments: [false, true])
     func aConversationLeftOutOfTheSelectionKeepsItsSchedule(spam: Bool) throws {
         let f = try MutationFixture()

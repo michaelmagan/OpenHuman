@@ -10,6 +10,8 @@ extension OperationDrainer {
         case retry(code: String, message: String, at: Date?, limit: Int)
         case release(at: Date)
         case fail(code: String, message: String)
+        /// Gmail refused only these messages; the op's other messages are done
+        case partial(refused: Set<String>, code: String, message: String)
         case cancel(code: String, message: String)
     }
 
@@ -24,10 +26,13 @@ extension OperationDrainer {
         var pauseForReauth = false
         var event: EngineEvent? = nil
         var draftEcho: DraftEcho? = nil
+        /// The op stopped between chunks for a send; the pass claims again so the send runs next
+        var reclaim = false
 
         init(_ disposition: Disposition, stopPass: Bool = false, pauseForReauth: Bool = false,
-             event: EngineEvent? = nil, draftEcho: DraftEcho? = nil) {
+             event: EngineEvent? = nil, draftEcho: DraftEcho? = nil, reclaim: Bool = false) {
             self.disposition = disposition
+            self.reclaim = reclaim
             self.stopPass = stopPass
             self.pauseForReauth = pauseForReauth
             self.event = event

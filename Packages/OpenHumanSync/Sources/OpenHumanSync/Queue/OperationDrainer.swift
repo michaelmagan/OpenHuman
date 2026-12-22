@@ -30,7 +30,6 @@ public actor OperationDrainer {
     public static let offlineRecheck: Duration = .seconds(900)
     public static let noProgressFloor: Duration = .seconds(1)
     public static let noProgressCap: Duration = .seconds(60)
-    static let perMessageConcurrency = 4
 
     public let account: AccountID
     private let store: MailStore
@@ -43,6 +42,8 @@ public actor OperationDrainer {
     private let context: DrainContext
     private let gate: BackfillGate?
     private let draftEchoes: DraftEchoCache?
+    // How many message ids go into one batchModify call; tests use a small value to cross chunk boundaries cheaply
+    nonisolated let idsPerCall: Int
     private let log = Log(.queue)
 
     private var loopTask: Task<Void, Never>?
@@ -60,6 +61,7 @@ public actor OperationDrainer {
                 onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil) {
         self.gate = gate
         self.draftEchoes = nil
+        self.idsPerCall = Self.maxIDsPerCall
         self.account = account
         self.store = store
         self.api = api
@@ -75,9 +77,10 @@ public actor OperationDrainer {
          storeClock: any OHClock = SystemClock(), ownerID: String? = nil,
          emit: @escaping @Sendable (EngineEvent) -> Void = { _ in },
          onApplied: @escaping @Sendable (_ appliedAt: Date) -> Void = { _ in }, gate: BackfillGate? = nil,
-         draftEchoes: DraftEchoCache?) {
+         draftEchoes: DraftEchoCache?, idsPerCall: Int = OperationDrainer.maxIDsPerCall) {
         self.gate = gate
         self.draftEchoes = draftEchoes
+        self.idsPerCall = max(1, idsPerCall)
         self.account = account
         self.store = store
         self.api = api
@@ -206,10 +209,12 @@ public actor OperationDrainer {
                     for op in groups[index...].flatMap({ $0 }) { release(op, at: clock.now, report: &report) }
                     break pass
                 }
-                let stop = await execute(group, report: &report)
-                if stop {
+                let next = await execute(group, report: &report, pastDeadline: pastDeadline)
+                if next != .proceed {
                     let rest = groups[(index + 1)...].flatMap { $0 }
                     for op in rest { release(op, at: clock.now, report: &report) }
+                    // Why: bulk label work stopped between chunks for a send; claiming again puts the send first
+                    if next == .reclaim { continue pass }
                     break pass
                 }
             }
@@ -419,7 +424,9 @@ public actor OperationDrainer {
         return draft.origin != .user
     }
 
-    private func execute(_ group: [OperationItem], report: inout PassReport) async -> Bool {
+    enum Next { case proceed, stop, reclaim }
+
+    private func execute(_ group: [OperationItem], report: inout PassReport, pastDeadline: () -> Bool) async -> Next {
         var live: [OperationItem] = []
         for op in group {
             if reminderSuperseded(op) {
@@ -433,20 +440,24 @@ public actor OperationDrainer {
                 live.append(op)
             }
         }
-        guard let first = live.first else { return false }
+        guard let first = live.first else { return .proceed }
         if live.count == 1, reminderOp(first) != nil, !(await reminderLiveCheck(first, report: &report)) {
             apply(Decision(.cancel(code: "superseded", message: "reminder changed elsewhere")), to: live, report: &report)
-            return false
+            return .proceed
         }
         let decision: Decision
         switch first.payload {
         case let .modifyLabels(_, add, remove, addNames):
             decision = await modifyLabels(live, add: add.map(\.rawValue), remove: remove.map(\.rawValue), addNames: addNames,
-                                          report: &report)
-        case let .trash(ids):
-            decision = await perMessage(ids, untrash: false, report: &report)
-        case let .untrash(ids):
-            decision = await perMessage(ids, untrash: true, report: &report)
+                                          report: &report, pastDeadline: pastDeadline)
+        // Why: batchModify with TRASH trashes (Gmail drops INBOX itself) and without it untrashes, like messages.trash
+        // and messages.untrash, but for 1000 messages per call instead of one
+        case .trash:
+            decision = await modifyLabels(live, add: ["TRASH"], remove: [], addNames: [], report: &report,
+                                          pastDeadline: pastDeadline)
+        case .untrash:
+            decision = await modifyLabels(live, add: [], remove: ["TRASH"], addNames: [], report: &report,
+                                          pastDeadline: pastDeadline)
         case let .createLabel(name):
             decision = await createLabel(name, report: &report)
         case let .upsertDraft(draft, _):
@@ -458,64 +469,163 @@ public actor OperationDrainer {
         }
         apply(decision, to: live, report: &report)
         if live.count == 1, case .complete = decision.disposition { await repairReminderRace(first, report: &report) }
-        return decision.stopPass
+        if decision.reclaim { return .reclaim }
+        return decision.stopPass ? .stop : .proceed
     }
 
+    // Runs in chunks of 1000 messages. Each finished chunk is recorded, so a retry continues where this one stopped,
+    // and between chunks the work hands the queue to a send that became ready, or stops at the pass deadline. Messages
+    // Gmail refuses on their own are set apart; the rest still runs.
     private func modifyLabels(_ group: [OperationItem], add: [String], remove: [String], addNames: [String],
-                              report: inout PassReport) async -> Decision {
+                              report: inout PassReport, pastDeadline: () -> Bool) async -> Decision {
         var ids: [String] = []
         var seen = Set<String>()
         for op in group {
-            if case let .modifyLabels(opIDs, _, _, _) = op.payload {
-                for id in opIDs where seen.insert(id.rawValue).inserted { ids.append(id.rawValue) }
-            }
+            for id in MailStore.targetIDs(of: op.payload) ?? [] where seen.insert(id.rawValue).inserted { ids.append(id.rawValue) }
         }
+        var refused: [String] = []
+        var refusal: GmailError?
         do {
             let named = try await context.labels.ensure(addNames, report: &report)
-            for start in stride(from: 0, to: ids.count, by: Self.maxIDsPerCall) {
-                let chunk = Array(ids[start..<min(start + Self.maxIDsPerCall, ids.count)])
-                try await batchModify(chunk, add: add + named, remove: remove, report: &report)
+            for start in stride(from: 0, to: ids.count, by: idsPerCall) {
+                let end = min(start + idsPerCall, ids.count)
+                let chunk = Array(ids[start..<end])
+                var applied = Set<String>()
+                let rejected: [String]
+                do {
+                    rejected = try await modifyChunk(chunk, add: add + named, remove: remove, refusal: &refusal,
+                                                     applied: &applied, report: &report)
+                } catch let error as GmailError where Self.refusesWholeOp(error) {
+                    // A refusal of every message (an unknown label, a missing scope): what is left fails with it. The
+                    // messages Gmail already changed in this chunk are recorded first, so they do not fail with it
+                    recordProgress(group, done: chunk.filter { applied.contains($0) })
+                    refused += ids[start...].filter { !applied.contains($0) }
+                    refusal = error
+                    break
+                } catch {
+                    // Why: a retry must not count the messages this chunk already changed as still to do
+                    recordProgress(group, done: chunk.filter { applied.contains($0) })
+                    throw error
+                }
+                refused += rejected
+                guard end < ids.count else { break }
+                let rejectedSet = Set(rejected)
+                recordProgress(group, done: chunk.filter { !rejectedSet.contains($0) })
+                if (try? store.hasReadyPriorityOperation(account: account, now: clock.now)) == true {
+                    return Decision(.release(at: clock.now), reclaim: true)
+                }
+                // Why: the progress is recorded, so stopping here for a background pass's deadline loses nothing
+                if pastDeadline() { return Decision(.release(at: clock.now), stopPass: true) }
             }
         } catch {
             return Self.classify(error, now: clock.now)
         }
-        return Decision(.complete(.labelsApplied))
+        guard !refused.isEmpty else { return Decision(.complete(.labelsApplied)) }
+        let failure = Self.classify(refusal ?? .badRequest(reason: "invalidArgument", message: "refused"), now: clock.now)
+        guard case let .fail(code, message) = failure.disposition else { return failure }
+        return Decision(.partial(refused: Set(refused), code: code, message: message))
     }
 
-    // Why: halving down to single ids drops only the missing ones; 1000 ids need at most 10 levels
-    private func batchModify(_ ids: [String], add: [String], remove: [String], report: inout PassReport) async throws {
-        guard !ids.isEmpty else { return }
+    private func recordProgress(_ group: [OperationItem], done: [String]) {
+        guard !done.isEmpty else { return }
+        let doneSet = Set(done)
+        for op in group {
+            let mine = (MailStore.targetIDs(of: op.payload) ?? []).filter { doneSet.contains($0.rawValue) }
+            do {
+                try store.recordProgress(op.id, done: mine)
+            } catch {
+                // Not fatal: a retry sends these again, which changes nothing in Gmail
+                log.error("progress not recorded for op \(op.id.rawValue): \(AccountSyncer.code(error))")
+            }
+        }
+    }
+
+    static func refusesWholeOp(_ error: GmailError) -> Bool {
+        if case .fail = classify(error, now: Date(timeIntervalSince1970: 0), taskCancelled: false).disposition { return true }
+        return false
+    }
+
+    // One chunk of up to 1000 ids. A 400 for the whole chunk is about the request (an unknown label) or about some of
+    // its messages. Gmail says which when it names an id; otherwise one id from each end is tried alone: if both are
+    // refused, the request itself is wrong and the error is thrown, so the op fails without searching. Otherwise the
+    // refused messages are found by halving. Returns the ids Gmail refused; `applied` gets the ids Gmail changed.
+    private func modifyChunk(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                             applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
+        guard !ids.isEmpty else { return [] }
         do {
             report.gmailCalls += 1
             try await api.batchModifyMessages(ids: ids, add: add, remove: remove)
-        } catch GmailError.notFound {
-            guard ids.count > 1 else {
-                log.notice("batchModify dropped a missing message id")
-                return
+            applied.formUnion(ids)
+            return []
+        } catch let error as GmailError where Self.isMissing(error) || Self.isMessageRefusal(error) {
+            guard ids.count > 1 else { return leaf(ids, error, refusal: &refusal) }
+            guard Self.isMessageRefusal(error), !Self.namesAMessage(error) else {
+                return try await halve(ids, add: add, remove: remove, refusal: &refusal, applied: &applied, report: &report)
             }
-            let half = ids.count / 2
-            try await batchModify(Array(ids[..<half]), add: add, remove: remove, report: &report)
-            try await batchModify(Array(ids[half...]), add: add, remove: remove, report: &report)
+            var probed: [String] = []
+            for id in [ids[0], ids[ids.count - 1]] {
+                probed += try await search([id], add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                           report: &report)
+            }
+            if probed.count == 2 { throw error }
+            let rest = Array(ids[1..<(ids.count - 1)])
+            let refusedInRest = try await search(rest, add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                                 report: &report)
+            return probed + refusedInRest
         }
     }
 
-    private func perMessage(_ ids: [GmailMessageID], untrash: Bool, report: inout PassReport) async -> Decision {
-        let api = self.api
-        let returned: [GmailMessage]
+    // Why: halving down to single ids drops only the missing ones and sets apart only the refused ones; 1000 ids need
+    // at most 10 levels. A half Gmail accepts is applied, so it is never counted as refused, whatever its sibling does.
+    private func search(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                        applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
+        guard !ids.isEmpty else { return [] }
         do {
-            report.gmailCalls += ids.count
-            returned = try await Self.concurrently(ids.map(\.rawValue), limit: Self.perMessageConcurrency) { id in
-                do {
-                    return untrash ? try await api.untrashMessage(id: id) : try await api.trashMessage(id: id)
-                } catch GmailError.notFound {
-                    return nil
-                }
-            }
-        } catch {
-            return Self.classify(error, now: clock.now)
+            report.gmailCalls += 1
+            try await api.batchModifyMessages(ids: ids, add: add, remove: remove)
+            applied.formUnion(ids)
+            return []
+        } catch let error as GmailError where Self.isMissing(error) || Self.isMessageRefusal(error) {
+            guard ids.count > 1 else { return leaf(ids, error, refusal: &refusal) }
+            return try await halve(ids, add: add, remove: remove, refusal: &refusal, applied: &applied, report: &report)
         }
-        let upserts = returned.compactMap { try? GmailMapper.messageUpsert($0, includeBody: false) }
-        return Decision(.complete(upserts.isEmpty ? .labelsApplied : .messagesReturned(upserts)))
+    }
+
+    private func halve(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                       applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
+        let half = ids.count / 2
+        let left = try await search(Array(ids[..<half]), add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                    report: &report)
+        let right = try await search(Array(ids[half...]), add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                     report: &report)
+        return left + right
+    }
+
+    // One id Gmail answered on its own: a missing message is dropped, a refused one is returned
+    private func leaf(_ ids: [String], _ error: GmailError, refusal: inout GmailError?) -> [String] {
+        if Self.isMissing(error) {
+            log.notice("batchModify dropped a missing message id")
+            return []
+        }
+        refusal = refusal ?? error
+        return ids
+    }
+
+    static func isMissing(_ error: GmailError) -> Bool {
+        if case .notFound = error { return true }
+        return false
+    }
+
+    // A 400 may name one bad message of the batch; every other permanent error is about the request
+    static func isMessageRefusal(_ error: GmailError) -> Bool {
+        if case .badRequest = error { return true }
+        return false
+    }
+
+    // Gmail answers "Invalid id value" for a message id it will not take
+    static func namesAMessage(_ error: GmailError) -> Bool {
+        guard case let .badRequest(_, message) = error else { return false }
+        return message.lowercased().contains("invalid id")
     }
 
     private func createLabel(_ name: String, report: inout PassReport) async -> Decision {
@@ -566,28 +676,6 @@ public actor OperationDrainer {
         return nil
     }
 
-    static func concurrently(_ ids: [String], limit: Int,
-                             _ body: @escaping @Sendable (String) async throws -> GmailMessage?) async throws -> [GmailMessage] {
-        try await withThrowingTaskGroup(of: GmailMessage?.self) { group in
-            var results: [GmailMessage] = []
-            var next = 0
-            while next < min(max(limit, 1), ids.count) {
-                let id = ids[next]
-                group.addTask { try await body(id) }
-                next += 1
-            }
-            while let result = try await group.next() {
-                if let result { results.append(result) }
-                if next < ids.count {
-                    let id = ids[next]
-                    group.addTask { try await body(id) }
-                    next += 1
-                }
-            }
-            return results
-        }
-    }
-
     private func apply(_ decision: Decision, to ops: [OperationItem], report: inout PassReport) {
         let now = clock.now
         var completed = 0
@@ -624,6 +712,8 @@ public actor OperationDrainer {
                 release(op, at: at, report: &report)
             case let .fail(code, message):
                 failPermanently(op, code: code, message: message, report: &report)
+            case let .partial(refused, code, message):
+                finishPartly(op, refused: refused, code: code, message: message, report: &report)
             case let .cancel(code, message):
                 do {
                     try store.fail(op.id, code: code, message: message, retryAt: nil)
@@ -647,6 +737,7 @@ public actor OperationDrainer {
         } else {
             if let event = decision.event { emit(event) }
             if case .sent? = decision.event { onApplied(now) }
+            if case .partial = decision.disposition { onApplied(now) }
         }
     }
 
@@ -751,18 +842,37 @@ public actor OperationDrainer {
         }
     }
 
+    // Gmail took every message of the op but the refused ones: those fail, and the rest is recorded as done
+    private func finishPartly(_ op: OperationItem, refused: Set<String>, code: String, message: String,
+                              report: inout PassReport) {
+        let targets = MailStore.targetIDs(of: op.payload) ?? []
+        let done = targets.filter { !refused.contains($0.rawValue) }
+        guard done.count < targets.count else {
+            let errors = store.completeOperations([op.id], outcome: .labelsApplied)
+            if let error = errors[op.id] {
+                log.error("complete failed for op \(op.id.rawValue): \(AccountSyncer.code(error))")
+                completionFailed(op, at: clock.now, report: &report)
+            } else {
+                report.succeeded += 1
+            }
+            return
+        }
+        recordProgress([op], done: done.map(\.rawValue))
+        failPermanently(op, code: code, message: message, report: &report)
+    }
+
     private func failPermanently(_ op: OperationItem, code: String, message: String, report: inout PassReport) {
         do {
             var waitingSend: DraftID?
             if case let .upsertDraft(draft, _) = op.payload, try store.draft(draft)?.state == .sending { waitingSend = draft }
-            try store.fail(op.id, code: code, message: message, retryAt: nil)
+            let failed = try store.failOperation(op.id, code: code, message: message)
             report.failed += 1
             log.notice("op \(op.id.rawValue) (\(op.kind.rawValue)) failed permanently: \(code)")
             if case let .sendDraft(draft) = op.payload {
                 emit(.sendFailed(draft, message))
                 return
             }
-            if let item = try store.operation(op.id) { emit(.operationFailed(item)) }
+            if let item = try store.operation(failed) { emit(.operationFailed(item)) }
             if let waitingSend { emit(.sendFailed(waitingSend, message)) }
         } catch {
             log.error("fail failed for op \(op.id.rawValue): \(AccountSyncer.code(error))")
