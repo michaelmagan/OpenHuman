@@ -10,6 +10,7 @@ final class RecordingCommands: MailCommanding {
     private let scheduleHold = Mutex<Checkpoint?>(nil)
     private let createHold = Mutex<Checkpoint?>(nil)
     private let sendHold = Mutex<Checkpoint?>(nil)
+    private let sendHook = Mutex<(@Sendable (DraftKey) async -> Void)?>(nil)
     private let cancelScheduleHook = Mutex<(@Sendable () async -> Void)?>(nil)
     private let cancelSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
     private let discardFailure = Mutex<MailPortError?>(nil)
@@ -29,6 +30,8 @@ final class RecordingCommands: MailCommanding {
     func holdCreates(at checkpoint: Checkpoint) { createHold.withLock { $0 = checkpoint } }
     // The store has the send; the call returns once the checkpoint is released
     func holdSends(at checkpoint: Checkpoint) { sendHold.withLock { $0 = checkpoint } }
+    // Runs once the store has the send, before the call returns, as a slow queue would
+    func afterSending(_ body: @escaping @Sendable (DraftKey) async -> Void) { sendHook.withLock { $0 = body } }
     // Runs just before the store cancels a schedule, as a scheduler pass that wins the race would
     func beforeCancellingSchedules(_ body: @escaping @Sendable () async -> Void) { cancelScheduleHook.withLock { $0 = body } }
     // Runs just before the store cancels a send, as a drainer that takes the send first would
@@ -81,6 +84,7 @@ final class RecordingCommands: MailCommanding {
         record("send")
         if let failure = sendFailures.withLock({ $0.removeValue(forKey: key) }) { throw failure }
         let token = try await store.send(key, undoWindow: undoWindow)
+        if let hook = sendHook.withLock({ $0 }) { await hook(key) }
         if let hold = sendHold.withLock({ $0 }) { await hold.pass() }
         return token
     }

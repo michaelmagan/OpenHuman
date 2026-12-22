@@ -3,6 +3,7 @@ import MailActions
 import MailFakes
 import MailModel
 import OpenHumanCore
+import Synchronization
 import Testing
 @testable import MailFeatures
 
@@ -20,6 +21,24 @@ final class SendNowAnswers {
             return answer
         }
         return platform
+    }
+}
+
+/// A clock the test moves by hand.
+final class MovingClock: Sendable {
+    private let time = Mutex(fixedNow)
+    var now: Date { time.withLock { $0 } }
+    func advance(_ seconds: TimeInterval) { time.withLock { $0 = $0.addingTimeInterval(seconds) } }
+}
+
+/// What the Undo entry for a batch looked like at each moment a draft was handed to the send queue.
+@MainActor
+final class BatchUndoProbe {
+    var expiries: [Date?] = []
+
+    func look(_ undo: UndoCoordinator) {
+        let entry = undo.nextUndo.flatMap { String(localized: $0.title).hasPrefix("Sending ") ? $0 : nil }
+        expiries.append(entry?.expiresAt)
     }
 }
 
@@ -355,5 +374,63 @@ final class SendNowAnswers {
         f.heldGate.release()
         await f.compose.settle()
         await f.posted("Sent 2 drafts.")
+    }
+
+    @Test func aSlowQueueStillGivesTheWholeUndoWindowFromWhenUndoAppears() async throws {
+        let clock = MovingClock()
+        let f = ComposeFixture(now: { clock.now })
+        await f.loaded()
+        let made = try await drafts(f, count: 4)
+        let hold = TimeInterval(AppSettings.undoSendHold((try? await f.store.get(AppSettings.undoSendSeconds)) ?? 10))
+        let undo = try #require(f.env.undo)
+        let probe = BatchUndoProbe()
+        // Each draft takes three seconds to queue, so queuing the batch takes longer than the undo window. Not six: the
+        // fixture's six-second sleep is the discard window
+        f.recorder.afterSending { _ in
+            await probe.look(undo)
+            clock.advance(3)
+        }
+        let start = await f.compose.sendBatch(made, reminders: nil)
+        #expect(start.queued == made.map(\.id) && start.failed.isEmpty)
+        #expect(f.recorder.calls.filter { $0 == "send" }.count == 4)
+        let expiry = try #require(probe.expiries.compactMap { $0 }.first, "Undo is up before the first draft is queued")
+        #expect(expiry == fixedNow.addingTimeInterval(hold), "the whole window, from the moment Undo appears")
+        #expect(probe.expiries.count == 4 && probe.expiries.allSatisfy { $0 == expiry },
+                "the same Undo is up at every draft, from the first")
+        let id = try #require(start.batch)
+        let sendAfter = f.compose.batches[id]?.items.map(\.token.sendAfter) ?? []
+        #expect(sendAfter.count == 4 && sendAfter.allSatisfy { $0 >= expiry }, "nothing goes while Undo is offered")
+        await letThemGo(f)
+        #expect(Set(sent(f)) == Set(made.map(\.id)))
+        await f.posted("Sending 4 drafts…", "Sent 4 drafts.")
+    }
+
+    @Test func undoWhileDraftsAreStillQueuingStopsTheRestAndBringsEveryOneBack() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        let made = try await drafts(f, count: 3)
+        let checkpoint = Checkpoint()
+        f.recorder.holdSends(at: checkpoint)
+        let sending = Task { await f.compose.sendBatch(made, reminders: nil) }
+        // The store has the first draft and the queue has not answered yet
+        await checkpoint.arrived()
+        #expect(f.env.undo?.nextUndo.map { String(localized: $0.title) } == "Sending 3 drafts…",
+                "Undo is up while queuing")
+        let undoing = Task { await f.env.undo?.undoLast() }
+        await eventually { f.compose.batches.values.contains { $0.undone } }
+        checkpoint.release()
+        let start = await sending.value
+        await undoing.value
+
+        #expect(start.queued == [made[0].id], "nothing is queued after Undo")
+        #expect(f.recorder.calls.filter { $0 == "send" }.count == 1)
+        #expect(f.recorder.calls.filter { $0 == "cancelSend" }.count == 1, "the draft queued so far is cancelled")
+        for draft in made { #expect(await f.draftRow(draft.id)?.status == .editing) }
+        #expect(f.store.heldSendCount == 0 && f.compose.heldSendCount == 0)
+        await f.posted("Not sent. The 3 drafts are back in Drafts.")
+
+        await letThemGo(f)
+        #expect(sent(f).isEmpty)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Sent ") })
     }
 }

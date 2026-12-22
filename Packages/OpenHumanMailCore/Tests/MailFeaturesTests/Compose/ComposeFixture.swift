@@ -22,19 +22,20 @@ final class ComposeFixture {
 
     init(corpus: FakeCorpus = .rich(threadCount: 60, now: fixedNow), flags: FeatureFlags = FeatureFlags(),
          writePort: Bool = true, isLiveAccount: Bool = false, ai: AICenter? = nil, liveConnectivity: Bool = false,
-         platform: SystemPlatform? = nil, settings: ((FakeMailStore) -> any SettingsPort)? = nil) {
+         platform: SystemPlatform? = nil, settings: ((FakeMailStore) -> any SettingsPort)? = nil,
+         now: @escaping @Sendable () -> Date = { fixedNow }) {
         store = FakeMailStore(corpus: corpus, options: .init(remoteAck: .immediate, heldSends: .manual,
-                                                             liveConnectivity: liveConnectivity, now: { fixedNow }))
+                                                             liveConnectivity: liveConnectivity, now: now))
         recorder = RecordingCommands(store)
         env = AppEnvironment(data: store, commands: writePort ? recorder : nil, accounts: store,
                              settings: settings?(store) ?? store, isFake: true, featureFlags: flags, platform: platform,
-                             ai: ai, isLiveAccount: isLiveAccount, undoClock: { fixedNow })
+                             ai: ai, isLiveAccount: isLiveAccount, undoClock: now)
         router = env.router
         compose = env.compose
         compose.staging = DirectoryAttachmentStaging(directory: stagingDirectory.url)
         let discard = discardGate
         let held = heldGate
-        compose.timing = ComposeTiming(autosaveDelay: .milliseconds(1), discardWindow: .seconds(6), now: { fixedNow },
+        compose.timing = ComposeTiming(autosaveDelay: .milliseconds(1), discardWindow: .seconds(6), now: now,
                                        sleep: { duration in
                                            if duration == .milliseconds(1) { return }
                                            if duration == .seconds(6) { await discard.wait() } else { await held.wait() }
@@ -45,7 +46,7 @@ final class ComposeFixture {
         compose.locale = Locale(identifier: "en_US_POSIX")
         env.overlays.timeZone = Self.utc
         env.overlays.locale = Locale(identifier: "en_US_POSIX")
-        env.overlays.now = { fixedNow }
+        env.overlays.now = now
         env.notices.onPost = { [weak self] toast in self?.postedToasts.append(toast.message) }
         router.start()
     }

@@ -97,6 +97,13 @@ public final class UndoCoordinator {
         if let toast = toastIDs.removeValue(forKey: id) { notices?.dismiss(toast) }
     }
 
+    /// Changes an entry's title, and its toast's text while the toast is up.
+    public func retitle(_ id: Entry.ID, _ title: LocalizedStringResource) {
+        guard let index = stack.firstIndex(where: { $0.id == id }) else { return }
+        stack[index].title = title
+        if let toast = toastIDs[id] { notices?.update(toast, message: String(localized: title)) }
+    }
+
     public var nextUndo: Entry? { stack.last { isLive($0) } }
 
     public func undoLast() async {

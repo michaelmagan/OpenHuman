@@ -153,6 +153,11 @@ public final class NoticeCenter {
         await action?()
     }
 
+    public func update(_ id: Toast.ID, message: String) {
+        guard let index = toasts.firstIndex(where: { $0.id == id }) else { return }
+        toasts[index].message = message
+    }
+
     public func dismiss(_ id: Toast.ID) {
         toasts.removeAll { $0.id == id }
         actions[id] = nil
