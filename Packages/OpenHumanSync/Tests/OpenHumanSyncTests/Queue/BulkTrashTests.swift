@@ -122,6 +122,92 @@ import Testing
         #expect(!(await h.serverLabels(ofThread: refusedThread)).contains("TRASH"))
     }
 
+    @Test func twoAdjacentRefusedMessagesFailAloneAndTheRestIsTrashed() async throws {
+        let h = try await WriteHarness(threads: 0)
+        let threads = try await h.seedMany(1_200)
+        var refused: [String] = []
+        for thread in [threads[500], threads[501]] {
+            let id = try #require(await h.gmail.messageIDs(inThread: thread).first)
+            refused.append(id)
+            // A refusal that does not name the message, so the drainer has to tell it from a bad request
+            await h.gmail.failBatchModify(ofMessage: id, with: .badRequest(reason: "failedPrecondition",
+                                                                           message: "Precondition check failed."))
+        }
+        let receipt = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
+        let events = EventLog()
+
+        let report = await h.drainer(api: h.gmail, events: events).drainOnce()
+        #expect(report.failed == 1 && report.succeeded == 0)
+        #expect(await h.gmail.callCount(.batchModify) < 80)
+        let original = try #require(try h.store.operation(receipt.operationIDs[0]))
+        #expect(original.status == .succeeded)
+        #expect(MailStore.targetIDs(of: original.payload)?.count == 1_198)
+        let failed = try #require(events.failedOperations.first)
+        #expect(events.failedOperations.count == 1)
+        let failedIDs = Set((MailStore.targetIDs(of: failed.payload) ?? []).map(\.rawValue))
+        #expect(failedIDs == Set(refused))
+        let inbox = Set(try h.inbox())
+        #expect(inbox == Set([threads[500], threads[501]]))
+        for thread in [threads[0], threads[499], threads[502], threads[999], threads[1_000], threads[1_199]] {
+            #expect((await h.serverLabels(ofThread: thread)).contains("TRASH"))
+        }
+    }
+
+    @Test func aBadRequestForEveryMessageFailsWholeAfterTwoProbes() async throws {
+        let h = try await WriteHarness(threads: 3)
+        for thread in h.threads {
+            for id in await h.gmail.messageIDs(inThread: thread) {
+                await h.gmail.failBatchModify(ofMessage: id, with: .badRequest(reason: "invalidArgument",
+                                                                               message: "Invalid label"))
+            }
+        }
+        let receipt = try h.store.apply(.trash(try h.threads.map(h.ref)), origin: .app)
+        let report = await h.drainer(api: h.gmail).drainOnce()
+        #expect(report.failed == 1)
+        #expect(await h.gmail.callCount(.batchModify) == 3)
+        #expect(try h.store.operation(receipt.operationIDs[0])?.status == .failed)
+        #expect(Set(try h.inbox()) == Set(h.threads))
+    }
+
+    @Test func aBulkTrashStopsBetweenChunksAtThePassDeadline() async throws {
+        let h = try await WriteHarness(threads: 0)
+        let threads = try await h.seedMany(2_500)
+        let receipt = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
+        let op = try #require(receipt.operationIDs.first)
+        let clock = h.instant
+        let deadline = clock.now.addingTimeInterval(20)
+        await h.gmail.afterNext(.batchModify) { _ in clock.advance(by: .seconds(30)) }
+        let drainer = h.drainer(api: h.gmail)
+
+        let cut = await drainer.drainOnce(deadline: deadline)
+        #expect(cut.released == 1 && cut.succeeded == 0 && cut.failed == 0)
+        #expect(await h.gmail.callCount(.batchModify) == 1)
+        let stopped = try #require(try h.store.operation(op))
+        #expect(stopped.status == .pending && stopped.attempts == 0)
+        #expect(stopped.lastErrorCode == MailStore.partlyApplied && stopped.lastErrorMessage == "1000 messages done")
+        #expect(MailStore.targetIDs(of: stopped.payload)?.count == 1_500)
+        #expect(try h.inbox().isEmpty)
+
+        let rest = await drainer.drainOnce()
+        #expect(rest.succeeded == 1)
+        #expect(await h.gmail.callCount(.batchModify) == 3)
+        #expect((await h.serverLabels(ofThread: threads[2_499])).contains("TRASH"))
+    }
+
+    @Test func aRetryKeepsTheDoneCountAndShowsItsOwnError() async throws {
+        let h = try await WriteHarness(threads: 0)
+        let threads = try await h.seedMany(1_500)
+        let receipt = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
+        await h.gmail.afterNext(.batchModify) { gmail in
+            gmail.failNext(.batchModify, with: .server(status: 503, message: "backend"))
+        }
+        _ = await h.drainer(api: h.gmail).drainOnce()
+        let retrying = try #require(try h.store.operation(receipt.operationIDs[0]))
+        #expect(retrying.status == .pending && retrying.attempts == 1)
+        #expect(retrying.lastErrorCode == MailStore.partlyApplied)
+        #expect(retrying.lastErrorMessage == "1000 messages done; server")
+    }
+
     @Test func aRequestGmailRefusesWholeFailsWholeWithoutSearching() async throws {
         let h = try await WriteHarness(threads: 3)
         let receipt = try h.store.apply(.trash(try h.threads.map(h.ref)), origin: .app)

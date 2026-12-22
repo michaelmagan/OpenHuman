@@ -135,6 +135,7 @@ extension MailStore {
         try dropFromDependents(of: id, ids: left, in: db)
         try LabelOverlay.recompute(mids: Set(leftMids.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: Set(leftMids.map(\.tid)), in: db)
+        try ScheduledSendHolds.update(tids: Set(leftMids.map(\.tid)), in: db)
         return failed
     }
 
@@ -155,8 +156,9 @@ extension MailStore {
             try db.execute(sql: "UPDATE pending_operations SET payload_json = ?, updated_at = ? WHERE op_id = ?",
                            arguments: [OperationPayloadCodec.encode(payload(op.payload, ids: kept)), nowMillis(), dependent])
             var mids = Set<Int64>(), tids = Set<Int64>()
-            for start in stride(from: 0, to: ids.count, by: 500) {
-                let chunk = Array(ids.sorted()[start..<min(start + 500, ids.count)])
+            let sorted = ids.sorted()
+            for start in stride(from: 0, to: sorted.count, by: 500) {
+                let chunk = Array(sorted[start..<min(start + 500, sorted.count)])
                 for row in try Row.fetchAll(db.cached("""
                     SELECT m.mid, m.tid FROM pending_op_messages pom JOIN messages m ON m.mid = pom.mid
                     WHERE pom.op_id = ? AND m.account_id = ? AND m.gmail_message_id IN (SELECT value FROM json_each(?))

@@ -205,7 +205,7 @@ public actor OperationDrainer {
                     for op in groups[index...].flatMap({ $0 }) { release(op, at: clock.now, report: &report) }
                     break pass
                 }
-                let next = await execute(group, report: &report)
+                let next = await execute(group, report: &report, pastDeadline: pastDeadline)
                 if next != .proceed {
                     let rest = groups[(index + 1)...].flatMap { $0 }
                     for op in rest { release(op, at: clock.now, report: &report) }
@@ -422,7 +422,7 @@ public actor OperationDrainer {
 
     enum Next { case proceed, stop, reclaim }
 
-    private func execute(_ group: [OperationItem], report: inout PassReport) async -> Next {
+    private func execute(_ group: [OperationItem], report: inout PassReport, pastDeadline: () -> Bool) async -> Next {
         var live: [OperationItem] = []
         for op in group {
             if reminderSuperseded(op) {
@@ -445,13 +445,15 @@ public actor OperationDrainer {
         switch first.payload {
         case let .modifyLabels(_, add, remove, addNames):
             decision = await modifyLabels(live, add: add.map(\.rawValue), remove: remove.map(\.rawValue), addNames: addNames,
-                                          report: &report)
+                                          report: &report, pastDeadline: pastDeadline)
         // Why: batchModify with TRASH trashes (Gmail drops INBOX itself) and without it untrashes, like messages.trash
         // and messages.untrash, but for 1000 messages per call instead of one
         case .trash:
-            decision = await modifyLabels(live, add: ["TRASH"], remove: [], addNames: [], report: &report)
+            decision = await modifyLabels(live, add: ["TRASH"], remove: [], addNames: [], report: &report,
+                                          pastDeadline: pastDeadline)
         case .untrash:
-            decision = await modifyLabels(live, add: [], remove: ["TRASH"], addNames: [], report: &report)
+            decision = await modifyLabels(live, add: [], remove: ["TRASH"], addNames: [], report: &report,
+                                          pastDeadline: pastDeadline)
         case let .createLabel(name):
             decision = await createLabel(name, report: &report)
         case let .upsertDraft(draft, _):
@@ -468,10 +470,10 @@ public actor OperationDrainer {
     }
 
     // Runs in chunks of 1000 messages. Each finished chunk is recorded, so a retry continues where this one stopped,
-    // and between chunks the work hands the queue to a send that became ready. Messages Gmail refuses on their own
-    // are set apart; the rest still runs.
+    // and between chunks the work hands the queue to a send that became ready, or stops at the pass deadline. Messages
+    // Gmail refuses on their own are set apart; the rest still runs.
     private func modifyLabels(_ group: [OperationItem], add: [String], remove: [String], addNames: [String],
-                              report: inout PassReport) async -> Decision {
+                              report: inout PassReport, pastDeadline: () -> Bool) async -> Decision {
         var ids: [String] = []
         var seen = Set<String>()
         for op in group {
@@ -484,15 +486,22 @@ public actor OperationDrainer {
             for start in stride(from: 0, to: ids.count, by: Self.maxIDsPerCall) {
                 let end = min(start + Self.maxIDsPerCall, ids.count)
                 let chunk = Array(ids[start..<end])
+                var applied = Set<String>()
                 let rejected: [String]
                 do {
-                    rejected = try await batchModify(chunk, add: add + named, remove: remove, refusal: &refusal,
-                                                     report: &report)
+                    rejected = try await modifyChunk(chunk, add: add + named, remove: remove, refusal: &refusal,
+                                                     applied: &applied, report: &report)
                 } catch let error as GmailError where Self.refusesWholeOp(error) {
-                    // A refusal of every message (an unknown label, a missing scope): what is left fails with it
-                    refused += ids[start...]
+                    // A refusal of every message (an unknown label, a missing scope): what is left fails with it. The
+                    // messages Gmail already changed in this chunk are recorded first, so they do not fail with it
+                    recordProgress(group, done: chunk.filter { applied.contains($0) })
+                    refused += ids[start...].filter { !applied.contains($0) }
                     refusal = error
                     break
+                } catch {
+                    // Why: a retry must not count the messages this chunk already changed as still to do
+                    recordProgress(group, done: chunk.filter { applied.contains($0) })
+                    throw error
                 }
                 refused += rejected
                 guard end < ids.count else { break }
@@ -501,6 +510,8 @@ public actor OperationDrainer {
                 if (try? store.hasReadyPriorityOperation(account: account, now: clock.now)) == true {
                     return Decision(.release(at: clock.now), reclaim: true)
                 }
+                // Why: the progress is recorded, so stopping here for a background pass's deadline loses nothing
+                if pastDeadline() { return Decision(.release(at: clock.now), stopPass: true) }
             }
         } catch {
             return Self.classify(error, now: clock.now)
@@ -530,44 +541,87 @@ public actor OperationDrainer {
         return false
     }
 
-    // Why: halving down to single ids drops only the missing ones; 1000 ids need at most 10 levels. A request Gmail
-    // rejects is halved the same way to find the messages it refuses, unless both halves are refused too: then the
-    // request itself is wrong and the error is thrown. Returns the ids Gmail refused.
-    private func batchModify(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
-                             report: inout PassReport) async throws -> [String] {
+    // One chunk of up to 1000 ids. A 400 for the whole chunk is about the request (an unknown label) or about some of
+    // its messages. Gmail says which when it names an id; otherwise one id from each end is tried alone: if both are
+    // refused, the request itself is wrong and the error is thrown, so the op fails without searching. Otherwise the
+    // refused messages are found by halving. Returns the ids Gmail refused; `applied` gets the ids Gmail changed.
+    private func modifyChunk(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                             applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
         guard !ids.isEmpty else { return [] }
         do {
             report.gmailCalls += 1
             try await api.batchModifyMessages(ids: ids, add: add, remove: remove)
+            applied.formUnion(ids)
             return []
-        } catch GmailError.notFound {
-            guard ids.count > 1 else {
-                log.notice("batchModify dropped a missing message id")
-                return []
+        } catch let error as GmailError where Self.isMissing(error) || Self.isMessageRefusal(error) {
+            guard ids.count > 1 else { return leaf(ids, error, refusal: &refusal) }
+            guard Self.isMessageRefusal(error), !Self.namesAMessage(error) else {
+                return try await halve(ids, add: add, remove: remove, refusal: &refusal, applied: &applied, report: &report)
             }
-            let half = ids.count / 2
-            let left = try await batchModify(Array(ids[..<half]), add: add, remove: remove, refusal: &refusal, report: &report)
-            let right = try await batchModify(Array(ids[half...]), add: add, remove: remove, refusal: &refusal,
-                                              report: &report)
-            return left + right
-        } catch let error as GmailError where Self.isMessageRefusal(error) {
-            guard ids.count > 1 else {
-                refusal = refusal ?? error
-                return ids
+            var probed: [String] = []
+            for id in [ids[0], ids[ids.count - 1]] {
+                probed += try await search([id], add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                           report: &report)
             }
-            let half = ids.count / 2
-            let left = try await batchModify(Array(ids[..<half]), add: add, remove: remove, refusal: &refusal, report: &report)
-            let right = try await batchModify(Array(ids[half...]), add: add, remove: remove, refusal: &refusal,
-                                              report: &report)
-            if left.count == half && right.count == ids.count - half { throw error }
-            return left + right
+            if probed.count == 2 { throw error }
+            let rest = Array(ids[1..<(ids.count - 1)])
+            let refusedInRest = try await search(rest, add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                                 report: &report)
+            return probed + refusedInRest
         }
+    }
+
+    // Why: halving down to single ids drops only the missing ones and sets apart only the refused ones; 1000 ids need
+    // at most 10 levels. A half Gmail accepts is applied, so it is never counted as refused, whatever its sibling does.
+    private func search(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                        applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        do {
+            report.gmailCalls += 1
+            try await api.batchModifyMessages(ids: ids, add: add, remove: remove)
+            applied.formUnion(ids)
+            return []
+        } catch let error as GmailError where Self.isMissing(error) || Self.isMessageRefusal(error) {
+            guard ids.count > 1 else { return leaf(ids, error, refusal: &refusal) }
+            return try await halve(ids, add: add, remove: remove, refusal: &refusal, applied: &applied, report: &report)
+        }
+    }
+
+    private func halve(_ ids: [String], add: [String], remove: [String], refusal: inout GmailError?,
+                       applied: inout Set<String>, report: inout PassReport) async throws -> [String] {
+        let half = ids.count / 2
+        let left = try await search(Array(ids[..<half]), add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                    report: &report)
+        let right = try await search(Array(ids[half...]), add: add, remove: remove, refusal: &refusal, applied: &applied,
+                                     report: &report)
+        return left + right
+    }
+
+    // One id Gmail answered on its own: a missing message is dropped, a refused one is returned
+    private func leaf(_ ids: [String], _ error: GmailError, refusal: inout GmailError?) -> [String] {
+        if Self.isMissing(error) {
+            log.notice("batchModify dropped a missing message id")
+            return []
+        }
+        refusal = refusal ?? error
+        return ids
+    }
+
+    static func isMissing(_ error: GmailError) -> Bool {
+        if case .notFound = error { return true }
+        return false
     }
 
     // A 400 may name one bad message of the batch; every other permanent error is about the request
     static func isMessageRefusal(_ error: GmailError) -> Bool {
         if case .badRequest = error { return true }
         return false
+    }
+
+    // Gmail answers "Invalid id value" for a message id it will not take
+    static func namesAMessage(_ error: GmailError) -> Bool {
+        guard case let .badRequest(_, message) = error else { return false }
+        return message.lowercased().contains("invalid id")
     }
 
     private func createLabel(_ name: String, report: inout PassReport) async -> Decision {

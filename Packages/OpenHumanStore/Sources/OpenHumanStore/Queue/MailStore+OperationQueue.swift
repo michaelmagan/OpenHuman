@@ -113,11 +113,12 @@ extension MailStore: OperationQueueStoring {
                     UPDATE pending_operations
                     SET status = 'pending', attempts = attempts + 1, next_retry_at = ?, claimed_by = NULL,
                         last_error_code = CASE WHEN last_error_code = ? THEN last_error_code ELSE ? END,
-                        last_error_message = CASE WHEN last_error_code = ? THEN last_error_message ELSE ? END,
+                        last_error_message = CASE WHEN last_error_code = ?
+                            THEN CAST(last_error_message AS INTEGER) || ' messages done; ' || ? ELSE ? END,
                         updated_at = ?
                     WHERE op_id = ? AND status IN ('pending', 'in_flight')
-                    """, arguments: [Self.storeMillis(retryAt), Self.partlyApplied, code, Self.partlyApplied, message,
-                                     nowMillis(), id.rawValue])
+                    """, arguments: [Self.storeMillis(retryAt), Self.partlyApplied, code, Self.partlyApplied, code,
+                                     message, nowMillis(), id.rawValue])
                 return nil
             }
             if Self.cancellingCodes.contains(code) {
@@ -460,6 +461,8 @@ extension MailStore {
         }
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: Set(linked.map(\.tid)), in: db)
+        // Why: a failed trash or spam brings its conversations back, which releases the scheduled replies it held
+        try ScheduledSendHolds.update(tids: Set(linked.map(\.tid)), in: db)
         try failDependents(of: id, in: db)
         return id
     }
