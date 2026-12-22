@@ -417,13 +417,14 @@ public final class ThreadListModel {
         Task { await pipeline.refreshEverything(on, pause: pause) }
     }
 
-    /// The conversations in the place now; nil when the read fails or the place is past what a hold covers.
-    func placeKeys() async -> Set<ThreadKey>? {
+    enum PlaceRead: Equatable { case keys(Set<ThreadKey>), tooMany, failed }
+
+    /// The conversations in the place now, or why they could not be read: the read failed, or the place is past what
+    /// a hold covers.
+    func placeKeys() async -> PlaceRead {
         let limit = checkEverythingRowLimit + 1
-        guard let keys = try? await data.threadKeys(location, account: account, limit: limit), keys.count < limit else {
-            return nil
-        }
-        return Set(keys)
+        guard let keys = try? await data.threadKeys(location, account: account, limit: limit) else { return .failed }
+        return keys.count < limit ? .keys(Set(keys)) : .tooMany
     }
 
     /// Reads the place's keys once, the set "Select all" checks, and bounds the load in time.

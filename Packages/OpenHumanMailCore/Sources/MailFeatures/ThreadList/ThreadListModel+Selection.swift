@@ -139,11 +139,11 @@ extension ThreadListModel {
     private func lookUpHeldChecks() {
         guard holdKeysTask == nil, let hold = everythingHold else { return }
         holdKeysTask = Task { [weak self] in
-            let place = await self?.placeKeys()
+            let read = await self?.placeKeys()
             guard !Task.isCancelled, let self else { return }
             self.holdKeysTask = nil
             guard self.everythingHold == hold, self.holdsEverything else { return }
-            guard let place else { return self.releaseEverything(failed: true) }
+            guard case .keys(let place)? = read else { return self.releaseEverything(failed: true) }
             let kept = self.selection.checked.intersection(place)
             self.heldInPlace = kept.filter { self.index(of: $0) == nil }
             if kept.count != self.selection.checked.count {
@@ -156,7 +156,7 @@ extension ThreadListModel {
     }
 
     /// Stops keeping the place loaded. Past the row bound, the checks shrink to the loaded rows and the user is told.
-    private func releaseEverything(failed: Bool = false) {
+    func releaseEverything(failed: Bool = false) {
         everythingHold = nil
         holdKeysTask?.cancel()
         holdKeysTask = nil

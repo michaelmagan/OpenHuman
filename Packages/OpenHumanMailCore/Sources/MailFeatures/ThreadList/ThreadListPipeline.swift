@@ -193,22 +193,24 @@ actor ThreadListPipeline {
     /// stays near the truth: stale pages are read again now, then at most once per pause. An action does not rely on
     /// them; it matches its targets with the place's keys first.
     func refreshEverything(_ on: Bool, pause: @escaping @Sendable () async -> Void) {
+        let starts = on && !refreshesEverything
         refreshesEverything = on
         everythingPause = pause
-        guard on, !everythingPaused else { return }
-        refreshStalePages()
-        pauseEverything()
+        // Why: a new hold reads stale pages at the click even while the pause of an earlier hold still runs
+        guard on, starts || !everythingPaused else { return }
+        refreshStalePages(now: true)
+        if !everythingPaused { pauseEverything() }
     }
 
-    private func refreshStalePages() {
-        guard refreshesEverything, !everythingPaused else { return }
+    private func refreshStalePages(now: Bool = false) {
+        guard refreshesEverything, now || !everythingPaused else { return }
         let size = ThreadListModel.pageSize
         let stale = assembler.pages.indices.filter { k in
             (k + 1) * size > assembler.live.count && assembler.pages[k].generation < liveGeneration && !refreshing.contains(k)
         }
         guard !stale.isEmpty else { return }
         for k in stale { startRefresh(k) }
-        pauseEverything()
+        if !everythingPaused { pauseEverything() }
     }
 
     private func pauseEverything() {

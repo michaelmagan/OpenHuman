@@ -206,6 +206,20 @@ public final class ThreadActionHandler: ActionHandler {
                           advances: advancing && request.context.location != .system(.reminders)))
     }
 
+    /// A reminder picked for one conversation from the list: matched with the checks and the place like any pick.
+    @discardableResult
+    public func remindPicked(_ thread: ThreadKey, at date: Date, kind: ReminderKind,
+                             host: (any ActionHost)?) -> Task<Void, Never>? {
+        guard !refusesPickedTargets([thread], host: host) else { return nil }
+        if let list = heldPlace([thread], host: host) {
+            return inPlace([thread], list: list) { [weak self] in
+                guard let thread = $0.first else { return nil }
+                return self?.remind(thread, at: date, kind: kind, host: host)
+            }
+        }
+        return remind(thread, at: date, kind: kind, host: host)
+    }
+
     private func reminderTitle(_ date: Date, kind: ReminderKind, count: Int) -> LocalizedStringResource {
         let ifNoReply = kind == .ifNoReply
         let title = ReminderItem.isSomeday(date) ? Titles.reminderSomeday(ifNoReply: ifNoReply)
@@ -408,9 +422,11 @@ public final class ThreadActionHandler: ActionHandler {
     // Actions that only open a picker; the pick runs later and is matched with the place then
     static let picks: Set<ActionID> = [.label, .move, .createLabel, .snooze, .remind]
 
+    /// The list on screen, when these targets are in its account. While All Inboxes or another account is shown, an
+    /// account's list and its checks stay in place out of view, and an action from there is not matched with them.
     private func listInView(for targets: [ThreadKey], host: (any ActionHost)?) -> ThreadListModel? {
-        guard let router = host as? AppRouter, let account = targets.first?.account,
-              let state = router.accounts.first(where: { $0.id == account }), state.mode == .list else { return nil }
+        guard let router = host as? AppRouter, !router.isAllInboxesShown, let state = router.active,
+              state.mode == .list, let account = targets.first?.account, state.id == account else { return nil }
         return state.list
     }
 
@@ -427,9 +443,19 @@ public final class ThreadActionHandler: ActionHandler {
     func inPlace(_ targets: [ThreadKey], list: ThreadListModel,
                  _ body: @escaping @MainActor ([ThreadKey]) -> Task<Void, Never>?) -> Task<Void, Never> {
         let started = Task { [weak self] in
-            let place = await list.placeKeys()
+            let read = await list.placeKeys()
             guard let self else { return }
-            guard let place else { return notice("Couldn't check the conversations. Nothing was changed.") }
+            let place: Set<ThreadKey>
+            switch read {
+            case .keys(let keys): place = keys
+            case .failed: return notice("Couldn't check the conversations. Nothing was changed.")
+            // Why: a place grown past what a hold covers can't be matched; the hold ends with its own notice, and the
+            // next action runs on the checks as they are
+            case .tooMany: return list.releaseEverything(failed: true)
+            }
+            // Why: the checks may have changed during the read; the targets were taken from the old ones
+            if list.checkingEverything { return notice(DisabledReason.stillSelecting.description) }
+            guard list.holdsEverything else { return notice("The checks changed. Nothing was changed.") }
             let kept = targets.filter(place.contains)
             if kept.count < targets.count { notice(Self.leftNotice(targets.count - kept.count)) }
             guard !kept.isEmpty else { return }
