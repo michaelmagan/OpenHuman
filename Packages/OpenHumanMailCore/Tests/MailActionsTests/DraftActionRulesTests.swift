@@ -66,6 +66,33 @@ import Testing
         #expect(availability(.sendScheduledNow, noPort) == .disabled(.unavailable("Send now…")))
     }
 
+    @Test(arguments: [MailLocation.system(.drafts), .system(.scheduled)])
+    func conversationActionsAreRefusedInDraftLists(_ location: MailLocation) throws {
+        var c = context(location, targets: TargetState(anyUnread: true, anySnoozed: true, anyReminder: true))
+        c.selection = [key, ThreadKey(account: AccountID(1), rowID: 2, gmailThreadID: GmailThreadID("t2"))]
+        for id: ActionID in [.markDone, .moveToInbox, .spam, .toggleRead, .label, .move, .createLabel, .snooze,
+                             .unsnooze, .remind, .clearReminder] {
+            let descriptor = try #require(ActionCatalog.descriptor(id))
+            #expect(availability(id, c) == .disabled(.unavailable(descriptor.title)), "\(id) in \(location)")
+        }
+        let refused = ActionAvailability.disabled(.unavailable("Mark done"))
+        #expect(refused.reason?.announces == true, "e says it isn't available here instead of doing nothing")
+        #expect(availability(.notSpam, c) == .hidden, "still hidden outside Spam")
+        #expect(availability(.removeLabel, c) == .hidden, "still hidden outside a label")
+        #expect(availability(.trash, c) == .enabled, "Delete discards the drafts")
+        #expect(availability(.toggleStar, c) == .enabled)
+        #expect(availability(.openDraft, c) == .enabled)
+    }
+
+    @Test func conversationActionsStayInOtherLists() {
+        for location: MailLocation in [.system(.inbox), .system(.sent), .system(.allMail), .system(.starred)] {
+            #expect(availability(.markDone, context(location)) == .enabled, "\(location)")
+            #expect(availability(.toggleRead, context(location)) == .enabled, "\(location)")
+        }
+        #expect(ActionRules.isDraftList(.system(.drafts)) && ActionRules.isDraftList(.system(.scheduled)))
+        #expect(!ActionRules.isDraftList(.system(.inbox)) && !ActionRules.isDraftList(nil))
+    }
+
     @Test func withoutAWritePortOnlyTheOpeningWorks() {
         var noPort = context(.system(.scheduled))
         noPort.canWrite = false
