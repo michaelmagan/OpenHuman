@@ -58,10 +58,12 @@ public final class ThreadActionHandler: ActionHandler {
             if c.location?.isRemindersList == true { return doneWithReminders(targets, request) }
             return apply(.markDone(targets), request, title: Titles.markDone(n), advances: true)
         case .moveToInbox:
-            let command: MailCommand = switch c.location {
-            case .system(.trash): .untrash(targets)
-            case .system(.spam): .markNotSpam(targets)
-            default: .moveToInbox(targets)
+            let command: MailCommand
+            switch c.location {
+            case .system(.trash): command = .untrash(targets)
+            case .system(.spam): command = .markNotSpam(targets)
+            case .search?: return moveToInboxFromAnywhere(targets, request)
+            default: command = .moveToInbox(targets)
             }
             return apply(command, request, title: Titles.movedToInbox(n), advances: true)
         case .trash:
@@ -142,6 +144,14 @@ public final class ThreadActionHandler: ActionHandler {
         let steps = MailSteps.muting(endingSnoozes: groups) { [try await $0.apply(.markDone(targets))] }
         return apply(.clearSnooze(targets), request, title: Titles.markDone(targets.count), advances: true,
                      failure: Titles.failure(.markDone(targets)), steps: steps)
+    }
+
+    /// Search results can mix conversations in Trash, Spam and elsewhere. Each step only reaches the messages in its
+    /// own place, so all three run, under one undo entry.
+    private func moveToInboxFromAnywhere(_ targets: [ThreadKey], _ request: ActionRequest) -> ActionPerformance {
+        let steps = MailSteps.sequence([.untrash(targets), .markNotSpam(targets), .moveToInbox(targets)])
+        return apply(.moveToInbox(targets), request, title: Titles.movedToInbox(targets.count), advances: true,
+                     steps: steps)
     }
 
     /// A plain reminder on several conversations at once. Each one leaves the Inbox until `date`.
@@ -442,7 +452,7 @@ public final class ThreadActionHandler: ActionHandler {
         let fromKey = request.source == .keyboard
         let thread = request.context.focusedThread
         let sweep = SenderSweep(address: request.context.sender, account: request.context.account ?? thread?.account,
-                                thread: thread)
+                                thread: thread, location: request.context.location)
         let task = Task { [weak self] in
             let info: UnsubscribeInfo?
             do { info = try await data.unsubscribeInfo(message) } catch { info = nil }
@@ -644,7 +654,7 @@ public final class ThreadActionHandler: ActionHandler {
         return ActionRequest(id: id, context: context, source: source, host: host)
     }
 
-    private func task(_ performance: ActionPerformance) -> Task<Void, Never>? {
+    func task(_ performance: ActionPerformance) -> Task<Void, Never>? {
         guard case .started(let task) = performance else { return nil }
         lastTask = task
         return task

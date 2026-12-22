@@ -7,6 +7,8 @@ struct SenderSweep: Sendable {
     let address: String?
     let account: AccountID?
     let thread: ThreadKey?
+    /// Where the unsubscribe was started; the sweep acts there, not wherever the user is when it runs
+    var location: MailLocation?
 
     enum Scope: Sendable {
         case inbox
@@ -22,7 +24,7 @@ struct SenderSweep: Sendable {
         }.map(\.id)
     }
 
-    var others: SenderSweep { SenderSweep(address: address, account: account, thread: nil) }
+    var others: SenderSweep { SenderSweep(address: address, account: account, thread: nil, location: location) }
 
     var query: String? { query(.inbox) }
 
@@ -71,15 +73,21 @@ extension ThreadActionHandler {
         return plan
     }
 
+    // Why: the sweep runs up to a toast's lifetime after the click; going through the registry would read the place
+    // the user is in by then (in Drafts, Delete means the drafts), so it applies its own command
     func sweepSender(_ sweep: SenderSweep, _ action: ActionID, scope: SenderSweep.Scope = .inbox,
                      host: (any ActionHost)?) async {
-        guard let environment else { return }
-        let targets = await sweepTargets(sweep, scope: scope, trashing: action == .trash)
+        let trashing = action == .trash
+        let targets = await sweepTargets(sweep, scope: scope, trashing: trashing)
         guard let first = targets.first else { return }
-        var context = host?.actionContext() ?? ActionContext()
+        var context = (host as? AppRouter)?.contentContext() ?? ActionContext()
         context.account = sweep.account ?? first.account
+        context.location = sweep.location
         context.selection = targets
         context.focusedThread = first
-        await environment.actions.run(action, source: .toast, host: host, context: context)
+        let request = ActionRequest(id: action, context: context, source: .toast, host: host)
+        let command: MailCommand = trashing ? .trash(targets) : .markDone(targets)
+        let title = trashing ? Titles.trashed(targets.count) : Titles.markDone(targets.count)
+        await task(apply(command, request, title: title, advances: true))?.value
     }
 }

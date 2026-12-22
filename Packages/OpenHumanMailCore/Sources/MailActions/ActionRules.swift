@@ -14,6 +14,9 @@ public enum ActionRules {
             if context.selection.isEmpty { return .disabled(.noSelection) }
         case .focusedThread:
             if context.focusedThread == nil { return .disabled(.noSelection) }
+            if context.checksBesidesFocus, descriptor.changesMail {
+                return .disabled(.needs(action: descriptor.title, context: "one conversation is selected"))
+            }
         case .focusedMessage:
             if context.focusedMessage == nil { return .disabled(.other("Open the conversation first")) }
         }

@@ -525,6 +525,74 @@ import Testing
         #expect(!inTrash(f, thread) && !inTrash(f, older))
     }
 
+    @Test func unsubscribeAndTrashSweepsWhereItStartedAfterTheUserOpensDrafts() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (thread, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribeAndTrash))
+        #expect(inTrash(f, thread) && !inTrash(f, older))
+        f.router.go(to: .system(.drafts))
+        await eventually { f.router.list?.location == .system(.drafts) }
+        await endWindow(handler, window)
+        #expect(inTrash(f, older), "the sender's other mail is still swept into Trash")
+        #expect(await f.run(.undo))
+        #expect(!inTrash(f, older))
+    }
+
+    @Test func theCleanupOfferArchivesTheSendersMailWhileScheduledIsOpen() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (_, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribe))
+        await endWindow(handler, window)
+        let offer = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Unsubscribe request sent.") })
+        f.router.go(to: .system(.scheduled))
+        await eventually { f.router.list?.location == .system(.scheduled) }
+        await f.env.notices.activate(offer.id)
+        #expect(archived(f, older), "Archive all still archives")
+    }
+
+    @Test func theCleanupOfferTrashesTheSendersMailWhileDraftsIsOpen() async throws {
+        let f = ActionFixture()
+        let (handler, window) = try heldWindow(f)
+        let (thread, older, _) = try await letters(f)
+        #expect(await f.run(.unsubscribe))
+        await endWindow(handler, window)
+        let offer = try #require(f.env.notices.toasts.first { $0.message.hasPrefix("Unsubscribe request sent.") })
+        f.router.go(to: .system(.drafts))
+        await eventually { f.router.list?.location == .system(.drafts) }
+        await f.env.notices.activateSecondary(offer.id)
+        #expect(inTrash(f, thread) && inTrash(f, older), "Move to Trash trashes, it does not delete drafts")
+    }
+
+    @Test func moveToInboxFromSearchBringsBackTrashedSpamAndArchivedTogether() async throws {
+        let f = ActionFixture()
+        await f.loaded(10)
+        let keys = f.rows.prefix(3).map(\.id)
+        _ = try await f.store.apply(.markDone([keys[0]]))
+        _ = try await f.store.apply(.trash([keys[1]]))
+        _ = try await f.store.apply(.markSpam([keys[2]]))
+        f.router.go(to: .search("in:anywhere"))
+        await eventually {
+            f.router.list?.location == .search("in:anywhere") && f.router.list?.state == .loaded
+                && keys.allSatisfy { f.router.list?.row(for: $0) != nil }
+        }
+        let list = try #require(f.router.list)
+        let state = try #require(f.router.active)
+        list.attach(selection: state.selection)
+        for key in keys { list.click(key, toggling: true) }
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved 3 conversations to Inbox")
+        #expect(!inTrash(f, keys[1]) && f.store.isVisible(keys[1]), "out of Trash")
+        #expect(inInbox(f, keys[2]), "out of Spam")
+        #expect(inInbox(f, keys[0]))
+        #expect(f.env.undo?.stack.count == 1, "one undo entry")
+        #expect(await f.run(.undo))
+        #expect(inTrash(f, keys[1]))
+        #expect(!f.store.isVisible(keys[2]))
+        #expect(archived(f, keys[0]))
+    }
+
     @Test func theCleanupOfferWithNothingLeftInTheInboxOffersOnlyTrash() async throws {
         let f = ActionFixture()
         let (handler, window) = try heldWindow(f)

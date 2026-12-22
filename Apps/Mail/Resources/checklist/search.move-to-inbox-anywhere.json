@@ -1,0 +1,14 @@
+{
+  "id": "search.move-to-inbox-anywhere",
+  "area": "Search",
+  "title": "Move to Inbox from in:anywhere results brings back Trash and Spam too",
+  "steps": [
+    "Launch with -UseFakeGmail; trash one conversation and mark another as spam",
+    "Search in:anywhere, check both and one archived conversation, press Shift-E",
+    "Press Cmd-Z"
+  ],
+  "deepLink": null,
+  "expected": "The toast says Moved 3 conversations to Inbox and all three are in the Inbox. One Cmd-Z puts each back in Trash, Spam or the archive.",
+  "requires": "fake",
+  "addedIn": "2026-12-22"
+}
