@@ -164,7 +164,113 @@ import Testing
         #expect(try f.ops([.failed]).isEmpty)
         _ = try f.store.undo(retry, origin: .app)
         try f.drain()
-        #expect(try f.server("m1").contains("TRASH"), "undo puts it back in Trash")
+        let undone = try f.server("m1")
+        #expect(undone.contains("TRASH") && !undone.contains("INBOX"), "undo puts it back in Trash")
+        #expect(try f.inbox().isEmpty, "the conversation leaves the Inbox again")
+    }
+
+    // Gmail took one message of an untrash and refused the other. The failed row holds the refused one, and the
+    // Inbox step for it fails with it, so Retry brings that message back to the Inbox too
+    @Test func aRetryOfASplitUntrashReturnsTheRefusedMessageToTheInbox() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(2)
+        _ = try f.store.apply(.trash(refs), origin: .app)
+        try f.drain()
+        let untrash = try f.store.apply(.untrash(refs), origin: .app)
+        let op = untrash.operationIDs[0], step = untrash.operationIDs[1]
+        try f.claim()
+        try f.store.recordProgress(op, done: [GmailMessageID("m1")])
+        let failure = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        #expect(try failure != op && targets(f, failure) == ["m2"])
+        #expect(try f.op(step).status == .pending && targets(f, step) == ["m1"])
+        let held = try #require(try f.ops([.failed]).first { $0.dependsOn == failure })
+        #expect(try held.lastErrorCode == "dependency_failed" && targets(f, held.id) == ["m2"])
+        try f.drain()
+        #expect(try f.server("m1").contains("INBOX"))
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        let back = try f.server("m2")
+        #expect(back.contains("INBOX") && !back.contains("TRASH"))
+        #expect(try f.inbox().sorted() == ["t1", "t2"])
+        #expect(try f.ops([.failed]).isEmpty)
+    }
+
+    // The same split for an Undo of a trash: the step restoring the earlier labels keeps the done message, and its
+    // part for the refused one fails with it, so Retry restores exactly those labels
+    @Test func aRetryOfASplitRestoreBringsBackTheEarlierLabels() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(2)
+        let trash = try f.store.apply(.trash(refs), origin: .app)
+        try f.drain()
+        let restore = try #require(try f.store.undo(trash, origin: .app))
+        let op = try #require(try restore.operationIDs.first { try f.op($0).kind == .untrash })
+        let step = try #require(try restore.operationIDs.first { try f.op($0).kind == .modifyLabels })
+        #expect(try targets(f, op).sorted() == ["m1", "m2"])
+        try f.claim()
+        try f.store.recordProgress(op, done: [GmailMessageID("m1")])
+        let failure = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        #expect(try targets(f, step) == ["m1"])
+        try f.drain()
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        for message in ["m1", "m2"] {
+            #expect(try f.server(message) == ["INBOX", "UNREAD"], "\(message) has its earlier labels")
+        }
+        #expect(try f.inbox().sorted() == ["t1", "t2"])
+        #expect(try f.ops([.failed]).isEmpty)
+    }
+
+    // When the step after the split covers only refused messages it fails whole, as a follower of the failed row
+    @Test func aStepLeftWithOnlyRefusedMessagesFailsWithThem() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: ["TRASH", "INBOX"]),
+                      .fixture("m2", thread: "t2", minutes: 2, labels: ["TRASH"])])
+        let edit = MessageLabelEdit(account: f.account, ids: [GmailMessageID("m1"), GmailMessageID("m2")],
+                                    add: [GmailLabelID("INBOX")], remove: [GmailLabelID("TRASH")])
+        let restore = try f.store.apply(.modifyMessages([edit]), origin: .app)
+        let op = try #require(try restore.operationIDs.first { try f.op($0).kind == .untrash })
+        let step = try #require(try restore.operationIDs.first { try f.op($0).kind == .modifyLabels })
+        #expect(try targets(f, step) == ["m2"])
+        try f.claim()
+        try f.store.recordProgress(op, done: [GmailMessageID("m1")])
+        let failure = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        let held = try f.op(step)
+        #expect(held.status == .failed && held.lastErrorCode == "dependency_failed" && held.dependsOn == failure)
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        let back = try f.server("m2")
+        #expect(back.contains("INBOX") && !back.contains("TRASH"))
+        #expect(try f.inbox().sorted() == ["t1", "t2"])
+        #expect(try f.ops([.failed]).isEmpty)
+    }
+
+    // An exact restore can relabel a message that is not in Trash in the same step; the retry relabels it without
+    // touching Trash
+    @Test func aRetriedRestoreRelabelsAMessageOutsideTheUntrash() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(2)
+        _ = try f.store.apply(.trash([refs[0]]), origin: .app)
+        _ = try f.store.apply(.archive([refs[1]]), origin: .app)
+        try f.drain()
+        let untrash = try f.store.apply(.untrash([refs[0]]), origin: .app)
+        let step = untrash.operationIDs[1]
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE pending_operations SET payload_json = ? WHERE op_id = ?", arguments: [
+                OperationPayloadCodec.encode(.modifyLabels(ids: [GmailMessageID("m1"), GmailMessageID("m2")],
+                                                           add: [GmailLabelID("INBOX")], remove: [], addNames: [])),
+                step.rawValue])
+        }
+        let failure = try failed(f, untrash)
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        let back = try f.server("m1"), other = try f.server("m2")
+        #expect(back.contains("INBOX") && !back.contains("TRASH"))
+        #expect(other.contains("INBOX") && !other.contains("TRASH"))
+        #expect(try f.ops([.failed]).isEmpty)
     }
 
     @Test func theFailedConversationsAreReadInOrderOnce() throws {

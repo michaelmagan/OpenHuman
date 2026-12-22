@@ -99,8 +99,9 @@ import Testing
         #expect(f.rows.contains { $0.id == target }, "the conversation stays in the Inbox for its reply")
     }
 
-    // A failure already retried or dismissed elsewhere is gone; another Retry would fail the same way
-    @Test func aRetryOfAFailureClearedElsewhereOffersNoRetry() async throws {
+    // A failure already retried or dismissed elsewhere, or taken in by the retry of another, is gone. A Retry that
+    // still reaches it says nothing: there is no failure left to report
+    @Test func aRetryOfAFailureClearedElsewhereSaysNothing() async throws {
         let f = ActionFixture(options: .init(remoteAck: .manual))
         await f.loaded()
         #expect(await f.run(.markDone))
@@ -110,9 +111,24 @@ import Testing
         try await f.store.dismissFailedOperation(failure.id)
 
         await f.env.actions.threadActions?.retry(failure, as: command)
-        let message = Titles.failure(command)
-        #expect(f.env.notices.toasts.contains { $0.message == message && $0.actionTitle == nil })
-        #expect(!f.env.notices.toasts.contains { $0.message == message && $0.actionTitle == "Retry" })
+        #expect(!f.env.notices.toasts.contains { $0.message == Titles.failure(command) })
+    }
+
+    // The retry of an untrash takes in the failed Inbox step; that step's notice closes instead of offering a Retry
+    @Test func aNoticeClosesWhenItsFailureIsGone() {
+        let env = AppEnvironment.fake(corpus: .make(threadCount: 3, now: fixedNow))
+        let notices = FailedOperationNotices(environment: env)
+        let errors = { env.notices.toasts.filter { $0.style == .error } }
+        notices.present([info("untrash", [key], id: 1), info("moveToInbox", [key], id: 2)])
+        #expect(errors().count == 2)
+
+        notices.present([info("untrash", [key], id: 1)])
+        #expect(errors().count == 1, "the notice whose failure is gone closes")
+        #expect(errors().first?.message == Titles.failure(.untrash([key])))
+        notices.present([info("untrash", [key], id: 1)])
+        #expect(errors().count == 1)
+        notices.present([])
+        #expect(errors().isEmpty)
     }
 
     @Test func aRetryWithNothingLeftToChangeSaysSo() async throws {

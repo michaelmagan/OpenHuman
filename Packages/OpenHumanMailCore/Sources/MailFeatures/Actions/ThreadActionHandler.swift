@@ -408,8 +408,11 @@ public final class ThreadActionHandler: ActionHandler {
                 environment?.notices.post(String(localized: "Nothing left to change"), style: .info,
                                           duration: NoticeCenter.infoDuration)
             }
+        } catch MailPortError.notFound(_) {
+            // Why: the failure is gone: a retry of another failure took it in, or it was retried or dismissed
+            // elsewhere. Its notice closes with it, so there is nothing to say
         } catch let error as MailPortError where Self.retryCannotSucceed(error) {
-            // Why: the failure was already retried or dismissed elsewhere, or cannot run again; Retry would fail alike
+            // Why: the change cannot run again; Retry would fail alike
             feedback.failed(Titles.failure(command))
         } catch {
             feedback.failed(Titles.failure(command)) { [weak self] in await self?.retry(failure, as: command) }
