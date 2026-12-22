@@ -81,10 +81,14 @@ import Testing
         let threads = try await h.seedMany(2_500)
         let trash = try h.store.apply(.trash(try threads.map(h.ref)), origin: .app)
         let draft = try h.newDraft()
-        _ = try h.store.send(draft, undoWindow: .seconds(10), origin: .app)
+        let receipt = try h.store.send(draft, undoWindow: .seconds(10), origin: .app)
         let clock = h.instant
-        // The send's window ends while the first chunk is in Gmail
-        await h.gmail.afterNext(.batchModify) { _ in clock.advance(by: .seconds(60)) }
+        // The send's window ends while the first chunk is in Gmail. The store stamps the window from the wall clock and
+        // the drainer reads the injected one, so a fixed step would fall short when the setup above ran slowly; step
+        // to just past the stamped end instead
+        await h.gmail.afterNext(.batchModify) { _ in
+            clock.advance(by: .seconds(max(0, receipt.sendAfter.timeIntervalSince(clock.now)) + 1))
+        }
 
         let report = await h.drainer(api: h.gmail).drainOnce()
         #expect(report.failed == 0)
