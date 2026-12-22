@@ -115,6 +115,7 @@ enum SendMutations {
         let stamp = ScheduleStamp.format(label.due)
         let due = MailStore.storeMillis(label.due)
         guard due > now else { throw StoreError.conflict("the scheduled time has passed") }
+        try ScheduledSendHolds.clearMark(draft: row.uuid, account: row.account, in: db)
         let condition = DraftRowCodec.header(OHGmailLabels.sendAtConditionHeader, in: row.headers)
         let hasCondition = condition != nil
         if row.state == .scheduled, row.sendAt == due,
@@ -144,6 +145,7 @@ enum SendMutations {
         let row = try DraftRow.load(id, in: db)
         let hasHeader = DraftRowCodec.header(OHGmailLabels.sendAtHeader, in: row.headers) != nil
         guard row.state == .scheduled || (row.state == .failed && (hasHeader || row.sendAt != nil)) else { return }
+        try ScheduledSendHolds.clearMark(draft: row.uuid, account: row.account, in: db)
         _ = try DraftMutations.bump(row, sets: DraftMutations.unschedule(row), in: db)
         _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: .app, in: db)
     }
@@ -242,11 +244,15 @@ extension MailStore {
     }
 
     /// The send-later scheduler's send of a draft it found due at `sendAt`. Refused with a conflict unless the draft is
-    /// still a synced scheduled draft due at exactly that time, and that time is not after `now`.
+    /// still a synced scheduled draft due at exactly that time, and that time is not after `now`, and also when its
+    /// conversation is in Trash or Spam or a hold still marks it.
     public func sendScheduled(_ id: DraftID, dueAt sendAt: Date, now: Date) throws -> SendReceipt {
         try write { db in
-            try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
-                                   due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)
+            if try ScheduledSendHolds.refusesScheduledSend(id, in: db) {
+                throw StoreError.conflict("its conversation is in Trash or Spam, or was deleted")
+            }
+            return try SendMutations.send(id, undoWindow: .zero, origin: .scheduler,
+                                          due: (sendAt: Self.storeMillis(sendAt), now: Self.storeMillis(now)), in: db)
         }
     }
 
