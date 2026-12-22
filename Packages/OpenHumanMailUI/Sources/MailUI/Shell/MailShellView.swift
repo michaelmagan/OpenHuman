@@ -131,6 +131,7 @@ struct ShellDetailColumn<Content: View>: View {
             .overlay(alignment: .bottom) {
                 VStack(spacing: theme.space3) {
                     if let hint = CheckBeforeHint.shows(router: router) { hint }
+                    if let offer = CheckEverythingOffer.shows(router: router) { offer }
                     ToastHostView(notices: environment.notices)
                 }
                 .padding(.bottom, theme.component.toast.bottom)

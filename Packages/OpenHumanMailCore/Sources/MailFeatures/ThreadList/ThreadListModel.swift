@@ -51,6 +51,8 @@ public final class ThreadListModel {
     @ObservationIgnored private var actedOn: [ThreadKey: Date] = [:]
     nonisolated static let actedOnMemory: TimeInterval = 30
     public private(set) var searchStatus: SearchWindowStatus?
+    /// Set from the click on "Select all" for the whole place until every conversation has loaded and is checked.
+    public internal(set) var checkEverythingRequest: CheckEverythingRequest?
 
     public var displayCount: Int { rows.count + placeholderCount + groups.count }
 
@@ -202,6 +204,7 @@ public final class ThreadListModel {
         Task { await pipeline?.stop() }
         for task in chromeTasks { task.cancel() }
         chromeTasks = []
+        checkEverythingRequest = nil
         expiryTask?.cancel()
         expiryTask = nil
     }
@@ -245,6 +248,7 @@ public final class ThreadListModel {
         show(next, change: change, local: false)
         displayedToken = token
         if state != .loaded { state = .loaded }
+        settleCheckEverything()
         scheduleExpiry()
     }
 
@@ -367,6 +371,19 @@ public final class ThreadListModel {
         }
     }
 
+    /// Grows the list until it holds every conversation in the place, for a check of all of them.
+    func loadEverything() {
+        guard let pipeline else { return }
+        let through = conversationTotal + Self.pageSize
+        if limit < Self.maximumLiveWindow { limit = Self.maximumLiveWindow }
+        requestedThrough = max(requestedThrough, through)
+        let limit = self.limit
+        Task {
+            await pipeline.subscribe(limit: limit)
+            await pipeline.requestRows(through: through)
+        }
+    }
+
     public func retryPaging() {
         guard pagingFailed, let pipeline else { return }
         Task { await pipeline.retry() }
@@ -388,12 +405,14 @@ public final class ThreadListModel {
 
     @discardableResult
     public func applyOptimistic(_ command: MailCommand) -> OptimisticTicket? {
+        checkEverythingRequest = nil
         noteActedOn(command.threads)
         return applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
     }
 
     @discardableResult
     public func applyOptimisticImportance(_ key: ThreadKey, toImportant: Bool, changesGmail: Bool) -> OptimisticTicket? {
+        checkEverythingRequest = nil
         noteActedOn([key])
         return applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
                                                            in: location, impliesImportance: impliesImportance))

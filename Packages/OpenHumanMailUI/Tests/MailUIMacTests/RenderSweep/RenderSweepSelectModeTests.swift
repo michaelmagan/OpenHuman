@@ -43,6 +43,42 @@ extension RenderSweepTests {
     }
 
     @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))
+    func selectAllWhenEverythingIsLoaded(_ theme: SweepTheme) async throws {
+        let w = try await SweepWindow.make(SweepWindow.environment(), theme: theme)
+        defer { w.close() }
+        let list = try #require(w.router.list)
+        list.checkAll()
+        #expect(!list.hasUnloadedConversations && CheckEverythingOffer.shows(router: w.router) == nil)
+        #expect(SelectAllCheckbox.checkedPhrase(list) == "\(list.rows.count) checked")
+        try await sweepShoot(w.window, screen: "select-all-all-loaded", theme: theme)
+    }
+
+    @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))
+    func selectAllSaysWhatItCovers(_ theme: SweepTheme) async throws {
+        let environment = AppEnvironment.fake(corpus: .rich(threadCount: 600, now: SweepClock.now),
+                                              options: .init(remoteAck: .immediate), featureFlags: FeatureFlags())
+        let w = try await SweepWindow.make(environment, theme: theme)
+        defer { w.close() }
+        w.router.go(to: .system(.allMail))
+        try await until { w.router.list?.location == .system(.allMail) && w.router.list?.state == .loaded }
+        let list = try #require(w.router.list)
+        try #require(list.hasUnloadedConversations)
+        let total = list.conversationTotal
+        _ = list.toggleCheck(list.rows[1].id)
+        #expect(SelectAllCheckbox.checkedPhrase(list) == "1 of \(total.formatted()) checked")
+        try await sweepShoot(w.window, screen: "select-all-partial", theme: theme)
+
+        list.checkAll()
+        #expect(CheckEverythingOffer.shows(router: w.router)?.count == total)
+        try await sweepShoot(w.window, screen: "select-all-more-available", theme: theme)
+
+        list.checkEverything()
+        try await until { list.checkedCount == total && !list.checkingEverything }
+        #expect(CheckEverythingOffer.shows(router: w.router) == nil)
+        try await sweepShoot(w.window, screen: "select-all-everything", theme: theme)
+    }
+
+    @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))
     func selectBeforeHintStaysOffTheCalendar(_ theme: SweepTheme) async throws {
         let (environment, now) = CalendarWindowSweep.environment()
         let w = try await SweepWindow.make(environment, theme: theme)
