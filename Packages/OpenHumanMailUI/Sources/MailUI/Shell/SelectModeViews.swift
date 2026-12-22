@@ -28,7 +28,7 @@ struct SelectAllCheckbox: View {
             .shortcutTip(SelectAllShortcuts.tip(descriptors), alignment: .leading, pinned: tipPinned)
             .help(Self.helpText(check == .all, rows))
             .accessibilityLabel(check == .all ? "Clear selection" : "Select all")
-            .accessibilityValue(check == .all ? "All conversations checked" : "Some conversations checked")
+            .accessibilityValue(Self.checkedPhrase(list) ?? "")
             .accessibilityHint(Self.spokenHint(rows))
             .accessibilityIdentifier("toolbar.selectAll")
         }
@@ -41,6 +41,14 @@ struct SelectAllCheckbox: View {
         return states.map { state in
             Binding(get: { state }, set: { on in if on { list.checkAll() } else { list.clearChecks() } })
         }
+    }
+
+    /// The real count of checked conversations, and the place's total while some of it has not loaded.
+    public static func checkedPhrase(_ list: ThreadListModel) -> String? {
+        let count = list.checkedCount
+        guard count > 0 else { return nil }
+        guard list.hasUnloadedConversations else { return "\(count.formatted()) checked" }
+        return "\(count.formatted()) of \(list.conversationTotal.formatted()) checked"
     }
 
     static func helpText(_ allChecked: Bool, _ rows: [SelectAllShortcuts.TipRow]) -> String {
@@ -73,6 +81,73 @@ struct ToastKeycapRow: View {
                     .background(RoundedRectangle(cornerRadius: theme.component.keycap.radius).fill(toast.keycapBg.color))
             }
         }
+        .accessibilityHidden(true)
+    }
+}
+
+/// Offered once every loaded row is checked while the place holds more: checks all of them, loading the rest first.
+struct CheckEverythingOffer: View {
+    let list: ThreadListModel
+    let count: Int
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let toast = theme.component.toast
+        let checking = list.checkingEverything
+        HStack(spacing: theme.space5) {
+            if checking {
+                SelectingSpinner(color: toast.text.color)
+            }
+            Text(checking ? "Selecting \(count.formatted())…" : SelectAllCheckbox.checkedPhrase(list) ?? "")
+                .font(theme.typeBody.swiftUIFont)
+                .lineLimit(1)
+            if !checking {
+                Button { list.checkEverything() } label: {
+                    Text(Self.title(count)).font(theme.typeBodyStrong.swiftUIFont)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("selection.checkEverything")
+            }
+        }
+        .foregroundStyle(toast.text.color)
+        .padding(.horizontal, theme.space5)
+        .frame(minHeight: toast.height)
+        .background(RoundedRectangle(cornerRadius: toast.radius).fill(toast.bg.color))
+        .themeShadow(theme.shadow2)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("selection.checkEverythingOffer")
+    }
+
+    static func title(_ count: Int) -> String { "Select all \(count.formatted())" }
+
+    static func shows(router: AppRouter) -> CheckEverythingOffer? {
+        guard let list = router.active?.list, list.checkedCount > 0, router.mode == .list,
+              ShellSurface(router: router).isMail else { return nil }
+        if list.checkingEverything, let request = list.checkEverythingRequest {
+            return CheckEverythingOffer(list: list, count: request.count)
+        }
+        return list.checkEverythingOffer.map { CheckEverythingOffer(list: list, count: $0) }
+    }
+}
+
+/// A spinner drawn in the pill's own text color: the system one keeps the window's appearance, which the inverted
+/// pill does not share, and fades into it in dark mode.
+private struct SelectingSpinner: View {
+    let color: Color
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static let size: CGFloat = 12
+    static let line: CGFloat = 1.75
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: nil, paused: reduceMotion)) { context in
+            let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
+            Circle()
+                .trim(from: 0, to: 0.75)
+                .stroke(color, style: StrokeStyle(lineWidth: Self.line, lineCap: .round))
+                .rotationEffect(.degrees(turn * 360))
+        }
+        .frame(width: Self.size, height: Self.size)
         .accessibilityHidden(true)
     }
 }

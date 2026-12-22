@@ -739,9 +739,10 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     @discardableResult
     func performRowAction(_ action: ActionID, key: ThreadKey) -> Bool {
-        guard let model, let host = resolvedHost, model.row(for: key) != nil, host.threadListCanPerform(action) else {
-            return false
-        }
+        guard let model, let host = resolvedHost, model.row(for: key) != nil else { return false }
+        // Why: while "Select all" loads, an action on a checked row is refused out loud, as from the keyboard
+        if model.isChecked(key), model.checkingEverything { return host.threadListPerform(action) }
+        guard host.threadListCanPerform(action) else { return false }
         if model.isChecked(key) { model.setCursor(key) } else { model.click(key) }
         return host.threadListPerform(action)
     }
@@ -805,7 +806,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     @discardableResult
     func clearChecks() -> Bool {
         guard model?.clearChecks() == true else { return false }
-        announce(String(localized: "No conversations checked"))
+        announceChecks()
         return true
     }
 
@@ -816,10 +817,14 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         if model.checkedCount != before { announceChecks() }
     }
 
+    /// Says the new count of checks. When the change stopped "Select all", one announcement says both, so neither
+    /// cuts off the other.
     private func announceChecks() {
-        guard let count = model?.checkedCount else { return }
-        announce(count == 0 ? String(localized: "No conversations checked")
-                 : String(localized: "\(count) conversations checked"))
+        guard let model else { return }
+        let count = model.checkedCount
+        let checks = count == 0 ? String(localized: "No conversations checked")
+                                : String(localized: "\(count) conversations checked")
+        announce(model.stopCheckEverythingForChecks() ? String(localized: "Select all stopped. \(checks)") : checks)
     }
 
     private func announce(_ text: String) {

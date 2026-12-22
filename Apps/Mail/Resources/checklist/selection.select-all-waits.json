@@ -1,0 +1,13 @@
+{
+  "id": "selection.select-all-waits",
+  "area": "Select mode",
+  "title": "Actions wait while Select all loads",
+  "steps": [
+    "Open All Mail with more than 2,000 conversations, press ⌘A and click Select all N",
+    "While \"Selecting N…\" shows, press E, then L",
+    "Wait for the bar to go away"
+  ],
+  "expected": "\"Still selecting…\" each time and nothing changes. Then the subtitle says \"N checked\".",
+  "requires": "real",
+  "addedIn": "2026-12-22"
+}

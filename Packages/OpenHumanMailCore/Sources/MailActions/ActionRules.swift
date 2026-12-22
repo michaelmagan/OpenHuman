@@ -5,6 +5,10 @@ public enum ActionRules {
         guard isInScope(descriptor, context.scope) else { return .hidden }
         let state = stateRule(descriptor.id, context)
         if state == .hidden { return .hidden }
+        // Why: while "Select all" loads, the checks cover part of the place; an action now would not match the header
+        if context.selectingEverything, descriptor.target != .none || descriptor.changesMail {
+            return .disabled(.stillSelecting)
+        }
         if blocksDraftRows(descriptor.id, context.location) { return .disabled(.unavailable(descriptor.title)) }
         if descriptor.changesMail, !context.canWrite { return .disabled(.unavailable(descriptor.title)) }
         switch descriptor.target {

@@ -10,6 +10,8 @@ public final class SelectionModel {
     /// Set when every checked conversation left the list by a change the user did not make here (another device, a
     /// rule). The next action must not fall back to the cursor row instead.
     public private(set) var checksVanished = false
+    /// Counts the user's changes to the checks; a prune after rows leave the list does not count.
+    public private(set) var revision = 0
     public internal(set) var pendingCursor: ThreadKey?
     public var scrollTop: ThreadKey?
     public var scrollOffset: Double = 0
@@ -17,12 +19,14 @@ public final class SelectionModel {
     public init() {}
 
     public func toggle(_ key: ThreadKey) {
+        revision += 1
         checksVanished = false
         if checked.remove(key) == nil { checked.insert(key) }
         anchor = key
     }
 
     public func extend(to key: ThreadKey, from start: ThreadKey?, in rows: [ThreadKey]) {
+        revision += 1
         checksVanished = false
         let origin = anchor ?? start ?? key
         guard let a = rows.firstIndex(of: origin), let b = rows.firstIndex(of: key) else {
@@ -34,6 +38,7 @@ public final class SelectionModel {
     }
 
     func extend(to key: ThreadKey, from start: ThreadKey?, in list: ThreadListModel) {
+        revision += 1
         checksVanished = false
         let origin = anchor ?? start ?? key
         guard let a = list.index(of: origin), let b = list.index(of: key) else {
@@ -46,12 +51,14 @@ public final class SelectionModel {
     }
 
     func restoreChecked(_ keys: [ThreadKey]) {
+        revision += 1
         checksVanished = false
         checked = Set(keys)
         anchor = keys.last
     }
 
     public func clearChecked() {
+        revision += 1
         checksVanished = false
         checked.removeAll()
         anchor = nil
@@ -67,11 +74,21 @@ public final class SelectionModel {
     }
 
     func checkAll(in list: ThreadListModel) {
+        revision += 1
         let rows = list.rows
         guard let first = rows.first else { return }
         clearChecked()
         checked = Set(rows.lazy.map(\.id))
         anchor = first.id
+    }
+
+    func replaceChecked(with keys: Set<ThreadKey>, anchor: ThreadKey?) {
+        revision += 1
+        let dismissed = checkBeforeHintDismissed
+        clearChecked()
+        checkBeforeHintDismissed = dismissed
+        checked = keys
+        self.anchor = anchor
     }
 
     public func checkFromHere(cursor: ThreadKey?, in rows: [ThreadKey]) {
@@ -83,6 +100,7 @@ public final class SelectionModel {
     }
 
     func checkFromHere(cursor: ThreadKey?, in list: ThreadListModel) {
+        revision += 1
         guard let cursor, let start = list.index(of: cursor), !offersCheckBefore(in: list) else {
             return checkAll(in: list)
         }

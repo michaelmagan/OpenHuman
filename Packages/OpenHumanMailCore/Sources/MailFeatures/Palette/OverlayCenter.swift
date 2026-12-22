@@ -195,7 +195,7 @@ public final class OverlayCenter: ActionPresenting {
             switch choice {
             case .at(let date, let kind):
                 if targets.count == 1 {
-                    registry.threadActions?.remind(targets[0], at: date, kind: kind, host: router)
+                    registry.threadActions?.remindPicked(targets[0], at: date, kind: kind, host: router)
                 } else {
                     registry.threadActions?.remind(targets, at: date, host: router)
                 }
