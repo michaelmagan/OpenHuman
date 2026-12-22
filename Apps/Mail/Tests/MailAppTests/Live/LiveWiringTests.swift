@@ -719,6 +719,9 @@ final class GatedCommands: MailCommanding, @unchecked Sendable {
     func deleteSplit(_ account: AccountID, _ key: SplitKey) async throws { throw MailPortError.unsupported("") }
     func reorderSplits(_ account: AccountID, _ order: [SplitKey]) async throws { throw MailPortError.unsupported("") }
     func dismissFailedOperation(_ id: FailedOperationInfo.ID) async throws { throw MailPortError.unsupported("") }
+    func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        throw MailPortError.unsupported("")
+    }
 }
 
 @MainActor

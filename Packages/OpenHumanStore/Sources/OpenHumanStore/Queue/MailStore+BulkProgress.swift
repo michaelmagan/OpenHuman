@@ -132,7 +132,7 @@ extension MailStore {
             """, arguments: [OperationPayloadCodec.encode(payload(op.payload, ids: done)), now, id])
         let unlink = try db.cached("DELETE FROM pending_op_messages WHERE op_id = ? AND mid = ?")
         for entry in leftMids { try unlink.execute(arguments: [id, entry.mid]) }
-        try dropFromDependents(of: id, ids: left, in: db)
+        try dropFromDependents(of: id, ids: left, failed: failed, in: db)
         try LabelOverlay.recompute(mids: Set(leftMids.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: Set(leftMids.map(\.tid)), in: db)
         try ScheduledSendHolds.update(tids: Set(leftMids.map(\.tid)), in: db)
@@ -140,8 +140,9 @@ extension MailStore {
     }
 
     // Why: an op that follows the split one (the Inbox step after an untrash) must not act on the messages that
-    // failed; it still runs for the others
-    private static func dropFromDependents(of id: Int64, ids: Set<String>, in db: Database) throws {
+    // failed; it still runs for the others. Its part for the failed messages fails with them, as a follower of the
+    // new failed row, so a retry of that row restores what the change meant to restore
+    private static func dropFromDependents(of id: Int64, ids: Set<String>, failed: Int64, in db: Database) throws {
         for dependent in try Int64.fetchAll(db, sql: """
             SELECT op_id FROM pending_operations WHERE depends_on = ? AND status = 'pending' ORDER BY op_id
             """, arguments: [id]) {
@@ -149,10 +150,22 @@ extension MailStore {
             let kept = targets.filter { !ids.contains($0.rawValue) }
             guard kept.count != targets.count else { continue }
             if kept.isEmpty {
-                try cancel(dependent, code: "target_gone", message: "the operation it depends on did not change these messages",
-                           in: db)
+                try db.execute(sql: "UPDATE pending_operations SET depends_on = ? WHERE op_id = ?",
+                               arguments: [failed, dependent])
+                try failPermanently(dependent, code: "dependency_failed",
+                                    message: "the operation it depends on did not succeed", countsAttempt: false, in: db)
                 continue
             }
+            let dropped = targets.filter { ids.contains($0.rawValue) }
+            try db.execute(sql: """
+                INSERT INTO pending_operations (account_id, kind, payload_json, status, attempts, not_before, next_retry_at,
+                                                depends_on, coalesce_key, origin, last_error_code, last_error_message,
+                                                created_at, updated_at)
+                SELECT account_id, kind, ?, 'failed', attempts, not_before, next_retry_at, ?, coalesce_key, origin,
+                       'dependency_failed', 'the operation it depends on did not succeed', created_at, ?
+                FROM pending_operations WHERE op_id = ?
+                """, arguments: [OperationPayloadCodec.encode(payload(op.payload, ids: dropped)), failed, nowMillis(),
+                                 dependent])
             try db.execute(sql: "UPDATE pending_operations SET payload_json = ?, updated_at = ? WHERE op_id = ?",
                            arguments: [OperationPayloadCodec.encode(payload(op.payload, ids: kept)), nowMillis(), dependent])
             var mids = Set<Int64>(), tids = Set<Int64>()

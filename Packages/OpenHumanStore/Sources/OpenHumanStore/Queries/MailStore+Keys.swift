@@ -27,6 +27,29 @@ extension MailStore {
             """, arguments: [aid]).map(key)
     }
 
+    /// The conversations of these messages, each once, in the order of the first message listed in it. Ids not in the
+    /// store are skipped. One query, so a failure over thousands of messages costs one read.
+    public func threadRefs(account: AccountID, messages ids: [GmailMessageID]) throws -> [ThreadRef] {
+        guard !ids.isEmpty else { return [] }
+        let rows = try read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT m.account_id, m.gmail_message_id, t.tid, t.gmail_thread_id
+                FROM messages m JOIN threads t ON t.tid = m.tid
+                WHERE m.account_id = ? AND m.gmail_message_id IN (SELECT value FROM json_each(?))
+                """, arguments: [account.rawValue, SQLJSON.stringArray(ids.map(\.rawValue))])
+        }
+        var byMessage: [String: ThreadRef] = [:]
+        for row in rows {
+            let found = Self.key(row)
+            byMessage[found.gmailMessageID.rawValue] = found.ref
+        }
+        var seen = Set<ThreadRowID>()
+        return ids.compactMap { id in
+            guard let ref = byMessage[id.rawValue], seen.insert(ref.rowID).inserted else { return nil }
+            return ref
+        }
+    }
+
     private static func key(_ row: Row) -> (ref: ThreadRef, gmailMessageID: GmailMessageID) {
         let ref = ThreadRef(accountID: AccountID(rawValue: row["account_id"]), rowID: ThreadRowID(rawValue: row["tid"]),
                             gmailThreadID: GmailThreadID(row["gmail_thread_id"] as String))

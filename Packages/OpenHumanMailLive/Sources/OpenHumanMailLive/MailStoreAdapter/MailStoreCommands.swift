@@ -191,6 +191,13 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         try await Self.mapping("the notice") { try await engine().dismissFailedOperation(OperationID(rawValue: id)) }
     }
 
+    public func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        let receipt = try await Self.mapping("the change") {
+            try await engine().retryFailedOperation(OperationID(rawValue: id))
+        }
+        return try Self.token(receipt)
+    }
+
     static func action(_ command: MailCommand) -> MailAction {
         let refs = { (keys: [ThreadKey]) in keys.map(MailStoreAdapter.threadRef) }
         switch command {
@@ -293,6 +300,7 @@ public protocol MailEngineWriting: Sendable {
     func deleteSplit(_ id: SplitID) async throws
     func reorderSplits(account: AccountID, _ ids: [SplitID]) async throws
     func dismissFailedOperation(_ id: OperationID) async throws
+    func retryFailedOperation(_ id: OperationID) async throws -> ActionReceipt
 }
 
 extension MailEngine: MailEngineWriting {

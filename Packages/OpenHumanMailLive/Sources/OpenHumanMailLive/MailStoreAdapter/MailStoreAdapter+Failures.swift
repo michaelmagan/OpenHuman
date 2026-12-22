@@ -48,14 +48,8 @@ extension MailStoreAdapter {
         case let .modifyLabels(ids, _, _, _), let .trash(ids), let .untrash(ids): messages = ids
         case .upsertDraft, .deleteDraft, .sendDraft, .createLabel: return []
         }
-        guard let keyed = store as? MailStore else { return [] }
-        var seen: Set<Int64> = []
-        var keys: [ThreadKey] = []
-        for id in messages {
-            guard let message = try? store.message(account: account, gmailMessageID: id),
-                  let key = try? keyed.messageKey(message.id), seen.insert(key.ref.rowID.rawValue).inserted else { continue }
-            keys.append(threadKey(key.ref))
-        }
-        return keys
+        guard let keyed = store as? MailStore,
+              let refs = try? keyed.threadRefs(account: account, messages: messages) else { return [] }
+        return refs.map(threadKey)
     }
 }

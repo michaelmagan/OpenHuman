@@ -115,6 +115,66 @@ import Testing
         #expect(try snapshot(f, id) == before, "the reply is scheduled again as it was")
     }
 
+    // The queue's own cancel paths leave the conversation where it was, so they release the reply as Undo does
+    @Test(arguments: [false, true], ["stale_schedule", "superseded", "target_gone"])
+    func aMoveTheQueueCancelsReleasesTheHeldReply(spam: Bool, code: String) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        let receipt = try move(f, refs, spam: spam)
+        #expect(try snapshot(f, id).state == DraftState.failed.rawValue)
+        let op = try #require(receipt.operationIDs.first)
+
+        let ended = try f.store.failOperation(op, code: code, message: "cancelled")
+        #expect(ended == op)
+        let cancelled = try f.op(op)
+        #expect(cancelled.status == .cancelled && cancelled.lastErrorCode == code)
+        #expect(try snapshot(f, id) == before, "the reply is scheduled again as it was")
+        let due = try isDue(f, id)
+        #expect(due)
+    }
+
+    // A move the queue drops because its messages are gone from Gmail leaves nothing to move back, so the reply stays
+    // held, as when the conversation is deleted
+    @Test(arguments: [false, true])
+    func aMoveCancelledBecauseItsMessagesAreGoneKeepsTheReplyHeld(spam: Bool) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        let op = try #require(try move(f, [refs[1]], spam: spam).operationIDs.first)
+        _ = try f.store.deleteMessages([GmailMessageID("m2")], account: f.account, historyID: HistoryID(50))
+        if try f.op(op).status == .pending {
+            _ = try f.store.failOperation(op, code: "target_gone", message: "cancelled")
+        }
+
+        let cancelled = try f.op(op)
+        #expect(cancelled.status == .cancelled && cancelled.lastErrorCode == "target_gone")
+        let row = try snapshot(f, id)
+        #expect(row.state == DraftState.failed.rawValue)
+        #expect(row.lastError == (spam ? ScheduledSendHold.spamReason : ScheduledSendHold.trashReason),
+                "the hold keeps the reason it was made for")
+        #expect(row.sendAt == before.sendAt)
+        let due = try isDue(f, id)
+        #expect(!due)
+    }
+
+    // Retry runs the refused trash again, which holds the reply again; undoing the retry releases it
+    @Test func retryingARefusedTrashHoldsTheReplyAgain() throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        let op = try #require(try move(f, refs, spam: false).operationIDs.first)
+        try f.claim()
+        let failed = try f.store.failOperation(op, code: "bad_request", message: "refused")
+        #expect(try snapshot(f, id) == before)
+
+        let retry = try f.store.retryFailedOperation(failed, origin: .app)
+        let held = try snapshot(f, id)
+        #expect(held.state == DraftState.failed.rawValue && held.lastError == ScheduledSendHold.trashReason)
+        _ = try #require(try f.store.undo(retry, origin: .app))
+        #expect(try snapshot(f, id) == before)
+    }
+
     @Test(arguments: [false, true])
     func aConversationLeftOutOfTheSelectionKeepsItsSchedule(spam: Bool) throws {
         let f = try MutationFixture()
