@@ -168,10 +168,12 @@ enum ReminderMigration {
             try forget([row.id], account: account, in: db)
             return .retired
         }
-        if let existing = try Int64.fetchOne(db, sql: """
-            SELECT wake_at FROM snoozes WHERE tid = ? AND status = 'active' AND wake_at IS NOT NULL
-            """, arguments: [row.tid]), existing <= row.dueAt {
-            // Why: the earlier time wins, and Gmail already holds it
+        if let existing = try Row.fetchOne(db, sql: """
+            SELECT wake_at, label_name FROM snoozes WHERE tid = ? AND status = 'active' AND wake_at IS NOT NULL
+            """, arguments: [row.tid]), (existing["wake_at"] as Int64) <= row.dueAt,
+           try (existing["label_name"] as String?) != label || serverHolds(label, tid: row.tid, account: account, in: db) {
+            // Why: the earlier time wins, and Gmail already holds it. This reminder's own stamp, left on the messages
+            // by a change Gmail never accepted, does not count, or the reminder would be lost
             journal[row.id] = Entry(label: label, opID: nil, status: .confirmed, attempts: journal[row.id]?.attempts ?? 0)
             try save(journal, account: account, in: db)
             try finish(row, state: "cancelled", in: db)

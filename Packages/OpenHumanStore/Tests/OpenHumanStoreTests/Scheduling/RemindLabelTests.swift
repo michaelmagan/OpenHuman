@@ -234,11 +234,12 @@ import Testing
         #expect(report.confirmed == 1 && report.queued == 1)
         #expect(try f.reminders("t1").map { $0["state"] as String } == ["cancelled"], "Gmail already holds the earlier time")
         let modify = try #require(try pendingModifies(f).first)
-        guard case let .modifyLabels(ids, _, remove, names) = modify.payload else {
+        guard case let .modifyLabels(ids, add, remove, names) = modify.payload else {
             Issue.record("payload")
             return
         }
-        #expect(ids == [GmailMessageID("m2")] && remove.contains(GmailLabelID("L_s10")) && names == [snooze9])
+        #expect(ids == [GmailMessageID("m2")] && remove.contains(GmailLabelID("L_s10")))
+        #expect(add.contains(GmailLabelID("L_s9")) && names.isEmpty, "the earlier stamp already exists in Gmail")
         #expect(try f.snoozeRow("t2")?["label_name"] as String? == snooze9)
     }
 

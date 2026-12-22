@@ -205,7 +205,8 @@ enum SnoozeMutations {
             }
             let stateTids = states.map(\.ref.rowID.rawValue)
             try ReminderMutations.retireLocal(tids: stateTids, account: a, in: db)
-            let cancelled = try cancelPendingSchedulerOps(tids: stateTids, in: db)
+            // Why: a queued return already brings the thread back to the Inbox, as this change does
+            let cancelled = try cancelPendingSchedulerOps(tids: stateTids, keepingReturns: toInbox, in: db)
             tids.formUnion(cancelled.tids); mids.formUnion(cancelled.mids)
             if states.contains(where: { !$0.pendingStampNames.isEmpty }) || !cancelled.mids.isEmpty {
                 let touched = try detachPendingStamps(mids: states.flatMap { $0.targets.map(\.mid) }, keeping: nil, in: db)
@@ -245,7 +246,8 @@ enum SnoozeMutations {
 
     /// Why: a reminder set or cancelled here replaces whatever the scheduler decided before; a queued wake, return,
     /// cancel or re-hide for the old reminder must not reach Gmail after it.
-    static func cancelPendingSchedulerOps(tids: [Int64], in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
+    static func cancelPendingSchedulerOps(tids: [Int64], keepingReturns: Bool = false,
+                                          in db: Database) throws -> (mids: Set<Int64>, tids: Set<Int64>) {
         guard !tids.isEmpty else { return ([], []) }
         let rows = try Row.fetchAll(db, sql: """
             SELECT DISTINCT o.op_id, o.account_id, o.payload_json, o.depends_on FROM pending_operations o
@@ -265,6 +267,7 @@ enum SnoozeMutations {
             let index = indexes[account]!
             guard isReminderSchedulerOp(add: add.map(\.rawValue), remove: remove.map(\.rawValue), names: names,
                                         name: index.name(of:)) else { continue }
+            if keepingReturns, add.contains(where: { $0.rawValue == "INBOX" }) { continue }
             for linked in try MailStore.linkedMessages(op: id, in: db) {
                 touchedMids.insert(linked.mid); touchedTids.insert(linked.tid)
             }
