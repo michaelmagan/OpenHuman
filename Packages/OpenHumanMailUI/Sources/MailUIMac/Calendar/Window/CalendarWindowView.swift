@@ -191,7 +191,7 @@ struct CalendarWindowHeader: View {
                 .accessibilityIdentifier("calendar.window.title")
             if let progress = model.progress {
                 HStack(spacing: theme.space2) {
-                    ProgressView().controlSize(.mini)
+                    ProgressView().zoomedControlSize(.mini)
                     Text(progress.text).themeFont(theme.typeCaption).foregroundStyle(theme.textTertiary.color)
                 }
                 .accessibilityElement(children: .combine)

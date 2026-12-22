@@ -132,7 +132,7 @@ public struct AskPanelView: View {
         }
         .menuStyle(.button)
         .buttonStyle(.bordered)
-        .controlSize(.small)
+        .zoomedControlSize(.small)
         .fixedSize()
         .accessibilityLabel(String(localized: "Scope: \(model.scopeTitle)"))
         .accessibilityHint(String(localized: "Tab changes it"))

@@ -52,7 +52,7 @@ struct SuperhumanRemindersSection: View {
                     .disabled(!model.canImport)
             }
         case .counting:
-            SettingsRow(SuperhumanRemindersSettingsModel.importTitle, status: "Counting…") { ProgressView().controlSize(.small) }
+            SettingsRow(SuperhumanRemindersSettingsModel.importTitle, status: "Counting…") { ProgressView().zoomedControlSize(.small) }
         case .preview(let preview):
             SettingsRow(SuperhumanRemindersSettingsModel.importTitle, detail: SuperhumanRemindersSettingsModel.summary(preview)) {
                 HStack {
@@ -63,7 +63,7 @@ struct SuperhumanRemindersSection: View {
                 }
             }
         case .applying:
-            SettingsRow(SuperhumanRemindersSettingsModel.importTitle, status: "Importing…") { ProgressView().controlSize(.small) }
+            SettingsRow(SuperhumanRemindersSettingsModel.importTitle, status: "Importing…") { ProgressView().zoomedControlSize(.small) }
         case .applied(let text):
             SettingsRow(SuperhumanRemindersSettingsModel.importTitle, status: text, statusTone: .success) {
                 if model.canUndoImport {

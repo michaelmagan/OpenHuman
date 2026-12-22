@@ -544,7 +544,7 @@ struct SearchContactPreviewView: View {
         case nil:
             SideHeader(title: String(localized: "Recent mail"))
             ProgressView()
-                .controlSize(.small)
+                .zoomedControlSize(.small)
                 .frame(height: NativeMetrics.Search.panelTipRowHeight)
         case let found? where !found.isEmpty:
             SideHeader(title: String(localized: "Recent mail"))

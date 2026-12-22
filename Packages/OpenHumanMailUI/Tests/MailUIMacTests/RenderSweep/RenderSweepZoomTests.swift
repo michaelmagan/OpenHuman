@@ -104,12 +104,15 @@ extension RenderSweepTests {
     }
 
     /// One pop-out composer, opened at actual size and left open while the zoom steps through the levels: each step
-    /// gives its window the new theme, as `ComposerWindows` does, and grows it to the new minimum.
+    /// gives its window the new theme and resizes it with the zoom, as `ComposerWindows` does.
     @Test(arguments: SweepTheme.systemLightAndDark)
     func zoomedComposerWindowFollowsTheZoom(_ theme: SweepTheme) async throws {
         defer { AppZoom.shared.set(1, saving: false) }
         AppZoom.shared.set(1, saving: false)
         let environment = SweepWindow.environment()
+        // The compose manager writes from the first account, which the router binds when it starts
+        environment.router.start()
+        try await until { environment.router.list?.state == .loaded }
         let store = theme.makeStore()
         let session = try #require(environment.compose.openNew(placement: .modal))
         session.subject = "Planning notes"
@@ -125,10 +128,12 @@ extension RenderSweepTests {
         ComposerWindows.style(window, theme: store.zoomedResolved)
         window.orderFrontRegardless()
         defer { window.orderOut(nil) }
+        var shown = 1.0
         for zoom in Self.zoomLevels {
             AppZoom.shared.set(zoom, saving: false)
             hosting.rootView.theme = store.zoomedResolved
-            ComposerWindows.fitMinimum(window)
+            ComposerWindows.follow(window, from: shown, to: zoom)
+            shown = zoom
             try await sweepShoot(window, screen: "\(Self.zoomSlug(zoom))-composer-window", theme: theme,
                                  settle: .milliseconds(700))
         }

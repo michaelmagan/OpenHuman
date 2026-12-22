@@ -22,7 +22,7 @@ struct CalendarAvailabilityBox: View {
             HStack(alignment: .center, spacing: theme.space2) {
                 Text("Suggested times").themeFont(theme.typeLabel).foregroundStyle(theme.textTertiary.color)
                 Spacer(minLength: 0)
-                if model.isSuggesting { ProgressView().controlSize(.mini) }
+                if model.isSuggesting { ProgressView().zoomedControlSize(.mini) }
                 CalendarHeaderGlyph(symbol: "xmark", help: "Clear the suggested times", label: "Clear the suggested times") {
                     model.clearSuggestion()
                 }

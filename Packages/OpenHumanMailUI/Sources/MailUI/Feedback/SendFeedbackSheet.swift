@@ -95,7 +95,7 @@ public struct SendFeedbackSheet: View {
             Text(verbatim: "Tailscale isn't installed on this Mac. Save or share the file instead.")
                 .font(.zoomed(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .loading:
-            HStack(spacing: AppZoom.scaled(8)) { ProgressView().controlSize(.small); Text(verbatim: "Looking for your devices…").foregroundStyle(.secondary) }
+            HStack(spacing: AppZoom.scaled(8)) { ProgressView().zoomedControlSize(.small); Text(verbatim: "Looking for your devices…").foregroundStyle(.secondary) }
         case .unavailable(let reason):
             Text(verbatim: reason).font(.zoomed(.callout)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         case .ready:
@@ -110,7 +110,7 @@ public struct SendFeedbackSheet: View {
     @ViewBuilder private var result: some View {
         switch model.phase {
         case .sending:
-            HStack(spacing: AppZoom.scaled(8)) { ProgressView().controlSize(.small); Text(verbatim: "Sending…").foregroundStyle(.secondary) }
+            HStack(spacing: AppZoom.scaled(8)) { ProgressView().zoomedControlSize(.small); Text(verbatim: "Sending…").foregroundStyle(.secondary) }
         case .sent(let device):
             Label { Text(verbatim: "Sent to \(device)") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
         case .saved(let name):

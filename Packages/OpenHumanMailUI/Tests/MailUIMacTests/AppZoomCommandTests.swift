@@ -63,11 +63,13 @@ import Testing
         #expect(zoom.factor == 1.1)
     }
 
-    @Test func nativeControlsStepOneSizeAtTheEnds() {
+    @Test func nativeControlsStepWithTheZoom() {
         #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1) == .regular)
-        #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1.25) == .regular)
+        #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1.1) == .regular)
+        #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1.25) == .large)
         #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1.5) == .large)
-        #expect(ZoomedSystemDefaults.controlSize(.small, zoom: 2) == .regular)
+        #expect(ZoomedSystemDefaults.controlSize(.small, zoom: 2) == .large)
+        #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 1.75) == .extraLarge)
         #expect(ZoomedSystemDefaults.controlSize(.regular, zoom: 0.8) == .small)
         #expect(ZoomedSystemDefaults.controlSize(.mini, zoom: 0.8) == .mini)
         #expect(ZoomedSystemDefaults.controlSize(.extraLarge, zoom: 2) == .extraLarge)

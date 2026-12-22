@@ -281,7 +281,7 @@ struct CalendarEventCardView: View {
         if card.canEditDetails {
             TextField("Title", text: binding(\.title, card))
                 .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
+                .zoomedControlSize(.large)
                 .font(.zoomed(.title3).weight(.semibold))
                 .accessibilityIdentifier("calendar.card.title")
         } else {

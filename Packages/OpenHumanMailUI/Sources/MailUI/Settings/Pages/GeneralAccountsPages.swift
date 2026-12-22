@@ -182,7 +182,7 @@ struct AccountsSettingsPage: View {
             SettingsSection(footnote: model.keychainNote) {
                 SettingsRow("Add another account", detail: addAccountNote) {
                     HStack(spacing: theme.space3) {
-                        if model.isAdding { ProgressView().controlSize(.small) }
+                        if model.isAdding { ProgressView().zoomedControlSize(.small) }
                         Button("Add account…") { Task { await model.addAccount() } }
                             .disabled(!model.canAddAccount)
                     }
@@ -280,7 +280,7 @@ struct AccountsSettingsPage: View {
                     }
                 }
                 if model.isMoving {
-                    SettingsRow("Signing in again with the new client") { ProgressView().controlSize(.small) }
+                    SettingsRow("Signing in again with the new client") { ProgressView().zoomedControlSize(.small) }
                 }
                 if let notice = model.clientNotice { SettingsFootnote(notice) }
             }

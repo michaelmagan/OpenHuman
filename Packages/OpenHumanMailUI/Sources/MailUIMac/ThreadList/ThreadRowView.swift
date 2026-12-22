@@ -71,7 +71,7 @@ public final class ThreadRowView: NSTableCellView {
     private(set) var isHovering = false
     private(set) var isCursor = false
     private(set) var isPointerInside = false
-    static let checkboxSize = SelectCheckbox.side
+    static var checkboxSize: CGFloat { SelectCheckbox.side }
     var showsEmptyCheckbox: Bool { !isChecked && !isPlaceholder && (isPointerInside || isCursor) }
     private(set) var showsActions = false
     static let showsActionsOnCursorRow = true

@@ -436,7 +436,7 @@ struct SnippetSettingsPage: View {
                 Button("Add Files…") { addingFiles = true }
                     .disabled(!model.canEdit || model.isAddingFiles)
                     .accessibilityIdentifier("settings.snippets.addFiles")
-                if model.isAddingFiles { ProgressView().controlSize(.small) }
+                if model.isAddingFiles { ProgressView().zoomedControlSize(.small) }
             }
             SettingsFootnote("Inserting the snippet attaches these files. Up to 10 MB each, 25 MB together.")
         }

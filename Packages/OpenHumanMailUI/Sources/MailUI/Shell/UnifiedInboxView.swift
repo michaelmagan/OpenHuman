@@ -68,11 +68,11 @@ public struct UnifiedInboxView: View {
                 }
                 .onKeyPress(.downArrow) { leaveSearch(); return .handled }
                 .accessibilityLabel("Search All Inboxes")
-            if model.isSearching || model.isLoading { ProgressView().controlSize(.small) }
+            if model.isSearching || model.isLoading { ProgressView().zoomedControlSize(.small) }
             Toggle("All accounts", isOn: Binding(get: { model.searchAllAccounts },
                                                  set: { model.setSearchAllAccounts($0) }))
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .zoomedControlSize(.small)
                 .font(theme.typeCaption.swiftUIFont)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize()

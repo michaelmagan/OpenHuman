@@ -22,8 +22,9 @@ public enum WindowZoomFit {
     static func resize(_ window: NSWindow, toContent size: NSSize) {
         let old = window.frame
         var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-        // A window on no screen (off-screen, as in the renders) keeps its place and size as asked
-        if let visible = window.screen?.visibleFrame {
+        // A window on no screen (off-screen, as in the renders) keeps its place and size as asked. Why not
+        // `window.screen`: AppKit reports the main screen for a window that has not been shown or lies off every screen
+        if let visible = screen(holding: old)?.visibleFrame {
             frame.size.width = min(frame.width, visible.width)
             frame.size.height = min(frame.height, visible.height)
             frame.origin.x = min(max(old.minX, visible.minX), visible.maxX - frame.width)
@@ -33,5 +34,14 @@ public enum WindowZoomFit {
         }
         guard frame != old else { return }
         window.setFrame(frame, display: true)
+    }
+
+    /// The screen that shows most of `frame`, or nil when no screen shows any of it.
+    static func screen(holding frame: NSRect, screens: [NSScreen] = NSScreen.screens) -> NSScreen? {
+        func area(_ screen: NSScreen) -> CGFloat {
+            let shared = screen.frame.intersection(frame)
+            return shared.isNull ? 0 : shared.width * shared.height
+        }
+        return screens.filter { area($0) > 0 }.max { area($0) < area($1) }
     }
 }

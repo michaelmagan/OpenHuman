@@ -144,7 +144,7 @@ struct CalendarEventFormView: View {
         CalendarFormRow(title: String(localized: "All-day")) {
             Toggle("All-day", isOn: Binding(get: { form.isAllDay }, set: { form.setAllDay($0) }))
                 .toggleStyle(.switch)
-                .controlSize(.mini)
+                .zoomedControlSize(.mini)
                 .labelsHidden()
                 .accessibilityIdentifier("\(idPrefix).allDay")
         }
@@ -366,7 +366,7 @@ struct CalendarEventFormView: View {
             }
             Spacer(minLength: theme.space2)
             Toggle("Optional", isOn: Binding(get: { guest.isOptional }, set: { form.setOptional(guest.email, $0) }))
-                .toggleStyle(.checkbox).controlSize(.small).font(.zoomed(.subheadline))
+                .toggleStyle(.checkbox).zoomedControlSize(.small).font(.zoomed(.subheadline))
                 .foregroundStyle(theme.textSecondary.color)
                 .disabled(access != .editable)
                 .help("An optional guest doesn't have to come")
@@ -430,13 +430,13 @@ struct CalendarEventFormView: View {
             HStack(spacing: CalendarFormMetrics.iconGap) {
                 if form.wantsMeet, let meetLink {
                     Button("Join") { openURL(meetLink) }
-                        .controlSize(.small)
+                        .zoomedControlSize(.small)
                         .help("Join the Google Meet call")
                         .accessibilityIdentifier("\(idPrefix).joinMeet")
                 }
                 Toggle("Google Meet", isOn: $form.wantsMeet)
                     .toggleStyle(.switch)
-                    .controlSize(.mini)
+                    .zoomedControlSize(.mini)
                     .labelsHidden()
                     .accessibilityIdentifier("\(idPrefix).meet")
             }

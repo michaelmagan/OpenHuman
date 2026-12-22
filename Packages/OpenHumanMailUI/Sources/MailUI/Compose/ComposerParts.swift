@@ -812,7 +812,7 @@ struct SignatureAndQuote: View {
                         session.includesSignature.toggle()
                     }
                     .ohAccessoryBarButtonStyle()
-                    .controlSize(.small)
+                    .zoomedControlSize(.small)
                     .foregroundStyle(Self.toggleColor(hovered: signatureHovered, theme: theme).color)
                     .help("The signature of the From address")
                     .accessibilityHint("The signature of the From address")
@@ -830,7 +830,7 @@ struct SignatureAndQuote: View {
                             .frame(width: AppZoom.scaled(24), height: AppZoom.scaled(14))
                     }
                     .buttonStyle(.bordered)
-                    .controlSize(.mini)
+                    .zoomedControlSize(.mini)
                     .foregroundStyle(theme.textSecondary.color)
                     .help(session.isQuoteExpanded ? "Hide the quoted message" : "Show the quoted message")
                     .accessibilityLabel(session.isQuoteExpanded ? "Hide the quoted message" : "Show the quoted message")
@@ -1111,7 +1111,7 @@ struct ComposerActionBar: View {
                 }
             }
         }
-        .controlSize(fit.controlSize)
+        .zoomedControlSize(fit.controlSize)
         .fixedSize()
     }
 

@@ -135,7 +135,7 @@ public struct CalendarSidebarView: View {
                         .overlay(Capsule().strokeBorder(theme.borderControl.color, lineWidth: theme.borderWidthHairline))
                 }
                 Spacer(minLength: 0)
-                if model.state == .loading { ProgressView().controlSize(.small) }
+                if model.state == .loading { ProgressView().zoomedControlSize(.small) }
                 CalendarHeaderGlyph(symbol: "arrow.clockwise", help: "Refresh", label: "Refresh calendar") {
                     Task { await model.refresh() }
                 }
@@ -214,7 +214,7 @@ public struct CalendarSidebarView: View {
                     Button(title) { Task { await model.connectShownCalendar() } }
                         .disabled(model.isConnecting)
                         .accessibilityIdentifier("calendar.connect")
-                    if model.isConnecting { ProgressView().controlSize(.small) }
+                    if model.isConnecting { ProgressView().zoomedControlSize(.small) }
                 }
             }
             if let error = model.connectError {

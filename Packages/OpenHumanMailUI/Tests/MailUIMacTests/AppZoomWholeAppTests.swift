@@ -24,10 +24,16 @@ import Testing
         #expect(AttributedBridge(theme: .light, imageZoom: 0).imageZoom == 1, "a level that is not a zoom is ignored")
     }
 
+    // The window lies off every screen, so no screen clamps its size or moves it and the sizes are exact on any Mac.
+    // Why `setFrame`: AppKit moves a titled window it creates off-screen onto the main screen, and `setFrame` does not.
     @Test func aZoomStepScalesAWindowKeepsItsTopLeftAndNeverGoesBelowTheMinimum() {
-        let window = NSWindow(contentRect: NSRect(x: -6_000, y: -6_000, width: 800, height: 560),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
+        let offScreen = window.frameRect(forContentRect: NSRect(x: -6_000, y: -6_000, width: 800, height: 560))
+        window.setFrame(offScreen, display: false)
+        #expect(window.frame.minX == -6_000)
+        #expect(WindowZoomFit.screen(holding: window.frame) == nil)
         let top = window.frame.maxY
         let minimum = NSSize(width: 800, height: 560)
         WindowZoomFit.rescale(window, by: 1.5, contentMinimum: minimum)

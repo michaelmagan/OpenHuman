@@ -76,6 +76,12 @@ enum ComposerHostMetrics {
     static func editorMin(for session: ComposeSession) -> CGFloat {
         session.aiPanel == nil ? editorMinModal : ComposerMetrics.editorMinDocked
     }
+    /// The body's least height in a pop-out window. It does not grow past actual size, so at 175-200% a window that the
+    /// screen keeps from growing with the zoom still shows the Send bar without scrolling.
+    @MainActor
+    static func windowEditorMin(for session: ComposeSession) -> CGFloat {
+        min(editorMin(for: session), session.aiPanel == nil ? 240 : 96)
+    }
     static var windowMinSize: NSSize { NSSize(width: AppZoom.scaled(520), height: AppZoom.scaled(420)) }
 }
 
@@ -90,13 +96,17 @@ public final class ComposerWindows: NSObject, NSWindowDelegate {
     public var theme: ResolvedTheme = .light {
         didSet {
             guard theme != oldValue else { return }
+            let zoom = AppZoom.shared.factor
+            defer { shownZoom = zoom }
             for (id, window) in windows {
                 Self.style(window, theme: theme)
                 hosts[id]?.rootView.theme = theme
-                Self.fitMinimum(window)
+                Self.follow(window, from: shownZoom, to: zoom)
             }
         }
     }
+    /// The zoom the open windows are sized for.
+    private var shownZoom = AppZoom.shared.factor
 
     public func install(on manager: ComposeManager) {
         guard manager.openWindow == nil else { return }
@@ -145,6 +155,16 @@ public final class ComposerWindows: NSObject, NSWindowDelegate {
     static func style(_ window: NSWindow, theme: ResolvedTheme) {
         window.applyThemeAppearance(theme)
         window.backgroundColor = theme.component.compose.bg.nsColor
+    }
+
+    /// On a zoom step the window grows or shrinks with the zoom, as the Settings window does, so the card keeps its
+    /// layout and the Send bar stays in view; it keeps its top-left corner and stays on its screen.
+    static func follow(_ window: NSWindow, from old: Double, to new: Double) {
+        if old > 0, new != old {
+            let minimum = window.contentRect(forFrameRect: NSRect(origin: .zero, size: ComposerHostMetrics.windowMinSize)).size
+            WindowZoomFit.rescale(window, by: CGFloat(new / old), contentMinimum: minimum)
+        }
+        fitMinimum(window)
     }
 
     /// The minimum follows the app zoom; a window left smaller than the new minimum grows to it, keeping its top
@@ -201,7 +221,7 @@ struct ComposerWindowRoot: View {
                                  focusOnAppear: session.mode != .new,
                                  placeholder: ComposerEditor.placeholder(for: session.mode),
                                  onClose: { manager.close(session) })
-                        .frame(minHeight: ComposerHostMetrics.editorMin(for: session), maxHeight: .infinity)
+                        .frame(minHeight: ComposerHostMetrics.windowEditorMin(for: session), maxHeight: .infinity)
                 }
                 .floatsCompletions()
                 .frame(maxWidth: .infinity)

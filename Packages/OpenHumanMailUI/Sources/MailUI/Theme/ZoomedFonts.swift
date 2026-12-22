@@ -57,6 +57,12 @@ extension Font {
 }
 
 extension View {
+    /// A native control size chosen for actual size, stepped with the app zoom as the default size is. Native controls
+    /// ignore the zoomed font, so a fixed `.controlSize` would keep them at actual size.
+    public func zoomedControlSize(_ size: ControlSize) -> some View {
+        controlSize(ZoomedSystemDefaults.controlSize(size, zoom: AppZoom.shared.factor))
+    }
+
     /// For SwiftUI hosted in its own window or panel, outside `themed(by:)`: text and native controls that take the
     /// system's default size follow the app zoom, and the view is drawn again when the zoom changes.
     public func appZoomDefaults() -> some View {

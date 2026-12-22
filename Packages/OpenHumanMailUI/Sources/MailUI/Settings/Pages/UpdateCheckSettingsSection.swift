@@ -32,7 +32,7 @@ struct UpdateCheckSettingsSection: View {
                 HStack(spacing: theme.space3) {
                     if center.isChecking {
                         ProgressView()
-                            .controlSize(.small)
+                            .zoomedControlSize(.small)
                             .accessibilityLabel(UpdateCheck.checking.headline)
                     }
                     if let release = center.available {

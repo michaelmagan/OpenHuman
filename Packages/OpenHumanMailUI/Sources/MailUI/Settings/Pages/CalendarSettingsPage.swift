@@ -63,7 +63,7 @@ struct CalendarSettingsPage: View {
                         statusTone: problem == nil ? .secondary : .danger) {
                 HStack(spacing: theme.space3) {
                     if inbox.isBusy {
-                        ProgressView().controlSize(.small)
+                        ProgressView().zoomedControlSize(.small)
                         Button("Cancel") { model.cancel(inbox) }
                             .accessibilityIdentifier("settings.calendar.cancel")
                     } else if inbox.isConnected {

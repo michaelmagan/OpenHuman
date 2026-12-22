@@ -414,7 +414,7 @@ struct SearchCoverageRow: View {
     var body: some View {
         HStack(spacing: theme.space3) {
             if notice.isSearching {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             }
             Text(notice.text)
                 .font(theme.typeLabel.swiftUIFont)

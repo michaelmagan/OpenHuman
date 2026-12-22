@@ -107,7 +107,7 @@ public struct SignInView: View {
                 .foregroundStyle(theme.textSecondary.color)
             HStack(alignment: .firstTextBaseline, spacing: AppZoom.scaled(10)) {
                 if model.phase == .signingIn || model.phase == .remotePreparing {
-                    ProgressView().controlSize(.small)
+                    ProgressView().zoomedControlSize(.small)
                 }
                 Text(screen.sentence)
                     .font(theme.typeTitle.swiftUIFont)
@@ -142,7 +142,7 @@ public struct SignInView: View {
                     .frame(maxWidth: .infinity, minHeight: AppZoom.scaled(28))
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .zoomedControlSize(.large)
             .disabled(action == .signIn && !model.canSignIn)
             .keyboardShortcut(.defaultAction)
         }
@@ -355,7 +355,7 @@ public struct SignInView: View {
                     .disabled(model.phase != .remotePaste)
                     .onSubmit { model.submitPasted() }
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             }
             HStack {
                 Button("Cancel") { model.cancelRemote() }

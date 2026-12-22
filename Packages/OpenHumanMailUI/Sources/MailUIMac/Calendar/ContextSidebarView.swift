@@ -113,7 +113,7 @@ public struct ContextSidebarView: View {
             Text("Recent conversations").themeFont(theme.typeLabel).foregroundStyle(theme.textTertiary.color)
                 .accessibilityAddTraits(.isHeader)
             if model.isLoading && model.recent.isEmpty {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             } else if model.recent.isEmpty {
                 Text("No other conversations with them on this Mac.")
                     .themeFont(theme.typeMeta).foregroundStyle(theme.textTertiary.color)

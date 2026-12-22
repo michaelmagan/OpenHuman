@@ -260,7 +260,9 @@ struct ZoomedSystemDefaults: ViewModifier {
     static func controlSize(_ size: ControlSize, zoom: Double) -> ControlSize {
         let order: [ControlSize] = [.mini, .small, .regular, .large, .extraLarge]
         guard let index = order.firstIndex(of: size) else { return size }
-        let step = zoom >= 1.5 ? 1 : zoom <= 0.8 ? -1 : 0
+        // Why: native controls (pop-up menus, bordered buttons) ignore the zoomed font, so the control size is all that
+        // grows them; two steps at 175-200% keep them near the text beside them
+        let step = zoom >= 1.75 ? 2 : zoom >= 1.25 ? 1 : zoom <= 0.8 ? -1 : 0
         return order[min(max(index + step, 0), order.count - 1)]
     }
 }

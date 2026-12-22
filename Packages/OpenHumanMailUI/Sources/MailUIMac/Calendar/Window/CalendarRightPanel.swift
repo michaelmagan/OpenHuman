@@ -121,7 +121,7 @@ struct CalendarRightPanel: View {
             sectionHeading("Meet")
             TextField("Name or email", text: $meetText)
                 .textFieldStyle(.roundedBorder)
-                .controlSize(.large)
+                .zoomedControlSize(.large)
                 .autocorrectionDisabled(true)
                 .focused($meetFocused)
                 .onChange(of: meetText) { _, typed in meetList.update(query: typed) }

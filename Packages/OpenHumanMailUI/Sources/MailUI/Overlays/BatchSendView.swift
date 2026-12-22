@@ -184,7 +184,7 @@ struct BatchSendView: View {
             Spacer(minLength: OverlayMetrics.rowSpacing)
             Toggle(model.reminderTitle, isOn: Binding(get: { model.remindersOn }, set: { model.remindersOn = $0 }))
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .zoomedControlSize(.small)
                 .labelsHidden()
                 .accessibilityHint("\(model.reminderDetail) Press R to switch.")
                 .accessibilityIdentifier("batchSend.reminders")

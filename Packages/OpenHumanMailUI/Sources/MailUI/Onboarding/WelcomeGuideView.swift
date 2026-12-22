@@ -263,7 +263,7 @@ private struct CalendarStep: View {
                 }
                 if calendar.isBusy {
                     HStack(spacing: theme.space2) {
-                        ProgressView().controlSize(.small)
+                        ProgressView().zoomedControlSize(.small)
                         Text("Finish in your browser; Google asks about the calendar only.")
                             .themeFont(theme.typeBody).foregroundStyle(theme.textSecondary.color)
                     }
@@ -306,7 +306,7 @@ private struct ConnectEmailStep: View {
                     .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             } else if signIn.phase == .signingIn {
                 HStack(spacing: theme.space2) {
-                    ProgressView().controlSize(.small)
+                    ProgressView().zoomedControlSize(.small)
                     Text("Finish signing in with Google in your browser.").themeFont(theme.typeBody)
                         .foregroundStyle(theme.textSecondary.color)
                     Spacer()
@@ -316,7 +316,7 @@ private struct ConnectEmailStep: View {
                 Button { signIn.signIn() } label: {
                     Text("Sign in with Google").themeFont(theme.typeBodyStrong).frame(minHeight: AppZoom.scaled(24))
                 }
-                .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent).zoomedControlSize(.large).keyboardShortcut(.defaultAction)
                 .disabled(!signIn.canSignIn)
             }
             if signIn.showsKeychainNote {

@@ -11,7 +11,9 @@ public enum NativeMetrics {
     }
 
     public enum Toolbar {
-        public static var symbolSize: CGFloat { AppZoom.scaled(15) }
+        /// Stays at 15 pt at every zoom: the toolbar's glass buttons, the window title and the split picker are drawn
+        /// by the system at a fixed size, and a zoomed glyph would overflow its button.
+        public static let symbolSize: CGFloat = 15
         public static let maxSplitSegments = 6
     }
 

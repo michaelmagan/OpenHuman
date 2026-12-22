@@ -175,7 +175,7 @@ final class ThreadRowStyle {
         ai = theme.textAI.nsColor
         plateInsetX = NativeMetrics.List.plateInsetX
         plateInsetY = NativeMetrics.List.plateInsetY
-        hoverTarget = CGFloat(theme.listHoverTarget)
+        hoverTarget = CGFloat(theme.listHoverTarget(zoom: AppZoom.shared.factor))
         plateRadius = NativeMetrics.List.plateCornerRadius
         unreadDotSize = NativeMetrics.List.unreadDotSize
         metaSpaceWidth = (" " as NSString).size(withAttributes: [.font: metaFont]).width
@@ -805,9 +805,10 @@ final class ThreadRowStyle {
                        senderGap: gap * (1 + open), columnGap: gap,
                        senderMin: (CGFloat(row.senderMin) * type).rounded(), senderMax: CGFloat(row.senderMax),
                        senderPct: CGFloat(row.senderPct),
-                       indicatorWidth: (CGFloat(row.indicatorWidth) * type).rounded(), indicatorSize: (12 * type).rounded(),
+                       indicatorWidth: (CGFloat(row.indicatorWidth) * type).rounded(), indicatorSize: AppZoom.scaled(12 * type).rounded(),
                        dateWidth: (CGFloat(row.dateWidth) * type).rounded(),
-                       buttonGap: 4 + open * CGFloat(theme.space3), buttonGlyph: (14 * type).rounded())
+                       buttonGap: AppZoom.scaled(4) + open * CGFloat(theme.space3),
+                       buttonGlyph: AppZoom.scaled(14 * type).rounded())
     }
 
     static let narrowSenderMin: CGFloat = 100

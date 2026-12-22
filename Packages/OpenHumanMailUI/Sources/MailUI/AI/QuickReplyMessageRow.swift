@@ -86,7 +86,7 @@ public struct QuickReplyMessageRow: View {
         } else {
             ProgressView()
                 .progressViewStyle(.circular)
-                .controlSize(.small)
+                .zoomedControlSize(.small)
                 .tint(theme.textSecondary.color)
         }
     }

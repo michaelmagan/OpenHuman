@@ -273,7 +273,7 @@ public struct AIWhyThisPopover: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             }
         }
         .task(id: traceID) { await load() }

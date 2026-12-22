@@ -56,7 +56,7 @@ public struct UpdateCheckSheet: View {
     @ViewBuilder private var badge: some View {
         if center.isChecking || center.phase == .idle {
             ProgressView()
-                .controlSize(.regular)
+                .zoomedControlSize(.regular)
                 .frame(width: Self.badgeSize, height: Self.badgeSize)
                 .accessibilityLabel(UpdateCheck.checking.headline)
         } else {
