@@ -10,8 +10,12 @@ import Testing
 // must not go out, the draft must stay, and moving the conversation back after the time passed must not send it late
 @Suite struct SendLaterSpamTrashTests {
     private func scheduleReply(_ h: EngineHarness, thread: String, at sendAt: Date) async throws -> String {
-        let draft = try await h.gmail.createDraft(rawRFC822: rawDraft(subject: "Re: Synthetic plan", sendAt: sendAt),
-                                                  threadID: thread)
+        // A reply names its parent, as Gmail needs to keep the draft in the thread
+        let parent = try #require(await h.gmail.messageIDs(inThread: thread).last)
+        let threading = "In-Reply-To: <\(parent)@fake.openhuman.invalid>\r\nReferences: <\(parent)@fake.openhuman.invalid>"
+        let raw = String(decoding: rawDraft(subject: "Re: Synthetic plan", sendAt: sendAt), as: UTF8.self)
+            .replacingOccurrences(of: "MIME-Version: 1.0", with: "\(threading)\r\nMIME-Version: 1.0")
+        let draft = try await h.gmail.createDraft(rawRFC822: Data(raw.utf8), threadID: thread)
         let stamp = ScheduleLabel(kind: .scheduled, due: sendAt).name
         var marker = await h.gmail.labelID(named: OHGmailLabels.scheduled)
         if marker == nil { marker = await h.gmail.addUserLabel(OHGmailLabels.scheduled) }
