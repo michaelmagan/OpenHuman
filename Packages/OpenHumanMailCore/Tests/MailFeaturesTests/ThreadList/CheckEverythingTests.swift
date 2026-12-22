@@ -228,8 +228,8 @@ import Testing
 private final class GatedSource: MailDataSource, @unchecked Sendable {
     private let base: FakeMailStore
     private let lock = NSLock()
-    private var keysHeld = false
-    private var pagesHeld = false
+    private let keysGate = Gate()
+    private let pagesGate = Gate()
     private var read = false
     var failPages: Bool {
         get { lock.withLock { pagesFail } }
@@ -250,8 +250,8 @@ private final class GatedSource: MailDataSource, @unchecked Sendable {
     init(base: FakeMailStore) { self.base = base }
 
     var keysRead: Bool { lock.withLock { read } }
-    func holdKeys(_ on: Bool) { lock.withLock { keysHeld = on } }
-    func holdPages(_ on: Bool) { lock.withLock { pagesHeld = on } }
+    func holdKeys(_ on: Bool) { keysGate.hold(on) }
+    func holdPages(_ on: Bool) { pagesGate.hold(on) }
 
     func accounts() -> AsyncThrowingStream<[Account], Error> { base.accounts() }
     func threadWindow(_ location: MailLocation, account: AccountID, limit: Int) -> AsyncThrowingStream<ThreadListWindow, Error> {
@@ -259,7 +259,7 @@ private final class GatedSource: MailDataSource, @unchecked Sendable {
     }
     func threadPage(_ location: MailLocation, account: AccountID, after: PageCursor?,
                     limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?) {
-        while lock.withLock({ pagesHeld }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await pagesGate.passed()
         if failPages { throw MailPortError.unavailable("busy") }
         return try await base.threadPage(location, account: account, after: after, limit: limit)
     }
@@ -270,9 +270,46 @@ private final class GatedSource: MailDataSource, @unchecked Sendable {
             keys.append(ThreadKey(account: account, rowID: 1_000_000 + Int64(i), gmailThreadID: GmailThreadID("extra-\(i)")))
         }
         lock.withLock { read = true }
-        while lock.withLock({ keysHeld }) { try await Task.sleep(for: .milliseconds(5)) }
+        try await keysGate.passed()
         return keys
     }
     func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> { base.threadDetail(key) }
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> { base.body(key) }
+}
+
+/// A gate callers wait at while it is held. Releasing it resumes every waiter; cancelling a waiter ends its wait.
+private final class Gate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var held = false
+    private var waiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+
+    func hold(_ on: Bool) {
+        let resumed: [CheckedContinuation<Void, Error>] = lock.withLock {
+            held = on
+            guard !on else { return [] }
+            defer { waiters.removeAll() }
+            return Array(waiters.values)
+        }
+        for waiter in resumed { waiter.resume() }
+    }
+
+    func passed() async throws {
+        while lock.withLock({ held }) {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    let outcome: Result<Void, Error>? = lock.withLock {
+                        if Task.isCancelled { return .failure(CancellationError()) }
+                        if !held { return .success(()) }
+                        waiters[id] = continuation
+                        return nil
+                    }
+                    if let outcome { continuation.resume(with: outcome) }
+                }
+            } onCancel: {
+                let waiter = self.lock.withLock { self.waiters.removeValue(forKey: id) }
+                waiter?.resume(throwing: CancellationError())
+            }
+        }
+    }
 }
