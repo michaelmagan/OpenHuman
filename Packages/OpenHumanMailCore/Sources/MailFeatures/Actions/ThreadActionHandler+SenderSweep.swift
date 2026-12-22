@@ -7,7 +7,7 @@ struct SenderSweep: Sendable {
     let address: String?
     let account: AccountID?
     let thread: ThreadKey?
-    /// Where the unsubscribe was started; the sweep acts there, not wherever the user is when it runs
+    /// Where the unsubscribe was started, for the sweep's action context. The sweep's command does not depend on it.
     var location: MailLocation?
 
     enum Scope: Sendable {

@@ -240,10 +240,12 @@ import Testing
         list.click(keys[1], toggling: true)
         list.click(keys[3], toggling: true)
         list.setCursor(keys[5])
-        for id in [ActionID.blockSender, .blockDomain, .moveToImportant] {
+        let corrections: [ActionID] = [.classificationNotImportant, .classificationMarkImportant,
+                                       .classificationSetLabel(try #require(ActionID.classificationLabelCategories.first))]
+        for id in [ActionID.blockSender, .blockDomain, .moveToImportant] + corrections {
             let title = try #require(ActionCatalog.descriptor(id)).title
             #expect(f.registry.availability(id, host: f.router)
-                    == .disabled(.needs(action: title, context: "one conversation is selected")), "\(id)")
+                    == .disabled(.needs(action: title, context: "nothing else is checked")), "\(id)")
         }
         var refused: [(ActionID, DisabledReason)] = []
         f.registry.onRefused = { refused.append(($0, $1)) }
@@ -251,11 +253,20 @@ import Testing
         #expect(refused.map(\.0) == [.blockSender])
         #expect(f.env.undo?.stack.isEmpty == true && inInbox(f, keys[5]), "the cursor row is left alone")
 
+        func blockSender() -> ActionAvailability { f.registry.availability(.blockSender, host: f.router) }
         list.click(keys[5], toggling: true)
-        #expect(f.router.actionContext().checksBesidesFocus, "the cursor row checked with others is still several")
+        list.setCursor(keys[5])
+        #expect(blockSender() != .enabled, "the cursor row checked with others is still several")
+        state.selection.clearChecked()
+        list.click(keys[1], toggling: true)
+        list.setCursor(keys[5])
+        #expect(blockSender() != .enabled, "one row checked and the cursor on another")
         state.selection.clearChecked()
         list.click(keys[5], toggling: true)
-        #expect(!f.router.actionContext().checksBesidesFocus, "only the cursor row checked is one conversation")
+        list.setCursor(keys[5])
+        #expect(blockSender() == .enabled, "only the cursor row checked is one conversation")
+        state.selection.clearChecked()
+        #expect(blockSender() == .enabled, "no checks: the cursor row")
     }
 
     @Test func remindMeTakesTheCheckedRowsNotTheCursor() async throws {

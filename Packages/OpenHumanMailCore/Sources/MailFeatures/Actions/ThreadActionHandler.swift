@@ -62,7 +62,10 @@ public final class ThreadActionHandler: ActionHandler {
             switch c.location {
             case .system(.trash): command = .untrash(targets)
             case .system(.spam): command = .markNotSpam(targets)
-            case .search?: return moveToInboxFromAnywhere(targets, request)
+            case .search(let query)?:
+                let scope = SearchScope(query)
+                guard scope.trash || scope.spam else { command = .moveToInbox(targets); break }
+                return moveToInbox(fromSearch: scope, targets, request)
             default: command = .moveToInbox(targets)
             }
             return apply(command, request, title: Titles.movedToInbox(n), advances: true)
@@ -146,10 +149,14 @@ public final class ThreadActionHandler: ActionHandler {
                      failure: Titles.failure(.markDone(targets)), steps: steps)
     }
 
-    /// Search results can mix conversations in Trash, Spam and elsewhere. Each step only reaches the messages in its
-    /// own place, so all three run, under one undo entry.
-    private func moveToInboxFromAnywhere(_ targets: [ThreadKey], _ request: ActionRequest) -> ActionPerformance {
-        let steps = MailSteps.sequence([.untrash(targets), .markNotSpam(targets), .moveToInbox(targets)])
+    /// A search that opens Trash or Spam can list conversations from there. Untrash and not-spam reach every such
+    /// message in a conversation, so each runs only when the query opens its place; all run under one undo entry.
+    private func moveToInbox(fromSearch scope: SearchScope, _ targets: [ThreadKey],
+                             _ request: ActionRequest) -> ActionPerformance {
+        var commands: [MailCommand] = []
+        if scope.trash { commands.append(.untrash(targets)) }
+        if scope.spam { commands.append(.markNotSpam(targets)) }
+        let steps = MailSteps.sequence(commands + [.moveToInbox(targets)])
         return apply(.moveToInbox(targets), request, title: Titles.movedToInbox(targets.count), advances: true,
                      steps: steps)
     }

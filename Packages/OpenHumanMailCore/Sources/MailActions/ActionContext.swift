@@ -49,9 +49,6 @@ public struct ActionContext: Hashable, Sendable {
     public var accountTitles: [String] = []
     /// The search field is open over the list, whether or not its results are shown yet.
     public var searchOpen = false
-    /// Conversations are checked in the list and the cursor row is not the only one. Actions on one conversation would
-    /// otherwise act on the cursor row, which is not what the checks show.
-    public var checksBesidesFocus = false
 
     public init(scope: ActionScope = .global, account: AccountID? = nil, accountCount: Int = 0,
                 location: MailLocation? = nil, selection: [ThreadKey] = [], checkedCount: Int = 0,
