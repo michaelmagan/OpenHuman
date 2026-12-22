@@ -51,44 +51,72 @@ extension ThreadListModel {
         guard checkedCount > 0, !checkingEverything, hasUnloadedConversations, !isPagingUnavailable, !pagingFailed
         else { return nil }
         let total = conversationTotal
-        guard total > checkedCount, total <= Self.checkEverythingLimit, headerCheck == .all else { return nil }
+        guard total > checkedCount, total <= checkEverythingCap, headerCheck == .all else { return nil }
         return total
     }
 
     /// True from the click on the offer until every conversation is loaded and checked, while the user leaves the
-    /// checks alone and runs no action on the list.
+    /// checks alone and runs no action on the list. Actions wait for it, so none acts on part of the place.
     public var checkingEverything: Bool {
         guard let request = checkEverythingRequest else { return false }
         return request.revision == selection.revision
     }
 
-    /// Loads every conversation in the place, then checks them. Mail that reaches the top of the list after the click
-    /// is left unchecked, so an action covers what was offered and the count shows.
+    /// True while the checks are still those "Select all" set for the whole place.
+    public var holdsEverything: Bool {
+        everythingHold == selection.revision && !selection.checked.isEmpty
+    }
+
+    /// The most rows a check of the whole place loads before it gives up, for a place that keeps growing.
+    nonisolated static let checkEverythingRowBound = checkEverythingLimit * 2
+
+    /// Checks every conversation in the place at the click: its keys are read once from the data source, the list
+    /// loads until it holds all of them, and only those are checked. Mail that joins the place later stays unchecked.
     public func checkEverything() {
         guard let count = checkEverythingOffer else { return }
-        let first = rows.first
-        checkEverythingRequest = CheckEverythingRequest(count: count, checked: selection.checked,
-                                                        revision: selection.revision,
-                                                        boundary: first.map { ($0.sortAt, $0.id.rowID) })
+        checkEverythingRuns += 1
+        let run = checkEverythingRuns
+        everythingHold = nil
+        checkEverythingRequest = CheckEverythingRequest(run: run, count: count, revision: selection.revision)
+        setRefreshesEverything(true)
         loadEverything()
+        startCheckEverything(run: run)
+    }
+
+    func receivedPlaceKeys(_ keys: [ThreadKey]?, run: Int) {
+        guard var request = checkEverythingRequest, request.run == run else { return }
+        guard let keys else { return endCheckEverything(.failed) }
+        guard keys.count <= checkEverythingCap else { return endCheckEverything(.tooMany) }
+        request.keys = Set(keys)
+        request.count = keys.count
+        checkEverythingRequest = request
         settleCheckEverything()
     }
 
     func settleCheckEverything() {
-        guard let request = checkEverythingRequest else { return }
-        guard request.revision == selection.revision, !isPagingUnavailable, !pagingFailed else {
-            checkEverythingRequest = nil
+        guard let request = checkEverythingRequest else { return keepEverythingLoaded() }
+        guard request.revision == selection.revision else { return endCheckEverything(.stopped) }
+        guard !isPagingUnavailable, !pagingFailed, rows.count <= Self.checkEverythingRowBound else {
+            return endCheckEverything(.failed)
+        }
+        if hasUnloadedConversations { loadEverything() }
+        guard let keys = request.keys else { return }
+        guard !hasUnloadedConversations || keys.allSatisfy({ index(of: $0) != nil }) else { return }
+        var checked = Set<ThreadKey>(minimumCapacity: keys.count)
+        for row in rows where keys.contains(row.id) { checked.insert(row.id) }
+        selection.replaceChecked(with: checked, anchor: rows.first { checked.contains($0.id) }?.id)
+        everythingHold = selection.revision
+        endCheckEverything(.finished)
+    }
+
+    private func keepEverythingLoaded() {
+        guard everythingHold != nil else { return }
+        guard holdsEverything, !pagingFailed, !isPagingUnavailable else {
+            everythingHold = nil
+            setRefreshesEverything(false)
             return
         }
-        guard !hasUnloadedConversations else { return }
-        checkEverythingRequest = nil
-        let ordered = searchStatus?.ordering == .relevance
-        var keys = Set<ThreadKey>(minimumCapacity: rows.count)
-        let ascending = location.sortsAscending
-        for row in rows where request.checked.contains(row.id) || ordered || !request.arrivedAfter(row, ascending: ascending) {
-            keys.insert(row.id)
-        }
-        selection.replaceChecked(with: keys, anchor: rows.first { keys.contains($0.id) }?.id)
+        if hasUnloadedConversations { loadEverything() }
     }
 
     public var offersCheckBefore: Bool {
@@ -120,16 +148,39 @@ extension ThreadListModel {
 }
 
 public struct CheckEverythingRequest: Sendable {
-    /// The number of conversations offered at the click.
-    public let count: Int
-    let checked: Set<ThreadKey>
+    let run: Int
+    /// The number of conversations offered at the click, then the number the place held when its keys were read.
+    public internal(set) var count: Int
     let revision: Int
-    let boundary: (sortAt: Date, rowID: Int64)?
+    /// The conversations in the place when the check began; nil until they are read.
+    var keys: Set<ThreadKey>?
+}
 
-    /// A conversation that was not on the list at the click and sorts above its first row came in after the click.
-    func arrivedAfter(_ row: ThreadRow, ascending: Bool) -> Bool {
-        guard let boundary else { return false }
-        let key = (row.sortAt, row.id.rowID), first = (boundary.sortAt, boundary.rowID)
-        return ascending ? key < first : key > first
+/// How a "Select all" for the whole place ended, with the number checked after it.
+public struct CheckEverythingOutcome: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable { case finished, stopped, failed, tooMany }
+
+    public let kind: Kind
+    public let checked: Int
+    let run: Int
+
+    /// A notice for an outcome the user did not ask for.
+    public var notice: String? {
+        let checked = "\(self.checked.formatted()) checked."
+        switch kind {
+        case .finished, .stopped: return nil
+        case .failed: return "Couldn't load every conversation. \(checked)"
+        case .tooMany:
+            return "Select all covers up to \(ThreadListModel.checkEverythingLimit.formatted()). \(checked)"
+        }
+    }
+
+    /// What VoiceOver hears when the check ends.
+    public var spoken: String {
+        switch kind {
+        case .finished: "\(checked.formatted()) checked"
+        case .stopped: "Select all stopped. \(checked.formatted()) checked"
+        case .failed, .tooMany: notice ?? ""
+        }
     }
 }

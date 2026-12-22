@@ -65,6 +65,10 @@ extension FakeMailStore {
         }
     }
 
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        try state.withLock { s in try s.entries(location, account: account).prefix(max(limit, 0)).map(\.key) }
+    }
+
     public func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> {
         stream { s in s.detail(key) }
     }

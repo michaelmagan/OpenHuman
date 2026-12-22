@@ -85,6 +85,25 @@ extension MailStore: MailReading {
         }
     }
 
+    public func threadRefs(view: MailboxView, limit: Int) throws -> [ThreadRef] {
+        try read { db in
+            guard let resolved = try Self.resolve(view, in: db) else { return [] }
+            let order = resolved.direction < 0 ? "DESC" : "ASC"
+            let rows = try Row.fetchAll(db.cached("""
+                SELECT t.tid, t.account_id, t.gmail_thread_id
+                FROM thread_labels AS tl JOIN threads AS t ON t.tid = tl.tid
+                WHERE tl.label_rid = ? \(Self.viewFilter(view))
+                ORDER BY tl.sort_at \(order), tl.tid \(order)
+                LIMIT ?
+                """), arguments: [resolved.rid, max(limit, 0)])
+            return rows.map { row in
+                let tid: Int64 = row[0]
+                return ThreadRef(accountID: AccountID(row[1] as Int64), rowID: ThreadRowID(rawValue: tid),
+                                 gmailThreadID: GmailThreadID(row[2] as String))
+            }
+        }
+    }
+
     public func thread(_ ref: ThreadRef) throws -> ThreadListItem? {
         try read { db in try Self.threadItem(tid: ref.rowID.rawValue, in: db) }
     }

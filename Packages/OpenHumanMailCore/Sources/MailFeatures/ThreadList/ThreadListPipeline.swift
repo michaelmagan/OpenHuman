@@ -39,6 +39,9 @@ actor ThreadListPipeline {
     private var pagingFailed = false
     private var liveFailed = false
     private var refreshing = Set<Int>()
+    private var refreshesEverything = false
+    private var staleCheckPending = false
+    private var lastEverythingRefresh: ContinuousClock.Instant?
 
     static let minimumRefreshInterval: TimeInterval = 2
     static let maximumPageAge: TimeInterval = 30
@@ -186,6 +189,41 @@ actor ThreadListPipeline {
         scheduleBuild()
     }
 
+    /// While every conversation of the place is checked, pages out of view must follow the place too: a conversation
+    /// that left it must leave the checks, so every stale page is read again after each change.
+    func refreshEverything(_ on: Bool) {
+        refreshesEverything = on
+        if on { refreshStalePages() }
+    }
+
+    private func refreshStalePages() {
+        guard refreshesEverything else { return }
+        let size = ThreadListModel.pageSize
+        let stale = assembler.pages.indices.filter { k in
+            (k + 1) * size > assembler.live.count && assembler.pages[k].generation < liveGeneration && !refreshing.contains(k)
+        }
+        guard !stale.isEmpty else { return }
+        // Why: a monotonic clock, so the pace holds whatever date the list is shown with
+        let clock = ContinuousClock(), interval = Duration.seconds(Self.minimumRefreshInterval)
+        if let last = lastEverythingRefresh, clock.now - last < interval {
+            guard !staleCheckPending else { return }
+            staleCheckPending = true
+            let wait = interval - (clock.now - last)
+            Task {
+                try? await Task.sleep(for: wait)
+                await self.recheckStalePages()
+            }
+            return
+        }
+        lastEverythingRefresh = clock.now
+        for k in stale { startRefresh(k) }
+    }
+
+    private func recheckStalePages() {
+        staleCheckPending = false
+        refreshStalePages()
+    }
+
     func refreshPages(visible range: Range<Int>) {
         guard !assembler.pages.isEmpty, !range.isEmpty else { return }
         let size = ThreadListModel.pageSize
@@ -258,6 +296,7 @@ actor ThreadListPipeline {
             pendingFailure = nil
             await deliver(build)
             fetchIfNeeded()
+            refreshStalePages()
         }
         draining = false
     }

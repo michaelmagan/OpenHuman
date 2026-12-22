@@ -8,6 +8,8 @@ public protocol MailDataSource: Sendable {
     func counts(_ account: AccountID) -> AsyncThrowingStream<MailboxCountsInfo, Error>
     func threadWindow(_ location: MailLocation, account: AccountID, limit: Int) -> AsyncThrowingStream<ThreadListWindow, Error>
     func threadPage(_ location: MailLocation, account: AccountID, after: PageCursor?, limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?)
+    /// Every conversation now in `location`, up to `limit`: keys only, read in one pass for a check of the whole place.
+    func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey]
     func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error>
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error>
     func storedBody(_ key: MessageKey) async throws -> MessageContent?
@@ -69,6 +71,21 @@ extension MailDataSource {
     public func threadPage(_ location: MailLocation, account: AccountID, after: PageCursor?,
                            limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?) {
         throw MailPortError.unsupported("threadPage")
+    }
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        try await pagedThreadKeys(location, account: account, limit: limit)
+    }
+
+    /// The keys of `location` read page by page, for a source that has no keys-only read.
+    public func pagedThreadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        var keys: [ThreadKey] = []
+        var after: PageCursor?
+        repeat {
+            let page = try await threadPage(location, account: account, after: after, limit: 500)
+            keys += page.rows.map(\.id)
+            after = page.next
+        } while after != nil && keys.count < limit
+        return Array(keys.prefix(max(limit, 0)))
     }
     public func attachmentData(_ key: MessageKey, attachment: AttachmentInfo) async throws -> URL {
         throw MailPortError.unsupported("attachmentData")

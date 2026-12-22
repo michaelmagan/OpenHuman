@@ -165,7 +165,7 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func remind(_ targets: [ThreadKey], at date: Date, host: (any ActionHost)?,
                        source: ActionSource = .palette) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
         let request = callbackRequest(.remind, targets: targets, host: host, source: source)
         return task(apply(.snooze(targets, until: date), request, title: reminderTitle(date, kind: .always, count: targets.count),
                           advances: request.context.location != .system(.reminders)))
@@ -199,7 +199,9 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func setLabels(_ targets: [ThreadKey], add: [LabelInfo], remove: [LabelInfo],
                           host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty, !(add.isEmpty && remove.isEmpty) else { return nil }
+        guard !targets.isEmpty, !(add.isEmpty && remove.isEmpty), !refusesPickedTargets(targets, host: host) else {
+            return nil
+        }
         let request = callbackRequest(.label, targets: targets, host: host)
         let title: LocalizedStringResource = switch (add.count, remove.count) {
         case (1, 0): Titles.labeled(add[0].displayName)
@@ -212,7 +214,7 @@ public final class ThreadActionHandler: ActionHandler {
 
     @discardableResult
     public func move(_ targets: [ThreadKey], to label: LabelInfo, host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(label.displayName), advances: true))
@@ -221,7 +223,7 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func moveToSplit(_ targets: [ThreadKey], split: SplitInfo, label: LabelInfo,
                             host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(split.name), advances: true))
@@ -240,7 +242,8 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func createLabel(named name: String, account: AccountID, applyTo targets: [ThreadKey],
                             host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard let commands = environment?.commands, let undo = environment?.undo else { return nil }
+        guard let commands = environment?.commands, let undo = environment?.undo,
+              !refusesPickedTargets(targets, host: host) else { return nil }
         let list = (host as? AppRouter)?.accounts.first { $0.id == account }?.list
         let ticket = list?.applyOptimisticLabel(named: name, to: targets)
         let restore: @MainActor () -> Void = { [weak list] in if let ticket { list?.revertOptimistic(ticket) } }
@@ -355,6 +358,21 @@ public final class ThreadActionHandler: ActionHandler {
         default:
             return false
         }
+    }
+
+    /// A picker keeps the targets it opened with. Once "Select all" for the whole place changed the checks after that,
+    /// those targets no longer match the header, so the pick is refused rather than run on a different set.
+    func refusesPickedTargets(_ targets: [ThreadKey], host: (any ActionHost)?) -> Bool {
+        guard let router = host as? AppRouter, let account = targets.first?.account,
+              let state = router.accounts.first(where: { $0.id == account }), state.mode == .list,
+              let list = state.list else { return false }
+        if list.checkingEverything {
+            notice(DisabledReason.stillSelecting.description)
+            return true
+        }
+        guard list.holdsEverything, !list.selection.checked.isSubset(of: targets) else { return false }
+        notice("The checks changed. Nothing was changed.")
+        return true
     }
 
     private func notice(_ message: String) {

@@ -69,6 +69,8 @@ public protocol MailReading: Sendable {
     func splits(account: AccountID) throws -> [SplitItem]
 
     func threadPage(view: MailboxView, after: ThreadCursor?, limit: Int) throws -> ThreadPage
+    /// Every conversation in `view` in list order, up to `limit`: references only, for a check of the whole place.
+    func threadRefs(view: MailboxView, limit: Int) throws -> [ThreadRef]
     func thread(_ ref: ThreadRef) throws -> ThreadListItem?
     func thread(account: AccountID, gmailThreadID: GmailThreadID) throws -> ThreadRef?
 

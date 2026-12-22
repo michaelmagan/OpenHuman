@@ -135,6 +135,11 @@ struct ShellDetailColumn<Content: View>: View {
                     ToastHostView(notices: environment.notices)
                 }
                 .padding(.bottom, theme.component.toast.bottom)
+                .onChange(of: router.active?.list?.checkEverythingOutcome) { _, outcome in
+                    // A failure posts a toast, which speaks for itself
+                    guard let outcome, outcome.notice == nil else { return }
+                    AccessibilityNotification.Announcement(outcome.spoken).post()
+                }
             }
             .overlay(alignment: .bottomLeading) {
                 if let hint = router.sequenceHint {

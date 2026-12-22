@@ -53,6 +53,16 @@ public final class ThreadListModel {
     public private(set) var searchStatus: SearchWindowStatus?
     /// Set from the click on "Select all" for the whole place until every conversation has loaded and is checked.
     public internal(set) var checkEverythingRequest: CheckEverythingRequest?
+    /// How the last "Select all" for the whole place ended.
+    public internal(set) var checkEverythingOutcome: CheckEverythingOutcome?
+    @ObservationIgnored public var onCheckEverythingEnded: ((CheckEverythingOutcome) -> Void)?
+    /// The checks' revision when "Select all" for the whole place settled; the list keeps the place loaded while it holds.
+    @ObservationIgnored var everythingHold: Int?
+    @ObservationIgnored var checkEverythingTimeout: Duration = .seconds(120)
+    @ObservationIgnored var checkEverythingCap = ThreadListModel.checkEverythingLimit
+    @ObservationIgnored var checkEverythingRuns = 0
+    @ObservationIgnored private var checkEverythingTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var refreshesEverything = false
 
     public var displayCount: Int { rows.count + placeholderCount + groups.count }
 
@@ -204,7 +214,7 @@ public final class ThreadListModel {
         Task { await pipeline?.stop() }
         for task in chromeTasks { task.cancel() }
         chromeTasks = []
-        checkEverythingRequest = nil
+        dropCheckEverything()
         expiryTask?.cancel()
         expiryTask = nil
     }
@@ -305,6 +315,9 @@ public final class ThreadListModel {
 
     private func pruneSelection(local: Bool) {
         guard !selection.checked.isEmpty || selection.anchor != nil else { return }
+        // Why: while the whole place is checked, rows pushed past the loaded part by new mail are still in it; the
+        // list loads them again, and only a complete list shows which conversations really left
+        if holdsEverything, hasUnloadedConversations, !pagingFailed, !isPagingUnavailable { return }
         let present = selection.checked.filter { snapshot.index(of: $0) != nil }
         var keep = Set(present)
         if let anchor = selection.anchor, snapshot.index(of: anchor) != nil { keep.insert(anchor) }
@@ -371,17 +384,65 @@ public final class ThreadListModel {
         }
     }
 
-    /// Grows the list until it holds every conversation in the place, for a check of all of them.
+    /// Grows the list toward every conversation in the place, for a check of all of them. Called again on each update
+    /// while more remain, so a place that grows during the load is still covered.
     func loadEverything() {
         guard let pipeline else { return }
+        let grows = limit < Self.maximumLiveWindow
+        if grows { limit = Self.maximumLiveWindow }
         let through = conversationTotal + Self.pageSize
-        if limit < Self.maximumLiveWindow { limit = Self.maximumLiveWindow }
-        requestedThrough = max(requestedThrough, through)
+        let more = through > requestedThrough
+        if more { requestedThrough = through }
+        guard grows || more else { return }
         let limit = self.limit
         Task {
-            await pipeline.subscribe(limit: limit)
-            await pipeline.requestRows(through: through)
+            if grows { await pipeline.subscribe(limit: limit) }
+            if more { await pipeline.requestRows(through: through) }
         }
+    }
+
+    func setRefreshesEverything(_ on: Bool) {
+        guard on != refreshesEverything, let pipeline else { return }
+        refreshesEverything = on
+        Task { await pipeline.refreshEverything(on) }
+    }
+
+    /// Reads the place's keys once, the set "Select all" checks, and bounds the load in time.
+    func startCheckEverything(run: Int) {
+        let data = self.data, location = self.location, account = self.account
+        let limit = checkEverythingCap + 1, timeout = checkEverythingTimeout
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = [
+            Task { [weak self] in
+                let keys = try? await data.threadKeys(location, account: account, limit: limit)
+                guard !Task.isCancelled else { return }
+                self?.receivedPlaceKeys(keys, run: run)
+            },
+            Task { [weak self] in
+                guard (try? await Task.sleep(for: timeout)) != nil else { return }
+                guard let self, self.checkEverythingRequest?.run == run else { return }
+                self.endCheckEverything(.failed)
+            },
+        ]
+    }
+
+    func endCheckEverything(_ kind: CheckEverythingOutcome.Kind) {
+        guard let request = checkEverythingRequest else { return }
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = []
+        checkEverythingRequest = nil
+        if !holdsEverything { setRefreshesEverything(false) }
+        let outcome = CheckEverythingOutcome(kind: kind, checked: checkedCount, run: request.run)
+        checkEverythingOutcome = outcome
+        onCheckEverythingEnded?(outcome)
+    }
+
+    private func dropCheckEverything() {
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = []
+        checkEverythingRequest = nil
+        everythingHold = nil
+        if refreshesEverything { setRefreshesEverything(false) }
     }
 
     public func retryPaging() {
@@ -405,14 +466,14 @@ public final class ThreadListModel {
 
     @discardableResult
     public func applyOptimistic(_ command: MailCommand) -> OptimisticTicket? {
-        checkEverythingRequest = nil
+        endCheckEverything(.stopped)
         noteActedOn(command.threads)
         return applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
     }
 
     @discardableResult
     public func applyOptimisticImportance(_ key: ThreadKey, toImportant: Bool, changesGmail: Bool) -> OptimisticTicket? {
-        checkEverythingRequest = nil
+        endCheckEverything(.stopped)
         noteActedOn([key])
         return applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
                                                            in: location, impliesImportance: impliesImportance))
@@ -422,6 +483,7 @@ public final class ThreadListModel {
     public func applyOptimisticLabel(named name: String, to keys: [ThreadKey]) -> OptimisticTicket? {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !keys.isEmpty else { return nil }
+        endCheckEverything(.stopped)
         noteActedOn(keys)
         let effect = { (id: Int64) in
             OptimisticEffect(patches: Dictionary(keys.map { ($0, RowPatch(addUserLabels: [id])) },

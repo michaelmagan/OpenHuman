@@ -7,22 +7,20 @@ import Testing
 
 @MainActor
 @Suite struct CheckEverythingTests {
-    private func loaded(_ store: FakeMailStore, count: Int) async -> ThreadListModel {
-        let model = ThreadListModel(data: store, location: .system(.inbox), account: AccountID(1), now: { fixedNow })
+    private func loaded(_ data: any MailDataSource, count: Int) async -> ThreadListModel {
+        let model = ThreadListModel(data: data, location: .system(.inbox), account: AccountID(1), now: { fixedNow })
         model.start()
         await eventually { model.rows.count == min(count, ThreadListModel.initialLimit) }
         return model
     }
 
     private func inboxKeys(_ store: FakeMailStore) async throws -> Set<ThreadKey> {
-        var keys = Set<ThreadKey>()
-        var after: PageCursor?
-        repeat {
-            let page = try await store.threadPage(.system(.inbox), account: AccountID(1), after: after, limit: 500)
-            keys.formUnion(page.rows.map(\.id))
-            after = page.next
-        } while after != nil
-        return keys
+        Set(try await store.threadKeys(.system(.inbox), account: AccountID(1), limit: .max))
+    }
+
+    private func store(_ corpus: FakeCorpus, without dropped: [FakeCorpus.Thread]) -> FakeMailStore {
+        let skip = Set(dropped.map(\.row.id))
+        return FakeMailStore(corpus: FakeCorpus(account: corpus.account, threads: corpus.threads.filter { !skip.contains($0.row.id) }))
     }
 
     @Test func checkingTheLoadedRowsSaysHowManyOfThePlaceAreChecked() async throws {
@@ -42,6 +40,8 @@ import Testing
     @Test func checkEverythingTargetsExactlyThePlace() async throws {
         let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
         let model = await loaded(store, count: 150)
+        var ended: [CheckEverythingOutcome] = []
+        model.onCheckEverythingEnded = { ended.append($0) }
         model.checkAll()
         model.checkEverything()
         #expect(model.checkingEverything)
@@ -49,39 +49,83 @@ import Testing
         #expect(!model.hasUnloadedConversations)
         #expect(model.headerCheck == .all)
         #expect(model.checkEverythingOffer == nil)
-        let targets = model.actionTargets
-        let place = try await inboxKeys(store)
-        #expect(targets.count == 150 && Set(targets) == place)
+        #expect(Set(model.actionTargets) == (try await inboxKeys(store)))
+        #expect(ended.map(\.kind) == [.finished] && ended.first?.checked == 150)
+        #expect(ended.first?.spoken == "150 checked" && ended.first?.notice == nil)
     }
 
-    @Test func checkEverythingReachesPagedRows() async throws {
-        let store = FakeMailStore(corpus: .make(threadCount: 2_100, now: fixedNow))
-        let model = await loaded(store, count: 2_100)
-        model.checkAll()
-        #expect(model.checkEverythingOffer == 2_100)
-        model.checkEverything()
-        await eventually(timeout: .seconds(20)) { !model.checkingEverything && model.checkedCount == 2_100 }
-        let place = try await inboxKeys(store)
-        #expect(Set(model.actionTargets) == place)
-    }
-
-    @Test func mailArrivingAfterTheClickStaysUnchecked() async throws {
-        let corpus = FakeCorpus.make(threadCount: 152, now: fixedNow)
-        let store = FakeMailStore(corpus: FakeCorpus(account: corpus.account, threads: Array(corpus.threads.dropFirst(2))))
-        let model = await loaded(store, count: 150)
+    /// The set is the place's keys read at the click: a conversation that joins mid-list later is not checked, and
+    /// one from the part not yet loaded that moves to the top with a reply still is.
+    @Test func theCheckedSetIsThePlaceAtTheClick() async throws {
+        let corpus = FakeCorpus.make(threadCount: 151, now: fixedNow)
+        let late = corpus.threads[140]
+        let store = store(corpus, without: [late])
+        let source = GatedSource(base: store)
+        let model = await loaded(source, count: 150)
         let offered = try await inboxKeys(store)
+        let replied = try #require(offered.first { model.index(of: $0) == nil })
+        model.checkAll()
+        source.holdKeys(true)
+        model.checkEverything()
+        await eventually { source.keysRead }
+
+        store.insertAtTop(late)
+        store.deliverMessage(account: AccountID(1), to: replied, from: EmailAddress(email: "a@example.com"))
+        await eventually { model.rows.count == 151 && model.rows.first?.id == replied }
+        source.holdKeys(false)
+        await eventually { !model.checkingEverything }
+
+        #expect(model.checkedCount == 150)
+        #expect(!model.isChecked(late.row.id), "joined after the click")
+        #expect(model.isChecked(replied), "was in the place at the click")
+        #expect(Set(model.actionTargets) == offered)
+        #expect(model.headerCheck == .some)
+    }
+
+    /// A place that grows by more than a page during the load still settles, on exactly the keys read at the click.
+    /// Rows from pages past the live window follow the place after that.
+    @Test func aPlaceThatGrowsDuringTheLoadStillSettles() async throws {
+        let corpus = FakeCorpus.make(threadCount: 3_010, now: fixedNow)
+        let newer = Array(corpus.threads.prefix(1_000))
+        let store = store(corpus, without: newer)
+        let source = GatedSource(base: store)
+        let model = await loaded(source, count: 2_010)
+        model.checkAll()
+        #expect(model.checkEverythingOffer == 2_010)
+        source.holdPages(true)
+        model.checkEverything()
+        await eventually { model.checkEverythingRequest?.keys != nil }
+        let offered = try #require(model.checkEverythingRequest?.keys)
+        store.insertAtTop(newer)
+        source.holdPages(false)
+
+        await eventually { !model.checkingEverything }
+        #expect(model.checkEverythingOutcome?.kind == .finished)
+        #expect(model.checkedCount == 2_010 && Set(model.actionTargets) == offered)
+        #expect(model.holdsEverything)
+
+        let gone = try #require(model.rows.last?.id)
+        #expect(model.isChecked(gone))
+        store.removeThreads([gone])
+        await eventually { !model.isChecked(gone) && model.index(of: gone) == nil }
+        #expect(model.checkedCount == 2_009 && !model.actionTargets.contains(gone), "a conversation that left is not acted on")
+    }
+
+    /// Under 2,000, new mail that pushes checked rows past the live window must not uncheck them.
+    @Test func newMailKeepsTheWholePlaceChecked() async throws {
+        let corpus = FakeCorpus.make(threadCount: 2_010, now: fixedNow)
+        let newer = Array(corpus.threads.prefix(1_860))
+        let store = store(corpus, without: newer)
+        let model = await loaded(store, count: 150)
         model.checkAll()
         model.checkEverything()
-        store.insertAtTop(corpus.threads[1])
-        await eventually { !model.checkingEverything && model.rows.count == 151 }
-        #expect(model.checkedCount == 150, "the conversation that came in during the load is not checked")
-        #expect(!model.isChecked(corpus.threads[1].row.id))
+        await eventually { !model.checkingEverything && model.checkedCount == 150 }
+        let checked = Set(model.actionTargets)
 
-        store.insertAtTop(corpus.threads[0])
-        await eventually { model.rows.count == 152 }
-        #expect(!model.isChecked(corpus.threads[0].row.id), "nor one that came in after")
-        #expect(Set(model.actionTargets) == offered)
-        #expect(model.headerCheck == .some, "the box no longer claims every conversation")
+        store.insertAtTop(newer)
+        await eventually { model.rows.count == 2_010 && !model.hasUnloadedConversations }
+        #expect(model.checkedCount == 150, "rows pushed past the window stay checked")
+        #expect(Set(model.actionTargets) == checked)
     }
 
     @Test func changingTheChecksWhileLoadingCancels() async throws {
@@ -92,19 +136,143 @@ import Testing
         let first = model.rows[0].id
         model.toggleCheck(first)
         #expect(!model.checkingEverything)
-        await eventually { model.rows.count == 150 }
+        await eventually { model.rows.count == 150 && model.checkEverythingRequest == nil }
         #expect(model.checkedCount == 99, "the user's own change wins")
-        #expect(model.checkEverythingRequest == nil)
+        #expect(model.checkEverythingOutcome?.kind == .stopped)
+        #expect(model.checkEverythingOutcome?.spoken == "Select all stopped. 99 checked")
     }
 
     @Test func anActionWhileLoadingCancels() async throws {
         let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
         let model = await loaded(store, count: 150)
         model.checkAll()
+        let loaded = Set(model.actionTargets)
         model.checkEverything()
         _ = model.applyOptimistic(.markRead(model.actionTargets))
         #expect(!model.checkingEverything && model.checkEverythingRequest == nil)
         await eventually { model.rows.count == 150 }
-        #expect(model.checkedCount <= 100, "the rest is not checked after the user acted on the loaded rows")
+        #expect(model.checkedCount == 100, "the checks stay those the action ran on")
+        #expect(model.rows.allSatisfy { model.isChecked($0.id) == loaded.contains($0.id) }, "the rest stay unchecked")
     }
+
+    @Test func noOfferPastTheCap() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
+        let model = await loaded(store, count: 150)
+        model.checkEverythingCap = 149
+        model.checkAll()
+        #expect(model.checkEverythingOffer == nil)
+        model.checkEverything()
+        #expect(model.checkEverythingRequest == nil && model.checkedCount == 100)
+        model.checkEverythingCap = 150
+        #expect(model.checkEverythingOffer == 150)
+    }
+
+    @Test func aPlaceThatGrewPastTheCapIsRefused() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
+        let source = GatedSource(base: store)
+        let model = await loaded(source, count: 150)
+        model.checkEverythingCap = 150
+        model.checkAll()
+        source.extraKeys = 1
+        model.checkEverything()
+        await eventually { model.checkEverythingRequest == nil }
+        #expect(model.checkEverythingOutcome?.kind == .tooMany)
+        #expect(model.checkedCount == 100)
+        #expect(model.checkEverythingOutcome?.notice == "Select all covers up to 10,000. 100 checked.")
+    }
+
+    @Test func aFailedLoadSaysSoAndKeepsTheLoadedChecks() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 2_050, now: fixedNow))
+        let source = GatedSource(base: store)
+        source.failPages = true
+        let model = await loaded(source, count: 2_050)
+        var ended: [CheckEverythingOutcome] = []
+        model.onCheckEverythingEnded = { ended.append($0) }
+        model.checkAll()
+        let loaded = Set(model.actionTargets)
+        model.checkEverything()
+        await eventually { model.checkEverythingRequest == nil }
+        #expect(ended.map(\.kind) == [.failed])
+        #expect(ended.first?.notice == "Couldn't load every conversation. 100 checked.")
+        #expect(Set(model.actionTargets) == loaded)
+        #expect(!model.holdsEverything)
+    }
+
+    @Test func aKeysReadFailureEndsTheLoad() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
+        let source = GatedSource(base: store)
+        source.failKeys = true
+        let model = await loaded(source, count: 150)
+        model.checkAll()
+        model.checkEverything()
+        await eventually { model.checkEverythingRequest == nil }
+        #expect(model.checkEverythingOutcome?.kind == .failed && model.checkedCount == 100)
+    }
+
+    @Test func aLoadThatNeverSettlesTimesOut() async throws {
+        let store = FakeMailStore(corpus: .make(threadCount: 150, now: fixedNow))
+        let source = GatedSource(base: store)
+        let model = await loaded(source, count: 150)
+        model.checkEverythingTimeout = .milliseconds(50)
+        model.checkAll()
+        source.holdKeys(true)
+        model.checkEverything()
+        await eventually { model.checkEverythingRequest == nil }
+        #expect(model.checkEverythingOutcome?.kind == .failed && model.checkedCount == 100)
+        source.holdKeys(false)
+    }
+}
+
+/// Forwards to a fake store, with the place's keys read at once but delivered when released, pages that can be
+/// held or fail, and extra keys for a place that outgrew the cap.
+private final class GatedSource: MailDataSource, @unchecked Sendable {
+    private let base: FakeMailStore
+    private let lock = NSLock()
+    private var keysHeld = false
+    private var pagesHeld = false
+    private var read = false
+    var failPages: Bool {
+        get { lock.withLock { pagesFail } }
+        set { lock.withLock { pagesFail = newValue } }
+    }
+    var failKeys: Bool {
+        get { lock.withLock { keysFail } }
+        set { lock.withLock { keysFail = newValue } }
+    }
+    var extraKeys: Int {
+        get { lock.withLock { extra } }
+        set { lock.withLock { extra = newValue } }
+    }
+    private var pagesFail = false
+    private var keysFail = false
+    private var extra = 0
+
+    init(base: FakeMailStore) { self.base = base }
+
+    var keysRead: Bool { lock.withLock { read } }
+    func holdKeys(_ on: Bool) { lock.withLock { keysHeld = on } }
+    func holdPages(_ on: Bool) { lock.withLock { pagesHeld = on } }
+
+    func accounts() -> AsyncThrowingStream<[Account], Error> { base.accounts() }
+    func threadWindow(_ location: MailLocation, account: AccountID, limit: Int) -> AsyncThrowingStream<ThreadListWindow, Error> {
+        base.threadWindow(location, account: account, limit: limit)
+    }
+    func threadPage(_ location: MailLocation, account: AccountID, after: PageCursor?,
+                    limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?) {
+        while lock.withLock({ pagesHeld }) { try await Task.sleep(for: .milliseconds(5)) }
+        if failPages { throw MailPortError.unavailable("busy") }
+        return try await base.threadPage(location, account: account, after: after, limit: limit)
+    }
+    func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        if failKeys { throw MailPortError.unavailable("busy") }
+        var keys = try await base.threadKeys(location, account: account, limit: limit)
+        for i in 0..<extraKeys {
+            keys.append(ThreadKey(account: account, rowID: 1_000_000 + Int64(i), gmailThreadID: GmailThreadID("extra-\(i)")))
+        }
+        lock.withLock { read = true }
+        while lock.withLock({ keysHeld }) { try await Task.sleep(for: .milliseconds(5)) }
+        return keys
+    }
+    func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> { base.threadDetail(key) }
+    func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error> { base.body(key) }
 }

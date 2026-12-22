@@ -1,7 +1,7 @@
 import AppKit
 import MailActions
 import MailFakes
-import MailFeatures
+@testable import MailFeatures
 import MailModel
 import MailTheme
 import Testing
@@ -71,6 +71,12 @@ extension RenderSweepTests {
         list.checkAll()
         #expect(CheckEverythingOffer.shows(router: w.router)?.count == total)
         try await sweepShoot(w.window, screen: "select-all-more-available", theme: theme)
+
+        // The bar while the rest loads; the request is set by hand so the capture cannot race the load
+        list.checkEverythingRequest = CheckEverythingRequest(run: 0, count: total, revision: list.selection.revision)
+        #expect(list.checkingEverything && CheckEverythingOffer.shows(router: w.router)?.count == total)
+        try await sweepShoot(w.window, screen: "select-all-selecting", theme: theme)
+        list.checkEverythingRequest = nil
 
         list.checkEverything()
         try await until { list.checkedCount == total && !list.checkingEverything }

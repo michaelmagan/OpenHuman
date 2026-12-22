@@ -49,4 +49,25 @@ import Testing
         let ids = (first.items + second.items).map(\.ref.gmailThreadID.rawValue)
         #expect(ids == ["a4", "a3", "a2", "a1", "a0"])
     }
+
+    @Test func threadRefsListThePlaceInPageOrderPastOnePage() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        var messages: [MessageUpsert] = []
+        for i in 0..<510 {
+            messages.append(.fixture("a\(i)", thread: "a\(i)", minutes: i * 2, labels: []))
+            messages.append(.fixture("i\(i)", thread: "i\(i)", minutes: i * 2 + 1, labels: ["INBOX"]))
+        }
+        _ = try store.upsertMessages(messages, account: account, generation: 1)
+        var paged: [ThreadRef] = []
+        var after: ThreadCursor?
+        repeat {
+            let page = try store.threadPage(view: .system(account, .done), after: after, limit: 500)
+            paged += page.items.map(\.ref)
+            after = page.nextCursor
+        } while after != nil
+        #expect(paged.count == 510)
+        #expect(try store.threadRefs(view: .system(account, .done), limit: 10_000) == paged, "the Done filter holds")
+        #expect(try store.threadRefs(view: .system(account, .done), limit: 3) == Array(paged.prefix(3)))
+        #expect(try store.threadRefs(view: .system(account, .inbox), limit: 10_000).count == 510)
+    }
 }

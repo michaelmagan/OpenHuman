@@ -122,6 +122,14 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         return (page.items.map { Self.row($0, hiddenCategory: primary) }, page.nextCursor.map(Self.pageCursor))
     }
 
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        if case .search = location { return try await pagedThreadKeys(location, account: account, limit: limit) }
+        guard let view = Self.mailboxView(location, account: account) else {
+            throw MailPortError.unsupported(Self.unsupportedView)
+        }
+        return try store.threadRefs(view: view, limit: limit).map(Self.threadKey)
+    }
+
     public func localThread(_ account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadRow? {
         guard let ref = try store.thread(account: account, gmailThreadID: gmailThreadID),
               let item = try store.thread(ref) else { return nil }
