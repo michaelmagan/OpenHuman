@@ -1,5 +1,6 @@
 import Foundation
 import MailActions
+import MailModel
 import Observation
 import OpenHumanCore
 
@@ -35,6 +36,7 @@ public enum DockBadgeSource: String, Sendable, Hashable, CaseIterable {
 public final class SystemPreferences {
     public static let hidePreviewsKey = "notifications.hidePreviews"
     public static let snoozeReturnedKey = "notifications.snoozeReturned"
+    public static let remindersUnifiedKey = "notifications.remindersUnified"
     public static let agentDraftsKey = "notifications.agentDrafts"
     public static let dockBadgeKey = "dockBadge.source"
     public static let spotlightKey = FeatureFlags.key(.spotlight)
@@ -138,5 +140,32 @@ public final class SystemPreferences {
 
     private func changed() {
         for body in observers.values { body() }
+    }
+}
+
+extension SystemPreferences {
+    /// Older builds kept two reminder notice switches: the notices scheduled ahead (`schedulerReminders`) and the
+    /// one posted when a conversation comes back (`snoozeReturned`). They become one setting, once: on if either
+    /// was on, so no one silently loses a notice. A `snoozeReturned` never changed counts as not chosen.
+    /// `snoozeReturned` then follows `schedulerReminders`.
+    public func unifyReminderNotices(_ settings: any SettingsPort) async {
+        guard defaults.object(forKey: Self.remindersUnifiedKey) == nil,
+              let stored = try? await settings.get(AppSettings.schedulerReminders),
+              defaults.object(forKey: Self.remindersUnifiedKey) == nil else { return }
+        let returnedChosen = defaults.object(forKey: Self.snoozeReturnedKey) != nil
+        let on = stored || (returnedChosen && snoozeReturned)
+        if on != stored {
+            do { try await settings.set(AppSettings.schedulerReminders, on) } catch { return }
+        }
+        if snoozeReturned != on { snoozeReturned = on }
+        defaults.set(true, forKey: Self.remindersUnifiedKey)
+    }
+
+    /// Keeps `snoozeReturned` equal to the one Reminders setting, wherever that is changed.
+    public func followReminderNotices(_ settings: any SettingsPort) async {
+        await unifyReminderNotices(settings)
+        for await value in settings.observe(AppSettings.schedulerReminders) where snoozeReturned != value {
+            snoozeReturned = value
+        }
     }
 }

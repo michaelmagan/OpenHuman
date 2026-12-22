@@ -6,8 +6,8 @@ import Testing
 @testable import MailFeatures
 
 struct ReaderActionLayoutTests {
-    @Test func theRowHoldsDoneSnoozeAndRemind() {
-        #expect(ReaderActions.primaryThreadActionIDs == [.markDone, .snooze, .remind])
+    @Test func theRowHoldsDoneAndRemind() {
+        #expect(ReaderActions.primaryThreadActionIDs == [.markDone, .remind])
     }
 
     @Test func labelAndTrashAreInTheMoreMenusConversationSection() {

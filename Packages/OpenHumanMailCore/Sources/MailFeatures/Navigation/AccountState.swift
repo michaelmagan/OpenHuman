@@ -344,7 +344,7 @@ public final class AccountState: Identifiable {
         case .allMail: "All mail"
         case .trash: "Trash"
         case .spam: "Spam"
-        case .snoozed: "Snoozed"
+        case .snoozed: "Reminders"
         case .scheduled: "Scheduled"
         case .reminders: "Reminders"
         case .done: "Done"

@@ -102,6 +102,11 @@ public struct ActionDescriptor: Identifiable, Hashable, Sendable {
 
     public var changesMail: Bool { effect != .view }
 
+    /// Older ids kept so stored keymaps and old habits still work. Their keys work but are not listed anywhere.
+    public static let hiddenAliases: Set<ActionID> = [.snooze, .clearReminder, .goSnoozed]
+
+    public var isHiddenAlias: Bool { Self.hiddenAliases.contains(id) }
+
     public var shortcutHint: String? { defaultBindings.first?.description }
 
     public var menuKeyEquivalent: KeyBinding? {

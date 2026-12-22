@@ -319,7 +319,7 @@ final class IntentFixture {
         let row = try #require(try await f.inbox(IntentFixture.work).first)
         let until = fixedNow.addingTimeInterval(86_400)
         #expect(await f.refusal { _ = try await f.intents.snooze([f.id(row)], until: until, confirm: f.confirm) }
-                == .moduleOff("Snooze"))
+                == .moduleOff("Remind me"), "snooze is part of Remind me")
         #expect(await f.refusal { _ = try await f.intents.remind(f.id(row), at: until, onlyIfNoReply: false,
                                                                  confirm: f.confirm) } == .moduleOff("Remind me"))
         #expect(f.writes.isEmpty)

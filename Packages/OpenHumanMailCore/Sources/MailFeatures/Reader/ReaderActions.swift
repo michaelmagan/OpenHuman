@@ -8,7 +8,7 @@ public enum ReaderActions {
             && symbol(for: $0.id) != nil }
     }
 
-    public static let primaryThreadActionIDs: [ActionID] = [.markDone, .snooze, .remind]
+    public static let primaryThreadActionIDs: [ActionID] = [.markDone, .remind]
 
     public static let navigationActionIDs: [ActionID] = [.previousThread, .nextThread]
 

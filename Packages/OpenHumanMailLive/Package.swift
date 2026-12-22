@@ -45,6 +45,7 @@ let package = Package(
             .product(name: "MailFeatures", package: "OpenHumanMailCore"),
             .product(name: "MailRender", package: "OpenHumanMailCore"),
             .product(name: "OpenHumanStore", package: "OpenHumanStore"),
+            .product(name: "OpenHumanStoreTesting", package: "OpenHumanStore"),
             .product(name: "OpenHumanGmail", package: "OpenHumanGmail"),
             .product(name: "OpenHumanMIME", package: "OpenHumanGmail"),
             .product(name: "OpenHumanGmailTesting", package: "OpenHumanGmail"),

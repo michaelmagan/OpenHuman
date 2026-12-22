@@ -33,8 +33,8 @@ struct SystemPlatformTests {
 
     @Test func twoCategoriesNewMailOffersMarkDoneSnoozeAndRemindIfNoReplyButNeverReply() {
         let categories = Dictionary(uniqueKeysWithValues: SystemNotificationCenter.categories().map { ($0.identifier, $0) })
-        #expect(categories["newMail"]?.actions.map(\.title) == ["Mark done", "Snooze", "Remind if no reply"])
-        #expect(categories["reminder"]?.actions.map(\.title) == ["Mark done", "Snooze"])
+        #expect(categories["newMail"]?.actions.map(\.title) == ["Mark done", "Remind me later", "Remind if no reply"])
+        #expect(categories["reminder"]?.actions.map(\.title) == ["Mark done", "Remind me later"])
         #expect(categories.count == 2, "no reply, no send action")
         let titles = categories.values.flatMap(\.actions).map { $0.title.lowercased() }
         #expect(!titles.contains { $0.contains("reply") && !$0.contains("no reply") } && !titles.contains { $0.contains("send") })

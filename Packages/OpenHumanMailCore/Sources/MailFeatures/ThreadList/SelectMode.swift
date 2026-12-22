@@ -58,7 +58,7 @@ public enum SelectModeShortcuts {
                 Section(title: "Actions", items: actions)].filter { !$0.items.isEmpty }
     }
 
-    static let actionIDs: [ActionID] = [.markDone, .snooze, .remind, .label, .move, .toggleRead, .toggleStar, .trash, .spam]
+    static let actionIDs: [ActionID] = [.markDone, .remind, .label, .move, .toggleRead, .toggleStar, .trash, .spam]
 
     static func headline(_ title: String) -> String {
         let words = title.trimmingCharacters(in: CharacterSet(charactersIn: "…. ")).split(separator: " ")

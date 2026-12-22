@@ -61,10 +61,10 @@ import Testing
         #expect(clients > image("+2").size.width)
 
         let withCount = style.fitted(line, width: minimum + tag + gap + image("+2").size.width + tail)
-        #expect(attachments(withCount).map { $0.image } == [image("Reminder returned"), image("+2")])
+        #expect(attachments(withCount).map { $0.image } == [image("Reminder"), image("+2")])
         #expect(withCount.string.contains("Budget follow-up"))
         let tagOnly = style.fitted(line, width: minimum + tag + gap + image("+2").size.width + tail - 1)
-        #expect(attachments(tagOnly).map { $0.image } == [image("Reminder returned")], "no room for the count: dropped as before")
+        #expect(attachments(tagOnly).map { $0.image } == [image("Reminder")], "no room for the count: dropped as before")
         let countOnly = style.fitted(line, width: minimum + image("+3").size.width + tail)
         #expect(attachments(countOnly).map { $0.image } == [image("+3")], "the tag is never clipped, it is counted")
         #expect(countOnly.string.contains("Budget follow-up"))
@@ -72,7 +72,7 @@ import Testing
         #expect(attachments(bare).isEmpty)
         #expect(bare.string.hasPrefix("Budget follow-up"))
         #expect(LabelChipRenderer.shown(chips, maximum: ThreadRowStyle.maximumFilledChips).map(\.title)
-            == ["Reminder returned", "clients", "+1"])
+            == ["Reminder", "clients", "+1"])
     }
 
     @Test func theHoverRowFitsItsChipsToTheLineItDraws() throws {
@@ -165,7 +165,7 @@ import Testing
         let chips = [ThreadRowChip.reminderReturned, ThreadRowChip(kind: .vip, title: "VIP"),
                      ThreadRowChip(kind: .label, title: "Clients", color: "#fb4c2f")]
         let shown = LabelChipRenderer.shown(chips, maximum: ThreadRowStyle.maximumFilledChips)
-        #expect(shown.map(\.title) == ["Reminder returned", "vip", "+1"])
+        #expect(shown.map(\.title) == ["Reminder", "vip", "+1"])
         #expect(shown.first?.hue == .neutral && shown.first?.muted == false)
         #expect(LabelChipRenderer.shown([ThreadRowChip(kind: .important, title: "Important")], maximum: 2).map(\.title)
             == ["important"])
@@ -176,7 +176,7 @@ import Testing
                                                    returnedByReminder: false)
         let line = NSMutableAttributedString(string: "2 messages")
         ReaderViewController.appendMetaChips(chips, to: line, theme: .light)
-        #expect(ReaderViewController.metaAccessibilityLabel(line) == "2 messages   Reminder returned   Clients")
+        #expect(ReaderViewController.metaAccessibilityLabel(line) == "2 messages   Reminder   Clients")
         #expect(ReaderViewController.metaChips(listChips: [], returnedByReminder: true).isEmpty)
     }
 
@@ -184,7 +184,7 @@ import Testing
         let line = NSMutableAttributedString(string: "2 messages")
         ReaderViewController.appendMetaChips(ReaderViewController.metaChips(listChips: nil, returnedByReminder: true),
                                              to: line, theme: .dark)
-        #expect(ReaderViewController.metaAccessibilityLabel(line) == "2 messages   Reminder returned")
+        #expect(ReaderViewController.metaAccessibilityLabel(line) == "2 messages   Reminder")
         #expect(ReaderViewController.metaChips(listChips: nil, returnedByReminder: false).isEmpty)
     }
 }

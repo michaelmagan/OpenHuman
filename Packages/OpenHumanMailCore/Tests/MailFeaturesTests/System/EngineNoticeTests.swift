@@ -54,7 +54,7 @@ struct EngineNoticeTests {
         #expect(NotificationService.phrase(for: "something_new") == "make that change")
         #expect(NotificationService.schedulerStoppedText("something_new")
             == "Background tasks stopped after repeated errors. Quit and open Mail again.")
-        #expect(NotificationService.schedulerStoppedText("snooze") == "Snooze stopped after repeated errors. Restart Mail to try again.")
+        #expect(NotificationService.schedulerStoppedText("snooze") == "Reminders stopped after repeated errors. Restart Mail to try again.")
     }
 
     @Test func aReturnedSnoozeNotifiesInTheBackgroundWithItsSubject() async throws {
@@ -64,7 +64,7 @@ struct EngineNoticeTests {
         await f.env.system.handle(.snoozeWoke(row.id, overdue: 0))
         await f.delivered(count: 1)
         let note = try #require(f.notifier.delivered.first)
-        #expect(note.title == "Snooze returned")
+        #expect(note.title == "Reminder")
         #expect(note.body == row.subject)
         #expect(NotificationRouting.thread(from: note.userInfo) == row.id)
     }
@@ -78,7 +78,9 @@ struct EngineNoticeTests {
         await eventually(timeout: .seconds(15)) { !f.env.notices.toasts.isEmpty }
         #expect(f.env.notices.toasts.first?.message.contains("back in your inbox") == true)
         #expect(f.notifier.delivered.isEmpty)
-        f.env.system.preferences.snoozeReturned = false
+        // The one Reminders switch covers this notice too
+        try await f.store.set(AppSettings.schedulerReminders, false)
+        await eventually(timeout: .seconds(15)) { !f.env.system.preferences.snoozeReturned }
         f.active.isActive = false
         await f.env.system.handle(.snoozeWoke(row.id, overdue: 0))
         await service.flushNow()
@@ -93,7 +95,7 @@ struct EngineNoticeTests {
         for row in rows.prefix(3) { await f.env.system.handle(.snoozeWoke(row.id, overdue: 600)) }
         await service.flushNow()
         #expect(f.notifier.delivered.count == 1)
-        #expect(f.notifier.delivered.first?.title == "3 snoozed conversations are back")
+        #expect(f.notifier.delivered.first?.title == "3 reminders are back")
     }
 
     private func withReminder(_ f: SystemFixture, subject: String? = nil) async throws -> (ThreadRow, ReminderItem) {

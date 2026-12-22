@@ -60,7 +60,7 @@ struct TimePickerView: View {
     }
 
     static func symbol(_ kind: TimePickerKind) -> String {
-        kind == .remind ? "bell" : kind == .sendLater ? "paperplane" : "clock"
+        kind == .sendLater ? "paperplane" : "bell"
     }
 
     /// The SF Symbol in front of each row, by what the row does.
@@ -68,9 +68,8 @@ struct TimePickerView: View {
         switch kind {
         case .parsed: return "calendar.badge.checkmark"
         case .pickDate: return "calendar.badge.plus"
-        case .clearReminder: return "bell.slash"
-        case .wakeNow: return "alarm"
-        case .snoozeAgain: return "moon.zzz"
+        case .clearReminder: return "tray.and.arrow.down"
+        case .snoozeAgain: return "bell.badge"
         case .someday: return "infinity"
         case .preset:
             switch id {
@@ -135,7 +134,11 @@ struct TimePickerView: View {
     }
 
     private var onlyIfNoReply: some View {
-        OnlyIfNoReplyRow(isOn: Binding(get: { model.onlyIfNoReply }, set: { model.onlyIfNoReply = $0 }))
+        // Why: Someday has no time to wait for, so the condition doesn't apply to it
+        let onSomeday = model.rows.indices.contains(model.cursor) && model.rows[model.cursor].kind == .someday
+        return OnlyIfNoReplyRow(isOn: Binding(get: { model.onlyIfNoReply && !onSomeday }, set: { model.onlyIfNoReply = $0 }),
+                                note: onSomeday ? TimePickerModel.onlyIfNoReplySomedayNote : nil)
+            .disabled(onSomeday)
     }
 }
 
@@ -199,12 +202,22 @@ struct TimePickerDatePick: View {
 
 struct OnlyIfNoReplyRow: View {
     @Binding var isOn: Bool
+    var note: String?
 
     var body: some View {
-        Toggle(TimePickerModel.onlyIfNoReplyLabel, isOn: $isOn)
-            .ohCheckboxToggleStyle()
-            .font(.system(size: NativeMetrics.Text.body))
-            .padding(.horizontal, OverlayMetrics.panelInsetX)
-            .frame(maxWidth: .infinity, minHeight: OverlayMetrics.rowHeight, alignment: .leading)
+        HStack(spacing: OverlayMetrics.rowSpacing) {
+            Toggle(TimePickerModel.onlyIfNoReplyLabel, isOn: $isOn)
+                .ohCheckboxToggleStyle()
+                .font(.system(size: NativeMetrics.Text.body))
+            Spacer(minLength: 0)
+            if let note {
+                Text(note)
+                    .font(.system(size: NativeMetrics.Text.secondary))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, OverlayMetrics.panelInsetX)
+        .frame(maxWidth: .infinity, minHeight: OverlayMetrics.rowHeight, alignment: .leading)
     }
 }

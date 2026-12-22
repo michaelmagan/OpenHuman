@@ -79,13 +79,13 @@ struct RenderSweepTests {
     }
 
     @Test(arguments: SweepTheme.builtIns)
-    func snoozedAndMuted(_ theme: SweepTheme) async throws {
+    func remindersAndMuted(_ theme: SweepTheme) async throws {
         let w = try await SweepWindow.make(SweepWindow.environment(), theme: theme)
         defer { w.close() }
-        w.router.go(to: .system(.snoozed))
-        try await until { w.router.list?.location == .system(.snoozed) && w.router.list?.state == .loaded }
+        w.router.go(to: .system(.reminders))
+        try await until { w.router.list?.location == .system(.reminders) && w.router.list?.state == .loaded }
         try await w.cursorAndHover(steps: 1, offset: 2)
-        try await sweepShoot(w.window, screen: "list-snoozed", theme: theme)
+        try await sweepShoot(w.window, screen: "list-reminders-small", theme: theme)
 
         w.router.go(to: .system(.inbox))
         try await until { w.router.list?.location == .system(.inbox) && w.router.list?.state == .loaded }

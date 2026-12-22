@@ -22,9 +22,9 @@ public enum HintContext: String, Hashable, Sendable, CaseIterable {
         let returnAction: ActionID = ActionCatalog.returnRepliesAll ? .replyAll : .reply
         let shiftReturnAction: ActionID = ActionCatalog.returnRepliesAll ? .reply : .replyAll
         switch self {
-        case .list: return [.markDone, .remind, .openThread, .commandPalette, .snooze, .toggleMute, .search]
+        case .list: return [.markDone, .remind, .openThread, .commandPalette, .toggleMute, .search]
         case .conversation:
-            return [.markDone, .remind, returnAction, .commandPalette, .snooze, .toggleMute, shiftReturnAction]
+            return [.markDone, .remind, returnAction, .commandPalette, .toggleMute, shiftReturnAction]
         case .composer: return [.send, .discardDraft, .attachFiles, .commandPalette]
         case .search: return [.openThread, .search, .commandPalette, .shortcutHelp]
         case .review: return [.commandPalette, .shortcutHelp]
