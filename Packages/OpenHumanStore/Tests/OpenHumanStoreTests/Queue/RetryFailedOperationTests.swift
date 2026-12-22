@@ -124,6 +124,49 @@ import Testing
         #expect(try f.op(label).status == .failed, "the failure stays for its notice")
     }
 
+    // Undo of a trash restores the exact earlier labels. An archived message was never in the Inbox, so a retried
+    // restore takes it out of Trash and leaves it archived
+    @Test func aRetriedRestoreOfAnArchivedMessageStaysArchived() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: ["UNREAD"])])
+        let trash = try f.store.apply(.trash([try f.ref("t1")]), origin: .app)
+        try f.drain()
+        let restore = try #require(try f.store.undo(trash, origin: .app))
+        let failure = try failed(f, restore)
+        #expect(try f.op(failure).kind == .untrash)
+
+        _ = try f.store.retryFailedOperation(failure, origin: .app)
+        try f.drain()
+        #expect(try f.server("m1") == ["UNREAD"])
+        #expect(try f.inbox().isEmpty, "the message stays archived")
+        #expect(try f.ops([.failed]).isEmpty)
+    }
+
+    // Untrash moves messages back to the Inbox with a labels op that follows it. When the untrash fails that op fails
+    // with it, and Retry on the untrash carries it, so the conversation comes back to the Inbox
+    @Test func aRetriedUntrashReturnsToTheInbox() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        _ = try f.store.apply(.trash(refs), origin: .app)
+        try f.drain()
+        let untrash = try f.store.apply(.untrash(refs), origin: .app)
+        #expect(untrash.operationIDs.count == 2)
+        let failure = try failed(f, untrash)
+        let follower = try f.op(untrash.operationIDs[1])
+        #expect(follower.status == .failed && follower.lastErrorCode == "dependency_failed")
+
+        let retry = try f.store.retryFailedOperation(failure, origin: .app)
+        #expect(try f.store.operation(follower.id) == nil, "the follower's failure is cleared with the retry")
+        try f.drain()
+        let back = try f.server("m1")
+        #expect(back.contains("INBOX") && !back.contains("TRASH"))
+        #expect(try f.inbox() == ["t1"])
+        #expect(try f.ops([.failed]).isEmpty)
+        _ = try f.store.undo(retry, origin: .app)
+        try f.drain()
+        #expect(try f.server("m1").contains("TRASH"), "undo puts it back in Trash")
+    }
+
     @Test func theFailedConversationsAreReadInOrderOnce() throws {
         let f = try MutationFixture()
         _ = try f.seed(3)

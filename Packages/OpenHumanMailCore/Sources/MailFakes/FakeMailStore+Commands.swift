@@ -450,6 +450,8 @@ extension FakeMailStore {
             guard s.failures.contains(where: { $0.id == id }), let op = s.operations[id], op.status == .failed else {
                 throw MailPortError.notFound("the change")
             }
+            // Why: the live store refuses label creation, name adds, drafts and sends; only triage changes run again
+            guard Self.retryableKinds.contains(op.kind) else { throw MailPortError.conflict("the change") }
             s.failures.removeAll { $0.id == id }
             let edits = op.edits.filter { s.messageIndex[$0.key] != nil }
             let ops = s.enqueue(op.kind, account: op.account, threads: op.threads, edits: edits).map { [$0] } ?? []
@@ -459,6 +461,9 @@ extension FakeMailStore {
         scheduleAcknowledgement(receipt.operations)
         return receipt.token
     }
+
+    static let retryableKinds: Set<String> = ["markDone", "moveToInbox", "trash", "untrash", "markRead", "markUnread",
+                                              "star", "unstar", "markSpam", "markNotSpam"]
 }
 
 extension State {

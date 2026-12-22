@@ -368,11 +368,25 @@ public final class ThreadActionHandler: ActionHandler {
             return
         }
         do {
-            try await undo.perform(Titles.done(command), threads: command.threads) {
+            let entry = try await undo.perform(Titles.done(command), threads: command.threads) {
                 try await commands.retryFailedOperation(failure.id)
             }
+            if entry.token.changesNothing {
+                environment?.notices.post(String(localized: "Nothing left to change"), style: .info,
+                                          duration: NoticeCenter.infoDuration)
+            }
+        } catch let error as MailPortError where Self.retryCannotSucceed(error) {
+            // Why: the failure was already retried or dismissed elsewhere, or cannot run again; Retry would fail alike
+            feedback.failed(Titles.failure(command))
         } catch {
             feedback.failed(Titles.failure(command)) { [weak self] in await self?.retry(failure, as: command) }
+        }
+    }
+
+    nonisolated static func retryCannotSucceed(_ error: MailPortError) -> Bool {
+        switch error {
+        case .notFound, .conflict: true
+        default: false
         }
     }
 

@@ -134,6 +134,29 @@ import Testing
         #expect(due)
     }
 
+    // A move the queue drops because its messages are gone from Gmail leaves nothing to move back, so the reply stays
+    // held, as when the conversation is deleted
+    @Test(arguments: [false, true])
+    func aMoveCancelledBecauseItsMessagesAreGoneKeepsTheReplyHeld(spam: Bool) throws {
+        let f = try MutationFixture()
+        let (refs, id) = try scheduledReply(f)
+        let before = try snapshot(f, id)
+        let op = try #require(try move(f, [refs[1]], spam: spam).operationIDs.first)
+        _ = try f.store.deleteMessages([GmailMessageID("m2")], account: f.account, historyID: HistoryID(50))
+        if try f.op(op).status == .pending {
+            _ = try f.store.failOperation(op, code: "target_gone", message: "cancelled")
+        }
+
+        let cancelled = try f.op(op)
+        #expect(cancelled.status == .cancelled && cancelled.lastErrorCode == "target_gone")
+        let row = try snapshot(f, id)
+        #expect(row.state == DraftState.failed.rawValue)
+        #expect(row.lastError == ScheduledSendHold.deletedReason)
+        #expect(row.sendAt == before.sendAt)
+        let due = try isDue(f, id)
+        #expect(!due)
+    }
+
     // Retry runs the refused trash again, which holds the reply again; undoing the retry releases it
     @Test func retryingARefusedTrashHoldsTheReplyAgain() throws {
         let f = try MutationFixture()

@@ -99,6 +99,36 @@ import Testing
         #expect(f.rows.contains { $0.id == target }, "the conversation stays in the Inbox for its reply")
     }
 
+    // A failure already retried or dismissed elsewhere is gone; another Retry would fail the same way
+    @Test func aRetryOfAFailureClearedElsewhereOffersNoRetry() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        let failure = try #require(await failures(f.store).first)
+        let command = try #require(FailedOperationNotices.command(for: failure))
+        try await f.store.dismissFailedOperation(failure.id)
+
+        await f.env.actions.threadActions?.retry(failure, as: command)
+        let message = Titles.failure(command)
+        #expect(f.env.notices.toasts.contains { $0.message == message && $0.actionTitle == nil })
+        #expect(!f.env.notices.toasts.contains { $0.message == message && $0.actionTitle == "Retry" })
+    }
+
+    @Test func aRetryWithNothingLeftToChangeSaysSo() async throws {
+        let f = ActionFixture(options: .init(remoteAck: .manual))
+        await f.loaded()
+        #expect(await f.run(.markDone))
+        f.store.failRemote(code: "server_503")
+        let failure = try #require(await failures(f.store).first)
+        let command = try #require(FailedOperationNotices.command(for: failure))
+        f.store.removeThreads(Set(failure.threads))
+
+        await f.env.actions.threadActions?.retry(failure, as: command)
+        #expect(f.env.notices.toasts.contains { $0.message == "Nothing left to change" })
+        #expect(await failures(f.store).isEmpty)
+    }
+
     @Test func dismissRemovesItFromTheList() async throws {
         let f = ActionFixture(options: .init(remoteAck: .manual))
         await f.loaded()
