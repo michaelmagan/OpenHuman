@@ -63,7 +63,7 @@ struct CalendarSettingsPage: View {
                         statusTone: problem == nil ? .secondary : .danger) {
                 HStack(spacing: theme.space3) {
                     if inbox.isBusy {
-                        ProgressView().controlSize(.small)
+                        ProgressView().zoomedControlSize(.small)
                         Button("Cancel") { model.cancel(inbox) }
                             .accessibilityIdentifier("settings.calendar.cancel")
                     } else if inbox.isConnected {
@@ -149,7 +149,7 @@ struct CalendarSettingsPage: View {
                                       set: { on in Task { await model.offerMoves.set(on) } }))
                 .accessibilityIdentifier("settings.calendar.offerMoves")
             SettingsRow("Working hours", labelsControl: true) {
-                HStack(spacing: 6) {
+                HStack(spacing: AppZoom.scaled(6)) {
                     hourMenu("Start", model.workdayStart, range: 0..<23)
                     Text("to")
                     hourMenu("End", model.workdayEnd, range: 1..<25)
@@ -161,7 +161,7 @@ struct CalendarSettingsPage: View {
                                                            set: { value in Task { await model.bufferMinutes.set(value) } })) {
                     ForEach([0, 5, 10, 15, 30, 60], id: \.self) { Text($0 == 0 ? "None" : "\($0) min").tag($0) }
                 }
-                .pickerStyle(.menu).labelsHidden().frame(width: 120)
+                .pickerStyle(.menu).labelsHidden().frame(width: AppZoom.scaled(120))
             }
             SettingsRow("Accepted times go on the calendar as", labelsControl: true) {
                 Picker("Accepted times", selection: Binding(get: { model.acceptedHoldKind.value },
@@ -169,7 +169,7 @@ struct CalendarSettingsPage: View {
                     Text("Tentative").tag(CalendarHoldKind.tentative)
                     Text("Busy").tag(CalendarHoldKind.busy)
                 }
-                .pickerStyle(.menu).labelsHidden().frame(width: 120)
+                .pickerStyle(.menu).labelsHidden().frame(width: AppZoom.scaled(120))
             }
             SettingsRow("Scheduling link", detail: CalendarSettingsModel.linkNote, labelsControl: true) {
                 TextField("https://", text: Binding(get: { model.schedulingLink.value ?? "" },
@@ -187,7 +187,7 @@ struct CalendarSettingsPage: View {
         Picker(title, selection: Binding(get: { setting.value }, set: { value in Task { await setting.set(value) } })) {
             ForEach(Array(range), id: \.self) { hour in Text(String(format: "%02d:00", hour)).tag(hour) }
         }
-        .pickerStyle(.menu).labelsHidden().frame(width: 90)
+        .pickerStyle(.menu).labelsHidden().frame(width: AppZoom.scaled(90))
     }
 
     private var timeZoneSection: some View {
@@ -235,7 +235,7 @@ struct CalendarSettingsPage: View {
         }
     }
 
-    static let zoneMenuWidth: CGFloat = 220
+    static var zoneMenuWidth: CGFloat { AppZoom.scaled(220) }
 
     private var connectionFootnote: String? {
         if model.canConnect { return CalendarSettingsModel.connectNote }

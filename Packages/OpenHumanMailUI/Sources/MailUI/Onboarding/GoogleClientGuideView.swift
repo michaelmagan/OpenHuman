@@ -117,7 +117,7 @@ struct GoogleClientGuideView: View {
                 GoogleClientGuide.copyAddress(of: link) { TextClipboard.copy($0) }
                 copiedLink = link.url
             }
-            .controlSize(.small)
+            .zoomedControlSize(.small)
             .accessibilityLabel("Copy link to \(link.label)")
         }
         .padding(.top, theme.space1)
@@ -160,7 +160,7 @@ struct GoogleClientGuideView: View {
                     Text(GoogleClientGuide.haveFileTitle).font(theme.typeBodyStrong.swiftUIFont)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .zoomedControlSize(.large)
                 .keyboardShortcut(.defaultAction)
                 .accessibilityHint("Opens a file picker to import the Google client file.")
             }
@@ -177,8 +177,8 @@ struct GoogleClientGuideView: View {
 }
 
 enum GoogleClientGuideMetrics {
-    static let column: CGFloat = 520
-    static let checkSize: CGFloat = 16
+    static var column: CGFloat { AppZoom.scaled(520) }
+    static var checkSize: CGFloat { AppZoom.scaled(16) }
 }
 
 @MainActor

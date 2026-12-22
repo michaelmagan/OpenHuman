@@ -14,7 +14,7 @@ struct AISendButton: View {
             ZStack {
                 Circle().fill((working || enabled ? theme.textSecondary : theme.bgRowSelected).color)
                 Image(systemName: working ? "stop.fill" : "arrow.up")
-                    .font(.system(size: working ? 8 : 11, weight: .bold))
+                    .font(.zoomedSystem(size: working ? 8 : 11, weight: .bold))
                     .foregroundStyle((working || enabled ? theme.bgElevated : theme.textTertiary).color)
             }
             .frame(width: AIComposerMetrics.sendButton, height: AIComposerMetrics.sendButton)
@@ -78,7 +78,7 @@ struct AIEditActions: View {
                             .fixedSize()
                             .padding(.horizontal, theme.space1)
                     }
-                    Rectangle().fill(theme.borderHairline.color).frame(width: theme.borderWidthHairline, height: 18)
+                    Rectangle().fill(theme.borderHairline.color).frame(width: theme.borderWidthHairline, height: AppZoom.scaled(18))
                         .accessibilityHidden(true)
                     thumb(up: true)
                     thumb(up: false)
@@ -108,7 +108,7 @@ struct AIEditActions: View {
             }
             .foregroundStyle((model.canApply ? theme.textPrimary : theme.textDisabled).color)
             .padding(.horizontal, theme.space3)
-            .frame(height: 24)
+            .frame(height: AppZoom.scaled(24))
             .background(RoundedRectangle(cornerRadius: theme.radiusSM, style: .continuous)
                 .fill(theme.bgRowSelected.color))
             .overlay(RoundedRectangle(cornerRadius: theme.radiusSM, style: .continuous)
@@ -148,7 +148,7 @@ struct AIEditActions: View {
         } label: {
             HStack(spacing: theme.space1) {
                 Text("Rewrite").font(theme.typeBody.swiftUIFont)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                Image(systemName: "chevron.down").font(.zoomedSystem(size: 9, weight: .semibold))
             }
             .foregroundStyle(theme.textSecondary.color)
         }
@@ -168,9 +168,9 @@ struct AIEditActions: View {
         let symbol = up ? (chosen ? "hand.thumbsup.fill" : "hand.thumbsup") : (chosen ? "hand.thumbsdown.fill" : "hand.thumbsdown")
         return Button { model.rate(up: up) } label: {
             Image(systemName: symbol)
-                .font(.system(size: 13))
+                .font(.zoomedSystem(size: 13))
                 .foregroundStyle((chosen ? theme.textPrimary : theme.textSecondary).color)
-                .frame(width: 24, height: 24)
+                .frame(width: AppZoom.scaled(24), height: AppZoom.scaled(24))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -193,7 +193,7 @@ private struct AITextAction: View {
                 .foregroundStyle((hovered ? theme.textPrimary : theme.textSecondary).color)
                 .lineLimit(1)
                 .padding(.horizontal, theme.space2)
-                .frame(height: 24)
+                .frame(height: AppZoom.scaled(24))
                 .background(RoundedRectangle(cornerRadius: theme.radiusSM)
                     .fill(hovered ? theme.bgRowHover.color : Color.clear))
                 .contentShape(Rectangle())
@@ -219,9 +219,9 @@ struct AIExamplesPopover: View {
                 Spacer(minLength: theme.space3)
                 Button(action: close) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.zoomedSystem(size: 11, weight: .semibold))
                         .foregroundStyle(theme.textTertiary.color)
-                        .frame(width: 20, height: 20)
+                        .frame(width: AppZoom.scaled(20), height: AppZoom.scaled(20))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

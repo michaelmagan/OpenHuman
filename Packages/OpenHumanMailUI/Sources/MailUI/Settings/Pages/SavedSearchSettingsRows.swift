@@ -20,7 +20,7 @@ struct SavedSearchSettingsRows: View {
                     SettingsRow("Rename saved search", detail: search.query) {
                         TextField("Name", text: $draft, prompt: Text("Name").settingsPrompt(theme))
                             .settingsTextField()
-                            .frame(width: 200)
+                            .frame(width: AppZoom.scaled(200))
                             .focused($nameFocused)
                             .onAppear { nameFocused = true }
                             .onSubmit { commit(search.id) }

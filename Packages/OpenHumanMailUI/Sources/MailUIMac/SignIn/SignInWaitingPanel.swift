@@ -13,12 +13,12 @@ public struct SignInWaitingPanel: View {
         self.model = model
     }
 
-    public static let width: CGFloat = 440
+    public static var width: CGFloat { AppZoom.scaled(440) }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: theme.space4) {
             HStack(alignment: .firstTextBaseline, spacing: theme.space3) {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
                 Text(model.title).themeFont(theme.typeHeadline).foregroundStyle(theme.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
             }

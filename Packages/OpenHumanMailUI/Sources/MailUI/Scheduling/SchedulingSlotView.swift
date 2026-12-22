@@ -151,7 +151,7 @@ public struct SchedulingOptionsPicker: View {
                 } label: {
                     HStack(spacing: theme.space3) {
                         Text("\(index + 1)").font(theme.typeMeta.swiftUIFont).foregroundStyle(theme.textTertiary.color)
-                            .frame(width: 14, alignment: .trailing)
+                            .frame(width: AppZoom.scaled(14), alignment: .trailing)
                         Text(assistant.title(of: option, in: thread)).font(theme.typeBody.swiftUIFont)
                             .foregroundStyle(theme.textPrimary.color).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)

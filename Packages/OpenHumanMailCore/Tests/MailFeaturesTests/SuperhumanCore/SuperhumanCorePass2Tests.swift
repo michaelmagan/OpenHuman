@@ -341,11 +341,18 @@ final class RecordingPrinter: ConversationPrinting {
         let f = ActionFixture()
         await f.loaded()
         let handler = try #require(f.registry.superhumanCore)
-        handler.zoom = ReaderPreferences(defaults: nil)
+        handler.zoom = AppZoom(defaults: nil)
         #expect(!f.registry.availability(.zoomReset, host: f.router).isEnabled, "already actual size")
         #expect(await f.run(.zoomIn))
-        #expect(handler.zoom.textZoom > 1)
+        #expect(handler.zoom.factor == 1.1)
+        #expect(await f.run(.zoomOut))
+        #expect(await f.run(.zoomOut))
+        #expect(handler.zoom.factor == 0.9)
         #expect(await f.run(.zoomReset))
-        #expect(handler.zoom.textZoom == 1)
+        #expect(handler.zoom.factor == 1)
+        for _ in 0..<10 { handler.zoom.zoomIn() }
+        #expect(!f.registry.availability(.zoomIn, host: f.router).isEnabled, "already at 200%")
+        for _ in 0..<10 { handler.zoom.zoomOut() }
+        #expect(!f.registry.availability(.zoomOut, host: f.router).isEnabled, "already at 80%")
     }
 }

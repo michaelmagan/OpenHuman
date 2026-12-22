@@ -46,8 +46,8 @@ struct ShortcutHelpView: View {
         .onAppear { focused = true }
     }
 
-    static let top: CGFloat = 64
-    static let columnSpacing: CGFloat = 24
+    static var top: CGFloat { AppZoom.scaled(64) }
+    static var columnSpacing: CGFloat { AppZoom.scaled(24) }
     static let lineSpacing: CGFloat = 4
 
     private func lineView(_ line: ShortcutLine) -> some View {

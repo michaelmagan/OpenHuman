@@ -77,7 +77,7 @@ private struct DownloadRow: View {
                         statusTone: .warning) {
                 HStack(spacing: theme.space3) {
                     if let progress = model.progress {
-                        ProgressView(value: progress).frame(width: 120)
+                        ProgressView(value: progress).frame(width: AppZoom.scaled(120))
                     }
                     if model.isDownloading {
                         Button("Stop") { Task { await model.cancel() } }

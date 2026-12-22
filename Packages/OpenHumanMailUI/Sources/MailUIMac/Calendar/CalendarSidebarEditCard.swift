@@ -32,7 +32,7 @@ struct CalendarSidebarEditOverlay: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 .transition(reduceMotion ? AnyTransition.opacity
-                                         : AnyTransition.offset(y: -8).combined(with: .opacity))
+                                         : AnyTransition.offset(y: AppZoom.scaled(-8)).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? .easeOut(duration: 0.12) : .smooth(duration: 0.24), value: window.sidebarCard != nil)
@@ -76,7 +76,7 @@ struct CalendarSidebarEditCard: View {
     private var header: some View {
         HStack(spacing: theme.space3) {
             Circle().fill(CalendarDayView.calendarColor(window.colorIndex(for: card.event), theme: theme))
-                .frame(width: 10, height: 10)
+                .frame(width: AppZoom.scaled(10), height: AppZoom.scaled(10))
                 .accessibilityHidden(true)
             Text("Edit event")
                 .themeFont(theme.typeLabel).foregroundStyle(theme.textSecondary.color)
@@ -84,8 +84,8 @@ struct CalendarSidebarEditCard: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: theme.space2)
             Button { window.cancelSidebarEdit() } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
+                Image(systemName: "xmark").font(.zoomedSystem(size: 11, weight: .semibold))
+                    .frame(width: AppZoom.scaled(22), height: AppZoom.scaled(22))
                     .background(Circle().fill(theme.textPrimary.color.opacity(CalendarFormMetrics.sectionFillOpacity * 2)))
                     .contentShape(Circle())
             }

@@ -54,7 +54,7 @@ struct LabelPickerView: View {
         .task { focused = true }
     }
 
-    static let emptyHeight: CGFloat = 64
+    static var emptyHeight: CGFloat { AppZoom.scaled(64) }
 
     static func emptyText(query: String) -> String {
         let typed = query.trimmingCharacters(in: .whitespaces)

@@ -182,7 +182,7 @@ final class InlineComposerLayout {
 }
 
 enum ComposerRevealMetrics {
-    static let margin: CGFloat = 12
+    static var margin: CGFloat { AppZoom.scaled(12) }
 }
 
 struct InlineComposerRoot: View {

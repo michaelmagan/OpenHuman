@@ -7,15 +7,22 @@ extension ComposerTextView {
         imageOverlay.frame = bounds
         addSubview(imageOverlay)
         imageOverlay.onPreset = { [weak self] size in self?.applyImageSize(size) }
+        // The overlay measures the picture as drawn; the draft stores it at actual size, so the zoom is taken out
         imageOverlay.onResize = { [weak self] size in
-            guard let self, let index = self.selectedImageIndex else { return }
-            self.resizeImage(at: index, to: size)
+            guard let self, let index = self.selectedImageIndex, let attachment = self.imageAttachment(at: index) else {
+                return
+            }
+            let zoom = self.bridge.imageZoom
+            self.resizeImage(at: index, to: InlineImageSizing.resized(attachment.size, toWidth: size.width / zoom,
+                                                                     column: self.imageColumn))
         }
         imageOverlay.resizedSize = { [weak self] width in
             guard let self, let index = self.selectedImageIndex, let attachment = self.imageAttachment(at: index) else {
                 return .zero
             }
-            return InlineImageSizing.resized(attachment.size, toWidth: width, column: self.imageColumn)
+            let zoom = self.bridge.imageZoom
+            let stored = InlineImageSizing.resized(attachment.size, toWidth: width / zoom, column: self.imageColumn)
+            return CGSize(width: stored.width * zoom, height: stored.height * zoom)
         }
         imageOverlay.onLeave = { [weak self] in
             guard let self else { return }
@@ -23,12 +30,13 @@ extension ComposerTextView {
         }
     }
 
-    // The width presets are measured against, after the reader's own cap
+    // The width presets are measured against, after the reader's own cap, at actual size: what a picture of that
+    // preset stores whatever the zoom
     var imageColumn: CGFloat {
         let padding = textContainer?.lineFragmentPadding ?? 0
         let container = textContainer?.size.width ?? 0
         let shown = bounds.width - textContainerInset.width * 2
-        return InlineImageSizing.column((min(container, shown) - padding * 2) * bridge.maxImageFraction)
+        return InlineImageSizing.column((min(container, shown) - padding * 2) * bridge.maxImageFraction / bridge.imageZoom)
     }
 
     func sizingNewImages(_ document: RichTextDocument) -> RichTextDocument {

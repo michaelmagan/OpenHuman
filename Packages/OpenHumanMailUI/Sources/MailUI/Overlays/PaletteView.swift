@@ -78,7 +78,7 @@ struct PaletteView: View {
         }
     }
 
-    static let emptyResultHeight: CGFloat = 120
+    static var emptyResultHeight: CGFloat { AppZoom.scaled(120) }
 
     static func listHeight(_ sections: PaletteSections) -> CGFloat {
         let content = CGFloat(sections.rows.count) * OverlayMetrics.paletteRowHeight

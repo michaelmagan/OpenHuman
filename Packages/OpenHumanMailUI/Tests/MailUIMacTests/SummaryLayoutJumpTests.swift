@@ -122,7 +122,7 @@ final class GatedSummaryProvider: AIProvider, Sendable {
             if thread != nil { break }
         }
         let controller = ReaderViewController(theme: .light, webKit: TestWebKit.noNetwork,
-                                              preferences: ReaderPreferences(defaults: nil))
+                                              zoom: AppZoom(defaults: nil))
         let host = StubHost(router)
         controller.host = host
         let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 1200, height: 900),

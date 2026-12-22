@@ -58,7 +58,7 @@ struct CalendarMonthView: View {
                         .themeFont(theme.typeMeta)
                         .foregroundStyle((cell.isToday ? theme.accentOnFill
                                           : cell.isInMonth ? theme.textPrimary : theme.textTertiary).color)
-                        .frame(minWidth: 22, minHeight: 22)
+                        .frame(minWidth: AppZoom.scaled(22), minHeight: AppZoom.scaled(22))
                         .background { if cell.isToday { Circle().fill(theme.accentFill.color) } }
                         .contentShape(Rectangle())
                 }
@@ -102,7 +102,7 @@ struct CalendarMonthView: View {
         let declined = event.drawnAttendance == .declined
         return HStack(spacing: theme.space1) {
             if !filled {
-                Circle().fill(colors.bar.color).frame(width: 6, height: 6)
+                Circle().fill(colors.bar.color).frame(width: AppZoom.scaled(6), height: AppZoom.scaled(6))
                 Text(event.start.formatted(Date.FormatStyle(date: .omitted, time: .shortened, timeZone: model.timeZone)))
                     .themeFont(theme.typeCaption).fontWeight(.regular)
                     .foregroundStyle((selected ? colors.text : theme.textTertiary).color)
@@ -115,7 +115,7 @@ struct CalendarMonthView: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, theme.space1 + 1)
-        .frame(height: 18)
+        .frame(height: AppZoom.scaled(18))
         .background(RoundedRectangle(cornerRadius: CalendarTimeGridView.blockRadius, style: .continuous)
             .fill(filled || selected ? colors.fill.color : Color.clear))
         .contentShape(Rectangle())

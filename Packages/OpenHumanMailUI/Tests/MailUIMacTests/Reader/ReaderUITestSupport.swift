@@ -131,7 +131,7 @@ struct ReaderHarness {
         router.start()
         // A window reads a conversation only through its active account, so the reader is never bound before one
         try await until { router.active != nil }
-        let controller = ReaderViewController(theme: theme, webKit: webKit, preferences: ReaderPreferences(defaults: nil))
+        let controller = ReaderViewController(theme: theme, webKit: webKit, zoom: AppZoom(defaults: nil))
         let host = StubHost(router)
         controller.host = host
         controller.openInBrowser = { _, _ in Issue.record("opened a browser") }

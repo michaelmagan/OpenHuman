@@ -1,9 +1,10 @@
 import CoreGraphics
+import MailFeatures
 import MailTheme
 import SwiftUI
 
 public enum SelectCheckbox {
-    public static let side: CGFloat = 14
+    public static var side: CGFloat { AppZoom.scaled(14) }
     public static let lineWidth: CGFloat = 1.5
 
     public static func cornerRadius(_ theme: ThemeTokens, side: CGFloat = SelectCheckbox.side) -> CGFloat {

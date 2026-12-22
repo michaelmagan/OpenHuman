@@ -100,19 +100,22 @@ import Testing
 
 @MainActor
 @Suite struct ThreadListZoomTests {
-    @Test func theRowsTypeAndHeightScaleAndOnlyThem() {
+    @Test func theAppZoomScalesTheRowsTypeSpacingAndHeight() {
         let base = ThemeTokens.light
-        #expect(base.listZoomed(1) == base)
-        let big = base.listZoomed(1.5)
+        #expect(base.zoomed(1) == base)
+        let big = base.zoomed(1.5)
         #expect(big.typeBody.size == (base.typeBody.size * 1.5 * 2).rounded() / 2)
         #expect(big.typeBody.lineHeight == (base.typeBody.lineHeight * 1.5).rounded())
         #expect(big.rowHeight == (base.rowHeight * 1.5).rounded())
-        #expect(big.textPrimary == base.textPrimary && big.space3 == base.space3, "colours and spacing unchanged")
-        #expect(big.typeReader == base.typeReader, "the reader zooms its own way")
+        #expect(big.space3 == (base.space3 * 1.5 * 2).rounded() / 2, "spacing follows the zoom")
+        #expect(big.component.toolbar.height == (base.component.toolbar.height * 1.5).rounded())
+        #expect(big.textPrimary == base.textPrimary && big.borderWidthHairline == base.borderWidthHairline,
+                "colours and hairlines do not")
+        #expect(big.component.window == base.component.window, "a zoom never resizes the window")
     }
 
-    @Test func theListFollowsTheUIZoomWithoutAReload() async throws {
-        let zoom = ReaderPreferences(defaults: nil)
+    @Test func theListFollowsTheAppZoomWithoutAReload() async throws {
+        let zoom = AppZoom(defaults: nil)
         let controller = ThreadListViewController(theme: .light, zoom: zoom)
         _ = controller.view
         let base = controller.tableView.rowHeight
@@ -121,7 +124,7 @@ import Testing
         zoom.zoomIn()
         try await until { controller.tableView.rowHeight == CGFloat((ThemeTokens.light.rowHeight * 1.25).rounded()) }
         #expect(controller.theme == .light, "the theme as given; the rows draw it zoomed")
-        zoom.resetZoom()
+        zoom.reset()
         try await until { controller.tableView.rowHeight == base }
     }
 }

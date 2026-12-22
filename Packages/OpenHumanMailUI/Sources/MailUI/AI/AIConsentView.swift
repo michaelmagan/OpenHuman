@@ -46,7 +46,7 @@ public struct AIConsentView: View {
                                 .foregroundStyle(theme.textPrimary.color)
                         }
                         .toggleStyle(.switch)
-                        .controlSize(.mini)
+                        .zoomedControlSize(.mini)
                     }
                 }
                 .padding(.vertical, theme.space2)

@@ -166,33 +166,6 @@ struct ReaderPureTests {
         #expect(ReaderLinkAction.openInBrowser(URL(string: "https://example.com")!).follow(with: router) == nil)
     }
 
-    @Test func zoomStepsAndPersistence() throws {
-        let defaults = ScopedDefaults("dev.openhuman.mail.tests")
-        defer { defaults.cleanup() }
-        let preferences = ReaderPreferences(defaults: defaults)
-        #expect(preferences.textZoom == 1)
-        preferences.zoomIn()
-        preferences.zoomIn()
-        #expect(preferences.textZoom == 1.25)
-        #expect(ReaderPreferences(defaults: defaults).textZoom == 1.25, "kept across launches")
-        for _ in 0..<10 { preferences.zoomIn() }
-        #expect(preferences.textZoom == 1.5 && !preferences.canZoomIn && preferences.zoomPercent == "150%")
-        for _ in 0..<10 { preferences.zoomOut() }
-        #expect(preferences.textZoom == 0.9 && !preferences.canZoomOut && preferences.zoomPercent == "90%")
-        preferences.resetZoom()
-        #expect(preferences.textZoom == 1)
-        preferences.setZoom(1.25)
-        #expect(preferences.textZoom == 1.25)
-        preferences.setZoom(1.3)
-        #expect(preferences.textZoom == 1.25, "only a step")
-        defaults.set(7.0, forKey: ReaderPreferences.zoomKey)
-        #expect(ReaderPreferences(defaults: defaults).textZoom == 1, "an unknown stored value is ignored")
-        defaults.set(2.0, forKey: ReaderPreferences.zoomKey)
-        #expect(ReaderPreferences(defaults: defaults).textZoom == 1.5, "an earlier build's 200% reads as 150%")
-        defaults.set(0.8, forKey: ReaderPreferences.zoomKey)
-        #expect(ReaderPreferences(defaults: defaults).textZoom == 0.9, "and 80% as 90%")
-    }
-
     @Test func renderQueueCachesByTheFullKey() async {
         let queue = RenderQueue()
         let key = ReaderFixtures.message(5)

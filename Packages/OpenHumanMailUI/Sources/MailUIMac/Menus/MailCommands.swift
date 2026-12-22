@@ -87,8 +87,14 @@ public struct MailCommands: Commands {
 
     public static func keyboardShortcut(for descriptor: ActionDescriptor) -> KeyboardShortcut? {
         guard let binding = descriptor.menuKeyEquivalent, case .character = binding.chords[0].key else { return nil }
+        if descriptor.id == .zoomIn, binding == zoomInKeys { return zoomInMenuShortcut }
         return binding.keyboardShortcut
     }
+
+    /// Zoom In answers ⌘= through the key router and the zoom key monitor; its menu item shows ⌘+, as in other Mac
+    /// apps, so ⇧⌘= reaches it from any window. In a draft, ⇧⌘= still moves a date first when the caret is on one.
+    static var zoomInKeys: KeyBinding { .chord("=", .command) }
+    static var zoomInMenuShortcut: KeyboardShortcut { KeyboardShortcut("+", modifiers: .command) }
 
     /// The symbol a menu item shows beside its title: the conversation's actions, where the toolbar shows the same
     /// symbol. Text only where menu images are not available.

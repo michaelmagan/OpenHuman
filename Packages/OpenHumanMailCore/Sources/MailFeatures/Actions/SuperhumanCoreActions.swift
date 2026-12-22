@@ -13,7 +13,7 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
     private(set) weak var environment: AppEnvironment?
     let feedback: ActionFeedback
     public weak var printer: (any ConversationPrinting)?
-    public var zoom: ReaderPreferences = .shared
+    public var zoom: AppZoom = .shared
     static let maxSplitName = 40
 
     init(environment: AppEnvironment, feedback: ActionFeedback) {
@@ -36,11 +36,11 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
         case .printConversation:
             return printer == nil ? .hidden : .enabled
         case .zoomIn:
-            return zoom.canZoomIn ? .enabled : .disabled(.other("The text is at its largest size"))
+            return zoom.canZoomIn ? .enabled : .disabled(.other("Mail is at its largest size"))
         case .zoomOut:
-            return zoom.canZoomOut ? .enabled : .disabled(.other("The text is at its smallest size"))
+            return zoom.canZoomOut ? .enabled : .disabled(.other("Mail is at its smallest size"))
         case .zoomReset:
-            return zoom.textZoom == 1 ? .disabled(.other("The text is at its actual size")) : .enabled
+            return zoom.isActualSize ? .disabled(.other("Mail is at its actual size")) : .enabled
         case .addToSplit:
             guard let environment, context.account != nil, environment.actions.presenter?.canPresent(.palette) == true,
                   !environment.actions.palette.isOpen else { return .hidden }
@@ -72,7 +72,7 @@ public final class SuperhumanCoreActionHandler: ActionHandler {
             zoom.zoomOut()
             return .done
         case .zoomReset:
-            zoom.resetZoom()
+            zoom.reset()
             return .done
         case .toggleContextSidebar:
             guard let model = contextSidebar else { return .notHandled }

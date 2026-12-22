@@ -28,10 +28,10 @@ struct CalendarPopoverPlacement: Equatable {
     var arrow: ArrowEdge?
     var arrowY: CGFloat = 0
 
-    static let cornerRadius: CGFloat = NativeMetrics.Overlay.cornerRadius
-    static let arrowSize: CGFloat = 9
-    static let gap: CGFloat = 3
-    static let topLead: CGFloat = 28
+    static var cornerRadius: CGFloat { NativeMetrics.Overlay.cornerRadius }
+    static var arrowSize: CGFloat { AppZoom.scaled(9) }
+    static var gap: CGFloat { AppZoom.scaled(3) }
+    static var topLead: CGFloat { AppZoom.scaled(28) }
 
     // Beside the event when one side has room for the whole card, the right side first; otherwise pinned to the edge
     // away from the event, without an arrow. The card's top stays near the event's top, so a card that grows while

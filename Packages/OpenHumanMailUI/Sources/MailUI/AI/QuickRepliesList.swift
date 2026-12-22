@@ -26,7 +26,7 @@ struct QuickRepliesList: View {
             case .loading, .idle:
                 HStack(spacing: theme.space3) {
                     ForEach(0..<3, id: \.self) { _ in
-                        Capsule().fill(theme.bgSunken.color).frame(width: 96, height: theme.component.chipAI.height)
+                        Capsule().fill(theme.bgSunken.color).frame(width: AppZoom.scaled(96), height: theme.component.chipAI.height)
                     }
                     Text("Thinking…").font(theme.typeCaption.swiftUIFont).foregroundStyle(theme.textTertiary.color)
                 }

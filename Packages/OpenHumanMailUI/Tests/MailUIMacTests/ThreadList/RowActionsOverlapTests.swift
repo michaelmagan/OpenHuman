@@ -31,7 +31,7 @@ struct RowActionsOverlapTests {
                                                   appearance: darkThemeIDs.contains(themeID) ? .dark : .light,
                                                   preferences: ThemePreferences(density: density)).tokens
         tokens.density = density
-        return tokens.listZoomed(zoom)
+        return tokens.zoomed(zoom)
     }
 
     enum Content: CaseIterable {
@@ -328,10 +328,22 @@ struct RowActionsOverlapTests {
         #expect(comfortable.plateRadius == 6 && comfortable.plateInsetX == 8 && comfortable.plateInsetY == 1)
         #expect(comfortable.hoverTarget == 28)
         #expect(ThreadRowView.columns(width: 1000).sender == 40...260)
+        // The whole app zooms, so the columns grow with the type. The checkbox gutter, glyphs and gaps that are not
+        // theme tokens follow the shared zoom, which is at actual size here.
         let zoomed = ThreadRowStyle(theme: Self.tokens(light, density: .comfortable, zoom: 1.5))
-        var columnsOnly = zoomed.metrics
-        columnsOnly.dotCenterX = comfortable.metrics.dotCenterX
-        #expect(zoomed.bodyFont.pointSize == 22.5 && columnsOnly == comfortable.metrics)
+        #expect(zoomed.bodyFont.pointSize == 22.5)
+        let (z, c) = (zoomed.metrics, comfortable.metrics)
+        let scaledPairs: [(String, CGFloat, CGFloat)] = [
+            ("leading", z.leading, c.leading), ("trailing", z.trailing, c.trailing), ("senderGap", z.senderGap, c.senderGap),
+            ("columnGap", z.columnGap, c.columnGap), ("senderMin", z.senderMin, c.senderMin),
+            ("senderMax", z.senderMax, c.senderMax), ("indicatorWidth", z.indicatorWidth, c.indicatorWidth),
+            ("dateWidth", z.dateWidth, c.dateWidth),
+        ]
+        for (name, zoomedValue, actual) in scaledPairs {
+            #expect(abs(zoomedValue - actual * 1.5) <= 1, "\(name) grows with the zoom")
+        }
+        #expect(z.senderPct == c.senderPct)
+        #expect(z.dotCenterX == c.dotCenterX && z.indicatorSize == c.indicatorSize && z.buttonGlyph == c.buttonGlyph)
         #expect(zoomed.metrics.dotCenterX - zoomed.plateInsetX == comfortable.metrics.dotCenterX - comfortable.plateInsetX,
                 "the box keeps its place on the zoomed plate")
         let header = ThreadGroupHeaderView(style: comfortable)

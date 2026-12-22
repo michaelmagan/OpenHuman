@@ -72,9 +72,9 @@ final class AttachmentStripView: NSView {
 
     override func layout() {
         super.layout()
-        let tileSize = CGSize(width: 220, height: 52)
+        let tileSize = CGSize(width: AppZoom.scaled(220), height: AppZoom.scaled(52))
         let gap = theme.space3
-        let top: CGFloat = 20 + theme.space3
+        let top: CGFloat = AppZoom.scaled(20) + theme.space3
         var x: CGFloat = 0
         var y: CGFloat = top
         for tile in tiles {
@@ -85,7 +85,7 @@ final class AttachmentStripView: NSView {
             tile.frame = CGRect(origin: CGPoint(x: x, y: y), size: tileSize)
             x += tileSize.width + gap
         }
-        let height = tiles.isEmpty ? 20 : y + tileSize.height
+        let height = tiles.isEmpty ? AppZoom.scaled(20) : y + tileSize.height
         if heightConstraint.constant != height {
             heightConstraint.constant = height
             superview?.needsLayout = true

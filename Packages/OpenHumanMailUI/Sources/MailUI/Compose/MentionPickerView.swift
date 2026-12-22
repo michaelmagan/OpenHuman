@@ -7,8 +7,8 @@ struct MentionPickerView: View {
     let picker: MentionPickerModel
     @Environment(\.theme) private var theme
 
-    static let rowHeight: CGFloat = 32
-    static let width: CGFloat = 460
+    static var rowHeight: CGFloat { AppZoom.scaled(32) }
+    static var width: CGFloat { AppZoom.scaled(460) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {

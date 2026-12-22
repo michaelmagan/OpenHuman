@@ -70,14 +70,14 @@ public struct FormatBarView: View {
 }
 
 public enum FormatBarMetrics {
-    public static let height: CGFloat = 32
-    static let button: CGFloat = 28
-    static let spacing: CGFloat = 2
-    static let separatorHeight: CGFloat = 16
-    static let floatingPadding: CGFloat = 8
-    static let inlinePadding: CGFloat = 4
-    static let plateRadius: CGFloat = 7
-    static let glyph: CGFloat = 13
+    public static var height: CGFloat { AppZoom.scaled(32) }
+    static var button: CGFloat { AppZoom.scaled(28) }
+    static var spacing: CGFloat { AppZoom.scaled(2) }
+    static var separatorHeight: CGFloat { AppZoom.scaled(16) }
+    static var floatingPadding: CGFloat { AppZoom.scaled(8) }
+    static var inlinePadding: CGFloat { AppZoom.scaled(4) }
+    static var plateRadius: CGFloat { AppZoom.scaled(7) }
+    static var glyph: CGFloat { AppZoom.scaled(13) }
 }
 
 struct FormatButtonStyle: ButtonStyle {

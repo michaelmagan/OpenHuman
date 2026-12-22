@@ -29,7 +29,7 @@ struct ShortcutsSettingsPage: View {
             Section {
                 HStack(spacing: theme.space4) {
                     TextField("Search shortcuts", text: $model.searchText, prompt: Text("Search shortcuts").settingsPrompt(theme))
-                        .settingsTextField().frame(maxWidth: 320)
+                        .settingsTextField().frame(maxWidth: AppZoom.scaled(320))
                     Spacer(minLength: 0)
                     Button("Print cheat sheet") { printText(model.cheatSheetText) }
                 }

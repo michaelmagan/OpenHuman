@@ -23,13 +23,13 @@ public struct DevFeedbackSheet: View {
                 form
             }
         }
-        .padding(20)
-        .frame(width: 560)
+        .padding(AppZoom.scaled(20))
+        .frame(width: AppZoom.scaled(560))
     }
 
     private var form: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: "Give feedback").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: AppZoom.scaled(14)) {
+            Text(verbatim: "Give feedback").font(.zoomed(.title2).weight(.semibold))
             Picker("Category", selection: $model.category) {
                 ForEach(DevFeedbackCategory.allCases, id: \.self) { Text(verbatim: $0.title).tag($0) }
             }
@@ -37,20 +37,20 @@ public struct DevFeedbackSheet: View {
             .labelsHidden()
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $model.text)
-                    .font(.body)
-                    .frame(minHeight: 120, maxHeight: 220)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                    .font(.zoomed(.body))
+                    .frame(minHeight: AppZoom.scaled(120), maxHeight: AppZoom.scaled(220))
+                    .overlay(RoundedRectangle(cornerRadius: AppZoom.scaled(6)).stroke(Color.secondary.opacity(0.3)))
                     .accessibilityLabel("What happened")
                 if model.text.isEmpty {
                     Text(verbatim: "What happened? What did you expect?")
                         .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, AppZoom.scaled(6))
+                        .padding(.vertical, AppZoom.scaled(2))
                         .allowsHitTesting(false)
                 }
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: "Attach").font(.headline)
+            VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
+                Text(verbatim: "Attach").font(.zoomed(.headline))
                 Toggle("App state snapshot (ids, counts, sync state; no email content)", isOn: $model.includeSnapshot)
                 Toggle("Logs from the last 10 minutes (scrubbed; no email content)", isOn: $model.includeLogs)
                 Toggle(isOn: $model.includeThreadContent) {
@@ -67,10 +67,10 @@ public struct DevFeedbackSheet: View {
             .devCheckbox()
             Text(verbatim: model.pendingAnswerCount == 1 ? "1 checklist answer will be included."
                  : "\(model.pendingAnswerCount) checklist answers will be included.")
-                .font(.caption)
+                .font(.zoomed(.caption))
                 .foregroundStyle(.secondary)
             if case .failed(let message) = model.state {
-                Text(verbatim: message).font(.caption).foregroundStyle(.red)
+                Text(verbatim: message).font(.zoomed(.caption)).foregroundStyle(.red)
             }
             HStack {
                 if let onSendToDevice { Button("Send to Another Device…", action: onSendToDevice) }
@@ -86,32 +86,32 @@ public struct DevFeedbackSheet: View {
     }
 
     private func contentLabel(_ title: String, unavailable: String?) -> some View {
-        HStack(spacing: 6) {
+        HStack(spacing: AppZoom.scaled(6)) {
             Text(verbatim: title)
             Text(verbatim: "contains email content")
-                .font(.caption.weight(.semibold))
+                .font(.zoomed(.caption).weight(.semibold))
                 .foregroundStyle(.orange)
             if let unavailable {
-                Text(verbatim: "(\(unavailable))").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: "(\(unavailable))").font(.zoomed(.caption)).foregroundStyle(.secondary)
             }
         }
     }
 
     private func savedView(_ saved: DevFeedbackModel.Saved) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(verbatim: "Feedback saved").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: AppZoom.scaled(14)) {
+            Text(verbatim: "Feedback saved").font(.zoomed(.title2).weight(.semibold))
             Text(verbatim: saved.bundlePath)
-                .font(.caption.monospaced())
+                .font(.zoomed(.caption).monospaced())
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
             if saved.answersIncluded > 0 {
                 Text(verbatim: "Includes \(saved.answersIncluded) checklist answer\(saved.answersIncluded == 1 ? "" : "s").")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.zoomed(.caption)).foregroundStyle(.secondary)
             }
             command("On this Mac (send to your other device):", saved.sendCommand)
             if saved.needsTarget {
                 Text(verbatim: "Replace \(DevFeedbackCommands.targetPlaceholder) with the other device's Tailscale name, or set it in Settings › Advanced.")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.zoomed(.caption)).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
             command("On the other device (receive):", saved.receiveCommand)
@@ -124,18 +124,18 @@ public struct DevFeedbackSheet: View {
     }
 
     private func command(_ title: String, _ text: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: title).font(.headline)
+        VStack(alignment: .leading, spacing: AppZoom.scaled(4)) {
+            Text(verbatim: title).font(.zoomed(.headline))
             HStack(alignment: .top) {
                 Text(verbatim: text)
-                    .font(.callout.monospaced())
+                    .font(.zoomed(.callout).monospaced())
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Copy") { copy(text) }
             }
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.1)))
+            .padding(AppZoom.scaled(8))
+            .background(RoundedRectangle(cornerRadius: AppZoom.scaled(6)).fill(Color.secondary.opacity(0.1)))
         }
     }
 }

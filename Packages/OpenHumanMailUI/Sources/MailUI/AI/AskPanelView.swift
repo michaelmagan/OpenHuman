@@ -3,19 +3,19 @@ import MailTheme
 import SwiftUI
 
 enum AskPanelMetrics {
-    static let width: CGFloat = 640
-    static let top: CGFloat = 96
-    static let maxHeight: CGFloat = 560
-    static let verticalMargin: CGFloat = 192
-    static let answerMaxHeight: CGFloat = 240
-    static let inputHeight: CGFloat = 52
-    static let planLineHeight: CGFloat = 28
-    static let groupHeight: CGFloat = 28
-    static let rowHeight: CGFloat = 36
-    static let exampleRowHeight: CGFloat = 32
-    static let footerHeight: CGFloat = 32
-    static let chipHeight: CGFloat = 22
-    static let chipMaxWidth: CGFloat = 220
+    static var width: CGFloat { AppZoom.scaled(640) }
+    static var top: CGFloat { AppZoom.scaled(96) }
+    static var maxHeight: CGFloat { AppZoom.scaled(560) }
+    static var verticalMargin: CGFloat { AppZoom.scaled(192) }
+    static var answerMaxHeight: CGFloat { AppZoom.scaled(240) }
+    static var inputHeight: CGFloat { AppZoom.scaled(52) }
+    static var planLineHeight: CGFloat { AppZoom.scaled(28) }
+    static var groupHeight: CGFloat { AppZoom.scaled(28) }
+    static var rowHeight: CGFloat { AppZoom.scaled(36) }
+    static var exampleRowHeight: CGFloat { AppZoom.scaled(32) }
+    static var footerHeight: CGFloat { AppZoom.scaled(32) }
+    static var chipHeight: CGFloat { AppZoom.scaled(22) }
+    static var chipMaxWidth: CGFloat { AppZoom.scaled(220) }
     static let rowsMaxHeight: CGFloat = 7 * rowHeight + 2 * groupHeight
 }
 
@@ -132,7 +132,7 @@ public struct AskPanelView: View {
         }
         .menuStyle(.button)
         .buttonStyle(.bordered)
-        .controlSize(.small)
+        .zoomedControlSize(.small)
         .fixedSize()
         .accessibilityLabel(String(localized: "Scope: \(model.scopeTitle)"))
         .accessibilityHint(String(localized: "Tab changes it"))

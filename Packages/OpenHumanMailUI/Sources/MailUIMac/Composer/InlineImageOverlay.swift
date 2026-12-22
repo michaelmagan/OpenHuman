@@ -1,4 +1,5 @@
 import AppKit
+import MailFeatures
 import MailModel
 import MailRender
 
@@ -8,8 +9,8 @@ import MailRender
 final class InlineImageOverlay: NSView {
     enum Corner: CaseIterable { case topLeft, topRight, bottomLeft, bottomRight }
 
-    static let handleSize: CGFloat = 8
-    static let inset: CGFloat = 6
+    static var handleSize: CGFloat { AppZoom.scaled(8) }
+    static var inset: CGFloat { AppZoom.scaled(6) }
 
     let control = ImageSizeControl()
     private let pill = NSVisualEffectView()

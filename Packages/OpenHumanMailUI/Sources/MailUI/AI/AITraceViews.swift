@@ -92,7 +92,7 @@ struct AITraceTextBlock: View {
 }
 
 enum AITraceMetrics {
-    static let expandedHeight: CGFloat = 360
+    static var expandedHeight: CGFloat { AppZoom.scaled(360) }
 }
 
 public struct AITraceDetailView: View {
@@ -195,9 +195,9 @@ struct AIPopoverRowButton: View {
         Button(action: action) {
             HStack(spacing: theme.space3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 12))
+                    .font(.zoomedSystem(size: 12))
                     .foregroundStyle(theme.textSecondary.color)
-                    .frame(width: 16)
+                    .frame(width: AppZoom.scaled(16))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: title).themeFont(theme.typeBody).foregroundStyle(theme.textPrimary.color)
                     if let detail {
@@ -206,7 +206,7 @@ struct AIPopoverRowButton: View {
                 }
                 Spacer(minLength: theme.space2)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.zoomedSystem(size: 10, weight: .semibold))
                     .foregroundStyle(theme.textTertiary.color)
             }
             .padding(.horizontal, theme.space2)
@@ -223,8 +223,8 @@ struct AIPopoverRowButton: View {
 }
 
 enum AIPopoverMetrics {
-    static let width: CGFloat = 380
-    static let maxHeight: CGFloat = 520
+    static var width: CGFloat { AppZoom.scaled(380) }
+    static var maxHeight: CGFloat { AppZoom.scaled(520) }
 }
 
 @MainActor
@@ -273,7 +273,7 @@ public struct AIWhyThisPopover: View {
                     .foregroundStyle(theme.textSecondary.color)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             }
         }
         .task(id: traceID) { await load() }
@@ -307,10 +307,10 @@ public struct AIWhyThisBadge: View {
     public var body: some View {
         if let center, center.traces != nil, let traceID = badge.traceID {
             Button { open.toggle() } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: AppZoom.scaled(3)) {
                     AIProviderBadgeView(badge: badge, short: short)
                     Image(systemName: "info.circle")
-                        .font(.system(size: 10))
+                        .font(.zoomedSystem(size: 10))
                         .foregroundStyle(theme.textTertiary.color)
                 }
                 .contentShape(Rectangle())

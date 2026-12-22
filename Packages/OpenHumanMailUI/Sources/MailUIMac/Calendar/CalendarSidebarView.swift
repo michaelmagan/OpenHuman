@@ -135,7 +135,7 @@ public struct CalendarSidebarView: View {
                         .overlay(Capsule().strokeBorder(theme.borderControl.color, lineWidth: theme.borderWidthHairline))
                 }
                 Spacer(minLength: 0)
-                if model.state == .loading { ProgressView().controlSize(.small) }
+                if model.state == .loading { ProgressView().zoomedControlSize(.small) }
                 CalendarHeaderGlyph(symbol: "arrow.clockwise", help: "Refresh", label: "Refresh calendar") {
                     Task { await model.refresh() }
                 }
@@ -214,7 +214,7 @@ public struct CalendarSidebarView: View {
                     Button(title) { Task { await model.connectShownCalendar() } }
                         .disabled(model.isConnecting)
                         .accessibilityIdentifier("calendar.connect")
-                    if model.isConnecting { ProgressView().controlSize(.small) }
+                    if model.isConnecting { ProgressView().zoomedControlSize(.small) }
                 }
             }
             if let error = model.connectError {
@@ -345,7 +345,7 @@ struct CalendarDraftOverlay: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 }
                 .transition(reduceMotion ? AnyTransition.opacity
-                                         : AnyTransition.offset(y: -8).combined(with: .opacity))
+                                         : AnyTransition.offset(y: AppZoom.scaled(-8)).combined(with: .opacity))
                 .accessibilityIdentifier("calendar.draftCard")
             }
         }
@@ -485,11 +485,11 @@ struct CalendarDraftEditor: View {
         }
     }
 
-    static let headerHeight: CGFloat = CalendarEventCardView.headerHeight
+    static var headerHeight: CGFloat { CalendarEventCardView.headerHeight }
 
     private func header(_ title: String) -> some View {
         HStack(spacing: theme.space3) {
-            Circle().fill(theme.accentFill.color).frame(width: 10, height: 10)
+            Circle().fill(theme.accentFill.color).frame(width: AppZoom.scaled(10), height: AppZoom.scaled(10))
                 .accessibilityHidden(true)
             Text(verbatim: title)
                 .themeFont(theme.typeLabel).foregroundStyle(theme.textSecondary.color)
@@ -497,8 +497,8 @@ struct CalendarDraftEditor: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: theme.space2)
             Button { cancel() } label: {
-                Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
-                    .frame(width: 22, height: 22)
+                Image(systemName: "xmark").font(.zoomedSystem(size: 11, weight: .semibold))
+                    .frame(width: AppZoom.scaled(22), height: AppZoom.scaled(22))
                     .background(Circle().fill(theme.textPrimary.color.opacity(CalendarFormMetrics.sectionFillOpacity * 2)))
                     .contentShape(Circle())
             }
@@ -555,7 +555,7 @@ struct CalendarDraftEditor: View {
 
     private func fieldRow<Content: View>(symbol: String, @ViewBuilder _ content: () -> Content) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space2) {
-            Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(theme.textTertiary.color)
+            Image(systemName: symbol).font(.zoomedSystem(size: 12)).foregroundStyle(theme.textTertiary.color)
                 .frame(width: CalendarDraftEditor.iconColumn - theme.space2, alignment: .leading)
                 .accessibilityHidden(true)
             content()
@@ -563,7 +563,7 @@ struct CalendarDraftEditor: View {
         .themeFont(theme.typeMeta)
     }
 
-    static let iconColumn: CGFloat = 24
+    static var iconColumn: CGFloat { AppZoom.scaled(24) }
 
     static func address(_ text: String) -> EmailAddress? {
         var name: String?

@@ -26,7 +26,7 @@ public struct DevFeedbackSettingsView: View {
                               prompt: Text(verbatim: DevFeedbackCommands.targetPlaceholder))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
-                        .frame(width: 200)
+                        .frame(width: AppZoom.scaled(200))
                 }
                 SettingsRow("Feedback folder", detail: feedbackFolder) {
                     if let onRevealFolder { Button("Show in Finder", action: onRevealFolder) }

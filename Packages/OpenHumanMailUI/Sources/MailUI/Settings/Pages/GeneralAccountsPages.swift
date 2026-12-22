@@ -78,9 +78,8 @@ struct GeneralSettingsPage: View {
                 }
                 .disabled(!model.availability.canEditSettings)
                 SettingsRow("Zoom", detail: GeneralSettingsModel.zoomNote,
-                            selection: Binding(get: { ReaderPreferences.shared.textZoom },
-                                               set: { ReaderPreferences.shared.setZoom($0) })) {
-                    ForEach(ReaderPreferences.zoomSteps, id: \.self) { Text(ReaderPreferences.percent($0)).tag($0) }
+                            selection: Binding(get: { AppZoom.shared.factor }, set: { AppZoom.shared.set($0) })) {
+                    ForEach(AppZoom.steps, id: \.self) { Text(AppZoom.percent($0)).tag($0) }
                 }
             }
             SettingsSection("Move to") {
@@ -178,7 +177,7 @@ struct AccountsSettingsPage: View {
             SettingsSection(footnote: model.keychainNote) {
                 SettingsRow("Add another account", detail: addAccountNote) {
                     HStack(spacing: theme.space3) {
-                        if model.isAdding { ProgressView().controlSize(.small) }
+                        if model.isAdding { ProgressView().zoomedControlSize(.small) }
                         Button("Add account…") { Task { await model.addAccount() } }
                             .disabled(!model.canAddAccount)
                     }
@@ -276,7 +275,7 @@ struct AccountsSettingsPage: View {
                     }
                 }
                 if model.isMoving {
-                    SettingsRow("Signing in again with the new client") { ProgressView().controlSize(.small) }
+                    SettingsRow("Signing in again with the new client") { ProgressView().zoomedControlSize(.small) }
                 }
                 if let notice = model.clientNotice { SettingsFootnote(notice) }
             }
@@ -340,7 +339,7 @@ struct AccountsSettingsPage: View {
                           prompt: Text("Work").settingsPrompt(theme))
                     .labelsHidden()
                     .settingsTextField()
-                    .frame(width: 180)
+                    .frame(width: AppZoom.scaled(180))
                     .onSubmit { Task { await model.setAlias(aliasDrafts[row.id] ?? row.alias, for: row.id) } }
             }
             SettingsRow("New mail is sent from",

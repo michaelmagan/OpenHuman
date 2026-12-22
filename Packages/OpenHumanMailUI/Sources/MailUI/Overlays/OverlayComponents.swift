@@ -6,45 +6,45 @@ import AppKit
 #endif
 
 enum OverlayMetrics {
-    static let paletteListMaxHeight: CGFloat = 420
-    static let windowMargin: CGFloat = 96
-    static let rowIconSize: CGFloat = 16
-    static let rowIconX: CGFloat = 16
-    static let cursorInset: CGFloat = 4
-    static let labelPickerWidth: CGFloat = 400
+    static var paletteListMaxHeight: CGFloat { AppZoom.scaled(420) }
+    static var windowMargin: CGFloat { AppZoom.scaled(96) }
+    static var rowIconSize: CGFloat { AppZoom.scaled(16) }
+    static var rowIconX: CGFloat { AppZoom.scaled(16) }
+    static var cursorInset: CGFloat { AppZoom.scaled(4) }
+    static var labelPickerWidth: CGFloat { AppZoom.scaled(400) }
     static let timePickerWidth: CGFloat = 420
-    static let shortcutHelpWidth: CGFloat = 880
-    static let paletteTop: CGFloat = 96
+    static var shortcutHelpWidth: CGFloat { AppZoom.scaled(880) }
+    static var paletteTop: CGFloat { AppZoom.scaled(96) }
     static let paletteTopRatio: CGFloat = 0.22
-    static let pickerTop: CGFloat = 120
-    static let pickerInputHeight: CGFloat = 52
-    static let footerHeight: CGFloat = 32
+    static var pickerTop: CGFloat { AppZoom.scaled(120) }
+    static var pickerInputHeight: CGFloat { AppZoom.scaled(52) }
+    static var footerHeight: CGFloat { AppZoom.scaled(32) }
 
     /// Content starts this far from the panel's edge: the field, headers, row text and the footer line up.
-    static let panelInsetX: CGFloat = 16
-    static let plateInsetX: CGFloat = 6
+    static var panelInsetX: CGFloat { AppZoom.scaled(16) }
+    static var plateInsetX: CGFloat { AppZoom.scaled(6) }
     static let rowPaddingX: CGFloat = panelInsetX - plateInsetX
-    static let plateRadius: CGFloat = 8
-    static let rowHeight: CGFloat = 32
-    static let paletteRowHeight: CGFloat = NativeMetrics.Overlay.paletteRowHeight
-    static let headerHeight: CGFloat = 28
-    static let sectionHeaderHeight: CGFloat = 26
-    static let sectionHeaderBottom: CGFloat = 4
-    static let listPaddingY: CGFloat = 6
-    static let symbolColumn: CGFloat = 24
-    static let rowSymbolSize: CGFloat = 14
-    static let rowSpacing: CGFloat = 8
-    static let fieldSpacing: CGFloat = 8
-    static let scopeMaxWidth: CGFloat = 220
-    static let footerSpacing: CGFloat = 14
-    static let footerKeyGap: CGFloat = 4
-    static let footerPaddingY: CGFloat = 8
-    static let hintColumn: CGFloat = 20
-    static let labelDotSize: CGFloat = 8
+    static var plateRadius: CGFloat { AppZoom.scaled(8) }
+    static var rowHeight: CGFloat { AppZoom.scaled(32) }
+    static var paletteRowHeight: CGFloat { NativeMetrics.Overlay.paletteRowHeight }
+    static var headerHeight: CGFloat { AppZoom.scaled(28) }
+    static var sectionHeaderHeight: CGFloat { AppZoom.scaled(26) }
+    static var sectionHeaderBottom: CGFloat { AppZoom.scaled(4) }
+    static var listPaddingY: CGFloat { AppZoom.scaled(6) }
+    static var symbolColumn: CGFloat { AppZoom.scaled(24) }
+    static var rowSymbolSize: CGFloat { AppZoom.scaled(14) }
+    static var rowSpacing: CGFloat { AppZoom.scaled(8) }
+    static var fieldSpacing: CGFloat { AppZoom.scaled(8) }
+    static var scopeMaxWidth: CGFloat { AppZoom.scaled(220) }
+    static var footerSpacing: CGFloat { AppZoom.scaled(14) }
+    static var footerKeyGap: CGFloat { AppZoom.scaled(4) }
+    static var footerPaddingY: CGFloat { AppZoom.scaled(8) }
+    static var hintColumn: CGFloat { AppZoom.scaled(20) }
+    static var labelDotSize: CGFloat { AppZoom.scaled(8) }
     static let timeFieldWidth: CGFloat = 96
     static let materialShadowOpacity: Double = 0.18
-    static let materialShadowRadius: CGFloat = 18
-    static let materialShadowY: CGFloat = 8
+    static var materialShadowRadius: CGFloat { AppZoom.scaled(18) }
+    static var materialShadowY: CGFloat { AppZoom.scaled(8) }
 
     #if canImport(AppKit)
     @MainActor private static var fieldLineHeights: [TypeStyle: CGFloat] = [:]
@@ -146,7 +146,7 @@ struct CursorRowBackground: View {
                 .fill(theme.bgRowSelected.color)
                 .overlay(alignment: .leading) {
                     Capsule().fill(theme.component.row.cursorBar.color).frame(width: theme.component.row.cursorBarWidth)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, AppZoom.scaled(6))
                 }
                 .padding(.horizontal, OverlayMetrics.cursorInset)
         }

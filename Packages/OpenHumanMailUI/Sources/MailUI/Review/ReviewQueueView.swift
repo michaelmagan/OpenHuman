@@ -19,7 +19,7 @@ public struct ReviewQueueView: View {
     public var body: some View {
         HStack(spacing: 0) {
             queueList
-                .frame(width: 280)
+                .frame(width: AppZoom.scaled(280))
                 .background(theme.bgSidebar.color)
                 .overlay(alignment: .trailing) {
                     Rectangle().fill(theme.borderHairline.color).frame(width: theme.borderWidthHairline)
@@ -38,7 +38,7 @@ public struct ReviewQueueView: View {
                 .font(theme.typeLabel.swiftUIFont)
                 .foregroundStyle(theme.textTertiary.color)
                 .padding(.horizontal, theme.space5)
-                .frame(height: 40, alignment: .leading)
+                .frame(height: AppZoom.scaled(40), alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
@@ -137,7 +137,7 @@ public struct ReviewQueueView: View {
                 actions
             }
             .padding(theme.space7)
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: AppZoom.scaled(760), alignment: .leading)
             .frame(maxWidth: .infinity)
         }
     }
@@ -181,7 +181,7 @@ public struct ReviewQueueView: View {
 
     private func recipientLine(_ label: String, _ people: [EmailAddress], flags: ReviewRecipientFlags) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: theme.space3) {
-            Text(label).font(theme.typeMeta.swiftUIFont).foregroundStyle(theme.textTertiary.color).frame(width: 24, alignment: .leading)
+            Text(label).font(theme.typeMeta.swiftUIFont).foregroundStyle(theme.textTertiary.color).frame(width: AppZoom.scaled(24), alignment: .leading)
             VStack(alignment: .leading, spacing: theme.space1) {
                 ForEach(people, id: \.email) { person in
                     let lower = person.email.lowercased()

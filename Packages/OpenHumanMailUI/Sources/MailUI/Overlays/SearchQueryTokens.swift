@@ -217,7 +217,7 @@ final class SearchPillUndoBox {
 }
 
 struct SearchTokenPill: View {
-    static let removeSize: CGFloat = 14
+    static var removeSize: CGFloat { AppZoom.scaled(14) }
 
     let token: SearchQueryToken
     var isSelected = false
@@ -251,18 +251,18 @@ struct SearchTokenPill: View {
             }
         }
         .padding(.horizontal, theme.space3)
-        .frame(height: 20)
+        .frame(height: AppZoom.scaled(20))
         .overlay(alignment: .trailing) {
             if let remove, showsRemove {
                 Button(action: remove) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.zoomedSystem(size: 8, weight: .bold))
                         .foregroundStyle(isSelected ? theme.accentOnFill.color : theme.textSecondary.color)
                         .frame(width: Self.removeSize, height: Self.removeSize)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, 3)
+                .padding(.trailing, AppZoom.scaled(3))
                 .help(token.removeLabel)
                 .accessibilityHidden(true)
             }

@@ -9,9 +9,13 @@ extension ThemeTokens {
 
     public var listPlateInsetX: Double { component.row.cursorInsetX + max(0, densityDelta) / 4 }
 
-    public var listHoverTarget: Double {
-        let delta = densityDelta
-        return min(28, max(20, 24 + (delta < 0 ? delta / 4 : delta / 2)))
+    public var listHoverTarget: Double { listHoverTarget(zoom: 1) }
+
+    /// The hover target for tokens zoomed to `zoom`: the same target as at actual size, scaled with the zoom.
+    public func listHoverTarget(zoom: Double) -> Double {
+        let zoom = zoom > 0 && zoom.isFinite ? zoom : 1
+        let delta = densityDelta / zoom
+        return min(28, max(20, 24 + (delta < 0 ? delta / 4 : delta / 2))) * zoom
     }
 
     public var listGroupHeaderRow: Double { rowHeight }

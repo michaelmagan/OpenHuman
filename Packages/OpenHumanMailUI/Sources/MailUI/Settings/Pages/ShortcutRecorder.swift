@@ -1,4 +1,5 @@
 import MailActions
+import MailFeatures
 import MailTheme
 import Observation
 import SwiftUI
@@ -43,8 +44,8 @@ struct ShortcutRecorder: View {
 }
 
 enum ShortcutRecorderMetrics {
-    static let minWidth: CGFloat = 120
-    static let height: CGFloat = 24
+    static var minWidth: CGFloat { AppZoom.scaled(120) }
+    static var height: CGFloat { AppZoom.scaled(24) }
     static let recordingBorder: CGFloat = 2
 }
 

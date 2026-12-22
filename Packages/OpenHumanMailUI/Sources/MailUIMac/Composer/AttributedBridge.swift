@@ -1,4 +1,5 @@
 import AppKit
+import MailFeatures
 import MailRender
 import MailTheme
 
@@ -28,6 +29,8 @@ public struct AttributedBridge {
     public let ghostColor: NSColor
     public let lineHeight: CGFloat?
     public let maxImageFraction: CGFloat
+    /// How much larger than their stored size pictures are drawn: the app zoom. The stored and sent sizes never change.
+    public let imageZoom: CGFloat
 
     /// Marks a quoted paragraph. The value is an `Int`, the paragraph's quote depth: 1 inside one quote, 2 inside a quote
     /// within a quote, and so on. Absent means not quoted. Any other value that is present (such as `true`) counts as
@@ -61,7 +64,8 @@ public struct AttributedBridge {
         return max(value as? Int ?? 1, 1)
     }
 
-    public init(theme: ThemeTokens) {
+    public init(theme: ThemeTokens, imageZoom: CGFloat = CGFloat(AppZoom.shared.factor)) {
+        self.imageZoom = imageZoom > 0 && imageZoom.isFinite ? imageZoom : 1
         font = theme.typeBody.font
         textColor = theme.textPrimary.nsColor
         linkColor = theme.component.link.text.nsColor
@@ -78,9 +82,10 @@ public struct AttributedBridge {
 
     public init(font: NSFont, textColor: NSColor = .textColor, linkColor: NSColor = .linkColor,
                 placeholderColor: NSColor = .placeholderTextColor, lineHeight: CGFloat? = nil,
-                ghostColor: NSColor = .secondaryLabelColor, maxImageFraction: CGFloat = 1) {
+                ghostColor: NSColor = .secondaryLabelColor, maxImageFraction: CGFloat = 1, imageZoom: CGFloat = 1) {
         self.font = font
         self.maxImageFraction = maxImageFraction
+        self.imageZoom = imageZoom > 0 && imageZoom.isFinite ? imageZoom : 1
         self.textColor = textColor
         self.linkColor = linkColor
         self.placeholderColor = placeholderColor
@@ -286,6 +291,7 @@ public struct AttributedBridge {
         attachment.size = size
         attachment.natural = content.flatMap { Self.naturalSize($0.image) } ?? size
         attachment.maxFraction = maxImageFraction
+        attachment.zoom = imageZoom
         attachment.bounds = CGRect(origin: .zero, size: size)
         var attrs = typingAttributes
         attrs[.attachment] = attachment
@@ -705,6 +711,8 @@ final class InlineImageAttachment: NSTextAttachment {
     var declared: Declared?
     var natural: CGSize = .zero
     var maxFraction: CGFloat = 1
+    /// Drawn at `size` times this; `size` stays what the draft stores.
+    var zoom: CGFloat = 1
     var picture: NSImage?
 
     // Setting `image` and `fileWrapper` each clears the other, and the file wrapper's name carries the content id that a
@@ -747,8 +755,9 @@ final class InlineImageAttachment: NSTextAttachment {
         if let container, container.size.width > 1, container.size.width < InlineImageSizing.maximumSide * 10 {
             room = min(room, Self.column(container.size.width - container.lineFragmentPadding * 2, style: style))
         }
-        guard room < .greatestFiniteMagnitude else { return size }
-        return InlineImageSizing.fit(size, maxWidth: room * maxFraction)
+        let shown = zoom == 1 ? size : CGSize(width: size.width * zoom, height: size.height * zoom)
+        guard room < .greatestFiniteMagnitude else { return shown }
+        return InlineImageSizing.fit(shown, maxWidth: room * maxFraction)
     }
 
     static func column(_ width: CGFloat, style: NSParagraphStyle?) -> CGFloat {
@@ -764,6 +773,7 @@ final class InlineImageAttachment: NSTextAttachment {
         copy.size = size
         copy.natural = natural
         copy.maxFraction = maxFraction
+        copy.zoom = zoom
         copy.bounds = CGRect(origin: .zero, size: size)
         return copy
     }

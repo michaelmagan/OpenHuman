@@ -47,7 +47,7 @@ final class DateCaretTip {
     }
 
     static func origin(for size: NSSize, under caret: NSRect, in window: NSWindow) -> NSPoint {
-        let gap: CGFloat = 6
+        let gap = AppZoom.scaled(6)
         let screen = window.screen?.visibleFrame ?? window.frame
         var x = caret.minX - DateCaretTipRoot.shadowRoom
         x = min(max(x, screen.minX), max(screen.minX, screen.maxX - size.width))
@@ -91,7 +91,7 @@ final class DateCaretTipModel {
 }
 
 struct DateCaretTipRoot: View {
-    static let shadowRoom: CGFloat = 8
+    static var shadowRoom: CGFloat { AppZoom.scaled(8) }
     let model: DateCaretTipModel
 
     var body: some View {
@@ -99,6 +99,7 @@ struct DateCaretTipRoot: View {
             .fixedSize()
             .padding(Self.shadowRoom)
             .environment(\.theme, model.theme)
+            .appZoomDefaults()
             .environment(\.colorScheme, .dark)
     }
 }
@@ -127,7 +128,7 @@ struct DateCaretTipView: View {
                             Text(verbatim: key)
                                 .themeFont(theme.typeCaption)
                                 .foregroundStyle(theme.textOnToast.color)
-                                .frame(minWidth: 16, minHeight: 16)
+                                .frame(minWidth: AppZoom.scaled(16), minHeight: AppZoom.scaled(16))
                                 .background(RoundedRectangle(cornerRadius: theme.radiusXS).fill(theme.textOnToast.color.opacity(0.14)))
                         }
                     }

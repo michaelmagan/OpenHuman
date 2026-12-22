@@ -6,7 +6,7 @@ public struct UpdateCheckSheet: View {
     let center: UpdateCheckCenter
     @Environment(\.theme) private var theme
 
-    public static let width: CGFloat = 460
+    public static var width: CGFloat { AppZoom.scaled(460) }
 
     public init(center: UpdateCheckCenter) {
         self.center = center
@@ -56,7 +56,7 @@ public struct UpdateCheckSheet: View {
     @ViewBuilder private var badge: some View {
         if center.isChecking || center.phase == .idle {
             ProgressView()
-                .controlSize(.regular)
+                .zoomedControlSize(.regular)
                 .frame(width: Self.badgeSize, height: Self.badgeSize)
                 .accessibilityLabel(UpdateCheck.checking.headline)
         } else {
@@ -68,7 +68,7 @@ public struct UpdateCheckSheet: View {
         }
     }
 
-    static let badgeSize: CGFloat = 36
+    static var badgeSize: CGFloat { AppZoom.scaled(36) }
 
     static func symbol(_ tone: UpdateCheckMessage.Tone) -> String {
         switch tone {

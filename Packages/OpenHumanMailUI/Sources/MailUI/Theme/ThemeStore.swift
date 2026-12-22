@@ -1,4 +1,5 @@
 import Foundation
+import MailFeatures
 import MailTheme
 import Observation
 import SwiftUI
@@ -197,6 +198,8 @@ extension ThemeSummary {
 
 extension EnvironmentValues {
     @Entry public var theme: ResolvedTheme = .light
+    /// Set once the app zoom has stepped the native control size, so a nested `themed(by:)` does not step it again.
+    @Entry var zoomSteppedControls = false
 }
 
 extension View {
@@ -205,14 +208,23 @@ extension View {
     }
 }
 
-// Reads store.resolved in body so SwiftUI tracks it and re-evaluates on theme change, even inside sheets
+extension ThemeStore {
+    /// The theme at the app zoom, as the views draw it. `resolved` stays at actual size: it is what the settings
+    /// show and what the reader's email CSS is built from.
+    public var zoomedResolved: ResolvedTheme { resolved.zoomed(AppZoom.shared.factor) }
+}
+
+// Reads store.resolved and the app zoom in body so SwiftUI tracks them and re-evaluates on a theme or zoom change,
+// even inside sheets
 struct ThemedModifier: ViewModifier {
     let store: ThemeStore
 
     func body(content: Content) -> some View {
-        let resolved = store.resolved
+        let zoom = AppZoom.shared.factor
+        let resolved = store.resolved.zoomed(zoom)
         let scheme: ColorScheme = resolved.appearance == .dark ? .dark : .light
         content
+            .modifier(ZoomedSystemDefaults(zoom: zoom))
             .environment(\.theme, resolved)
             .environment(store)
             .environment(\.colorScheme, scheme)
@@ -222,5 +234,35 @@ struct ThemedModifier: ViewModifier {
                 transaction.animation = nil
                 transaction.disablesAnimations = true
             }
+    }
+}
+
+/// Text and native controls that take the system's default size follow the app zoom too. At actual size nothing is
+/// changed, so a view's own font and control size always win.
+struct ZoomedSystemDefaults: ViewModifier {
+    let zoom: Double
+    @Environment(\.zoomSteppedControls) private var alreadyStepped
+
+    static let bodySize: CGFloat = 13
+
+    func body(content: Content) -> some View {
+        let stepped = alreadyStepped
+        content
+            .transformEnvironment(\.font) { font in
+                if zoom != 1, font == nil { font = .system(size: Self.bodySize * zoom) }
+            }
+            .transformEnvironment(\.controlSize) { size in
+                if !stepped { size = Self.controlSize(size, zoom: zoom) }
+            }
+            .environment(\.zoomSteppedControls, true)
+    }
+
+    static func controlSize(_ size: ControlSize, zoom: Double) -> ControlSize {
+        let order: [ControlSize] = [.mini, .small, .regular, .large, .extraLarge]
+        guard let index = order.firstIndex(of: size) else { return size }
+        // Why: native controls (pop-up menus, bordered buttons) ignore the zoomed font, so the control size is all that
+        // grows them; two steps at 175-200% keep them near the text beside them
+        let step = zoom >= 1.75 ? 2 : zoom >= 1.25 ? 1 : zoom <= 0.8 ? -1 : 0
+        return order[min(max(index + step, 0), order.count - 1)]
     }
 }

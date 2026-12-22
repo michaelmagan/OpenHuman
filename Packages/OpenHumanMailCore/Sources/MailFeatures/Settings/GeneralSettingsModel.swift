@@ -142,8 +142,8 @@ public final class GeneralSettingsModel {
     }
     public static let accountCountsNote = "The number on each account picture and on All Inboxes. Important unread "
         + "follows your splits."
-    public static let zoomNote = "The size of the conversation list and of conversations on this Mac. In a conversation, "
-        + "⌘+ and ⌘- change it too."
+    public static let zoomNote = "The size of everything in Mail on this Mac. ⌘+ and ⌘- change it anywhere; ⌘0 "
+        + "returns to actual size."
 
     public static let sendLaterNote = "Scheduled messages wait as drafts in Gmail and go out from the first Mac running "
         + "Mail after their time, or when you next open Mail (a day or more late, Mail asks first). Turning this off "

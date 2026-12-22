@@ -61,7 +61,7 @@ struct SplitSettingsPage: View {
                             }
                             .disabled(!model.canEdit)
                         }
-                        .frame(height: 32)
+                        .frame(height: AppZoom.scaled(32))
                     }
                     .onMove { source, destination in Task { await model.move(from: source, to: destination) } }
                     .moveDisabled(!model.canEdit)
@@ -84,7 +84,7 @@ struct SplitSettingsPage: View {
                             .hidden()
                             .accessibilityHidden(true)
                     }
-                    .frame(height: 32)
+                    .frame(height: AppZoom.scaled(32))
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
@@ -184,14 +184,14 @@ struct SplitSettingsPage: View {
         .help(model.presetsUnavailableReason ?? "Fill the editor with a ready-made split; you check the count and save it.")
     }
 
-    static let listRowHeight: CGFloat = 40
+    static var listRowHeight: CGFloat { AppZoom.scaled(40) }
 
     private var editor: some View {
         SettingsSection(model.draft?.id == nil ? "New split" : "Edit split") {
             VStack(alignment: .leading, spacing: theme.space3) {
                 TextField("Name", text: Binding(get: { model.draft?.name ?? "" }, set: { model.draft?.name = $0 }),
                           prompt: Text("Name").settingsPrompt(theme))
-                    .settingsTextField().frame(maxWidth: 320)
+                    .settingsTextField().frame(maxWidth: AppZoom.scaled(320))
                 TextField("Rule", text: Binding(get: { model.draft?.ruleText ?? "" }, set: { model.draft?.ruleText = $0; model.updatePreview() }),
                           prompt: Text(verbatim: "For example from:(@acme.example) OR label:Clients").settingsPrompt(theme))
                     .settingsTextField().monospaced()
@@ -246,7 +246,7 @@ struct SnippetSettingsPage: View {
                     snippetFile
                 }
                 .padding(theme.space5)
-                .frame(width: 220)
+                .frame(width: AppZoom.scaled(220))
                 .frame(maxHeight: .infinity, alignment: .top)
                 Divider()
                 editor.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -338,7 +338,7 @@ struct SnippetSettingsPage: View {
         if let draft = model.draft {
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.space3) {
-                    Text(draft.isNew ? "New snippet" : "Edit snippet").font(.headline)
+                    Text(draft.isNew ? "New snippet" : "Edit snippet").font(.zoomed(.headline))
                         .accessibilityAddTraits(.isHeader)
                     field("Name") {
                         TextField("Name", text: Binding(get: { model.draft?.name ?? "" }, set: { model.draft?.name = $0 }),
@@ -359,7 +359,7 @@ struct SnippetSettingsPage: View {
                             .themeFont(theme.typeReader)
                             .scrollContentBackground(.hidden)
                             .padding(theme.space2)
-                            .frame(minHeight: 160)
+                            .frame(minHeight: AppZoom.scaled(160))
                             .background(.background, in: RoundedRectangle(cornerRadius: theme.radiusMD))
                             .overlay(RoundedRectangle(cornerRadius: theme.radiusMD).strokeBorder(.quaternary))
                             .accessibilityLabel("Body")
@@ -413,13 +413,13 @@ struct SnippetSettingsPage: View {
             Text("Files").settingsSectionLabel(theme)
             ForEach(model.draft?.attachments ?? [], id: \.self) { file in
                 HStack(spacing: theme.space2) {
-                    Image(systemName: "paperclip").font(.system(size: 11)).accessibilityHidden(true)
+                    Image(systemName: "paperclip").font(.zoomedSystem(size: 11)).accessibilityHidden(true)
                     Text(file.filename).lineLimit(1).truncationMode(.middle)
                     Text(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))
                         .foregroundStyle(.tertiary)
                     Spacer(minLength: 0)
                     Button { model.removeAttachment(file) } label: {
-                        Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+                        Image(systemName: "xmark").font(.zoomedSystem(size: 9, weight: .semibold))
                     }
                     .buttonStyle(.plain)
                     .disabled(!model.canEdit)
@@ -428,7 +428,7 @@ struct SnippetSettingsPage: View {
                 .font(.system(size: NativeMetrics.Text.secondary))
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, theme.space3)
-                .frame(height: 26)
+                .frame(height: AppZoom.scaled(26))
                 .background(.background, in: RoundedRectangle(cornerRadius: theme.radiusMD))
                 .accessibilityElement(children: .combine)
             }
@@ -436,7 +436,7 @@ struct SnippetSettingsPage: View {
                 Button("Add Files…") { addingFiles = true }
                     .disabled(!model.canEdit || model.isAddingFiles)
                     .accessibilityIdentifier("settings.snippets.addFiles")
-                if model.isAddingFiles { ProgressView().controlSize(.small) }
+                if model.isAddingFiles { ProgressView().zoomedControlSize(.small) }
             }
             SettingsFootnote("Inserting the snippet attaches these files. Up to 10 MB each, 25 MB together.")
         }
@@ -465,7 +465,7 @@ struct SnippetSettingsPage: View {
                 ForEach(variables, id: \.name) { variable in
                     HStack(spacing: theme.space3) {
                         Text("{{\(variable.name)}}").monospaced()
-                            .frame(width: 120, alignment: .leading)
+                            .frame(width: AppZoom.scaled(120), alignment: .leading)
                         if variable.isBuiltIn {
                             Text("filled automatically").font(.system(size: NativeMetrics.Text.secondary))
                                 .foregroundStyle(.secondary)

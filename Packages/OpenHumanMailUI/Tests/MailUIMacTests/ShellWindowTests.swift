@@ -305,7 +305,12 @@ struct ShellWindowTests {
             #expect(table.bindings[scope]?[plusChord] == .alwaysImportantSender)
             #expect(table.bindings[scope]?[KeyChord(.character("-"))] == .neverImportantDomain)
         }
-        let zoomIn = try #require(KeyChord(event: try event(24, [.maskCommand])))
-        #expect(table.bindings[.reader]?[zoomIn] == nil && table.bindings[.global]?[zoomIn] == nil)
+        let zoomInEvent = try event(24, [.maskCommand])
+        let zoomIn = try #require(KeyChord(event: zoomInEvent))
+        #expect(table.bindings[.global]?[zoomIn] == .zoomIn, "⌘= zooms the whole app")
+        #expect(table.whileTyping[zoomIn] == .zoomIn, "and still does in a text field")
+        let shiftedPlusEvent = try event(24, [.maskCommand, .maskShift])
+        let shiftedPlus = try #require(KeyChord(event: shiftedPlusEvent))
+        #expect(table.whileTyping[shiftedPlus] == nil, "⌘+ reaches the draft's date keys and then the View menu")
     }
 }

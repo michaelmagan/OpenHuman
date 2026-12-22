@@ -60,7 +60,7 @@ public struct SignInView: View {
     }
 
     private var content: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(20)) {
             main
             if model.showsKeychainNote {
                 Text(model.keychainNote)
@@ -79,7 +79,7 @@ public struct SignInView: View {
             }
             if let error = model.errorMessage {
                 let parts = Self.splitDetails(error)
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
                     Text(parts.message)
                         .font(theme.typeBody.swiftUIFont)
                         .foregroundStyle(theme.textDanger.color)
@@ -101,13 +101,13 @@ public struct SignInView: View {
 
     private var main: some View {
         let screen = model.screen
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: AppZoom.scaled(12)) {
             Text(screen.appName)
                 .font(theme.typeLabel.swiftUIFont)
                 .foregroundStyle(theme.textSecondary.color)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: AppZoom.scaled(10)) {
                 if model.phase == .signingIn || model.phase == .remotePreparing {
-                    ProgressView().controlSize(.small)
+                    ProgressView().zoomedControlSize(.small)
                 }
                 Text(screen.sentence)
                     .font(theme.typeTitle.swiftUIFont)
@@ -117,7 +117,7 @@ public struct SignInView: View {
             }
             if let action = screen.action, let title = screen.actionTitle {
                 primaryButton(action, title: title)
-                    .padding(.top, 8)
+                    .padding(.top, AppZoom.scaled(8))
             }
         }
     }
@@ -139,20 +139,20 @@ public struct SignInView: View {
             } label: {
                 Text(title)
                     .font(theme.typeBodyStrong.swiftUIFont)
-                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .frame(maxWidth: .infinity, minHeight: AppZoom.scaled(28))
             }
             .buttonStyle(.borderedProminent)
-            .controlSize(.large)
+            .zoomedControlSize(.large)
             .disabled(action == .signIn && !model.canSignIn)
             .keyboardShortcut(.defaultAction)
         }
     }
 
     private var moreOptions: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(10)) {
             disclosure("More options", isExpanded: model.showsMoreOptions) { model.toggleMoreOptions() }
             if model.showsMoreOptions {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: AppZoom.scaled(12)) {
                     ForEach(model.moreOptions, id: \.self) { option in
                         moreOption(option)
                     }
@@ -198,9 +198,9 @@ public struct SignInView: View {
 
     private func disclosure(_ title: String, isExpanded: Bool, toggle: @escaping () -> Void) -> some View {
         Button(action: toggle) {
-            HStack(spacing: 6) {
+            HStack(spacing: AppZoom.scaled(6)) {
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.zoomedSystem(size: 10, weight: .semibold))
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                     .accessibilityHidden(true)
                 Text(title)
@@ -214,10 +214,10 @@ public struct SignInView: View {
     }
 
     private var accessInfo: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(8)) {
             disclosure("What does Mail ask for?", isExpanded: model.showsAccessInfo) { model.toggleAccessInfo() }
             if model.showsAccessInfo {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
                     Text(Self.accessText)
                         .font(theme.typeMeta.swiftUIFont)
                         .foregroundStyle(theme.textSecondary.color)
@@ -242,7 +242,7 @@ public struct SignInView: View {
     }
 
     private var clientChoice: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AppZoom.scaled(12)) {
             if model.showsClientPicker {
                 Picker("Google client", selection: Binding(get: { model.selectedClient?.id ?? "" },
                                                            set: { id in Task { await model.selectClient(id) } })) {
@@ -263,7 +263,7 @@ public struct SignInView: View {
     }
 
     private var accountField: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
             Text("Account (optional)")
                 .font(theme.typeLabel.swiftUIFont)
                 .foregroundStyle(theme.textSecondary.color)
@@ -287,7 +287,7 @@ public struct SignInView: View {
     }
 
     private var ownClientDisclosure: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(8)) {
             disclosure("Use my own Google client", isExpanded: model.showsOwnClient) { model.toggleOwnClient() }
             if model.showsOwnClient {
                 Text(Self.ownClientText)
@@ -297,7 +297,7 @@ public struct SignInView: View {
                 if model.clientLabel != nil || model.canImportAnotherClient {
                     clientChoice
                 }
-                HStack(spacing: 16) {
+                HStack(spacing: AppZoom.scaled(16)) {
                     Button("Import client file…") { importing = true }
                     Button("How to get one") { model.openClientGuide() }
                         .ohLinkButtonStyle()
@@ -308,7 +308,7 @@ public struct SignInView: View {
     }
 
     private var googleStepsChecklist: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(6)) {
             Text(GoogleClientGuide.title)
                 .font(theme.typeLabel.swiftUIFont)
                 .foregroundStyle(theme.textPrimary.color)
@@ -322,7 +322,7 @@ public struct SignInView: View {
     }
 
     private var remoteStep: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: AppZoom.scaled(10)) {
             if let url = model.remoteURL {
                 Text(Self.remoteText)
                     .font(theme.typeBody.swiftUIFont)
@@ -334,11 +334,11 @@ public struct SignInView: View {
                         .foregroundStyle(theme.textPrimary.color)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
+                        .padding(AppZoom.scaled(10))
                 }
-                .frame(maxHeight: 150)
-                .background(theme.bgWindow.color, in: RoundedRectangle(cornerRadius: 6))
-                HStack(spacing: 10) {
+                .frame(maxHeight: AppZoom.scaled(150))
+                .background(theme.bgWindow.color, in: RoundedRectangle(cornerRadius: AppZoom.scaled(6)))
+                HStack(spacing: AppZoom.scaled(10)) {
                     Button("Copy address") { model.copyRemoteAddress() }
                         .buttonStyle(.borderedProminent)
                         .focused($copyFocused)
@@ -355,7 +355,7 @@ public struct SignInView: View {
                     .disabled(model.phase != .remotePaste)
                     .onSubmit { model.submitPasted() }
             } else {
-                ProgressView().controlSize(.small)
+                ProgressView().zoomedControlSize(.small)
             }
             HStack {
                 Button("Cancel") { model.cancelRemote() }
@@ -368,8 +368,8 @@ public struct SignInView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(theme.bgSunken.color, in: RoundedRectangle(cornerRadius: 8))
+        .padding(AppZoom.scaled(16))
+        .background(theme.bgSunken.color, in: RoundedRectangle(cornerRadius: AppZoom.scaled(8)))
     }
 
     static let remoteText = "Open this address in a browser on another device and sign in; when it ends on an error page, "
@@ -385,10 +385,10 @@ public struct SignInView: View {
 }
 
 enum SignInMetrics {
-    static let column: CGFloat = 440
-    static let padding: CGFloat = 32
-    static let fieldTextInset: CGFloat = 6
-    static let optionsIndent: CGFloat = 16
+    static var column: CGFloat { AppZoom.scaled(440) }
+    static var padding: CGFloat { AppZoom.scaled(32) }
+    static var fieldTextInset: CGFloat { AppZoom.scaled(6) }
+    static var optionsIndent: CGFloat { AppZoom.scaled(16) }
 }
 
 #if canImport(AppKit)

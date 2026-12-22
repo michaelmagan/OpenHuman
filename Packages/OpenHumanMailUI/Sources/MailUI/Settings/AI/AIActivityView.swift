@@ -155,7 +155,7 @@ struct AIActivityRowView: View {
                 Text(row.date, format: .dateTime.month(.abbreviated).day().hour().minute())
                     .font(.system(size: NativeMetrics.Text.secondary))
                     .foregroundStyle(.secondary)
-                    .frame(width: 104, alignment: .leading)
+                    .frame(width: AppZoom.scaled(104), alignment: .leading)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: row.feature)
                         .foregroundStyle(.primary)
@@ -213,17 +213,17 @@ struct AIActivityRowView: View {
             }
             if let rating = row.rating, rating != 0 {
                 Image(systemName: rating > 0 ? "hand.thumbsup.fill" : "hand.thumbsdown.fill")
-                    .font(.system(size: 11))
+                    .font(.zoomedSystem(size: 11))
                     .foregroundStyle(.secondary)
                     .accessibilityLabel(AITraceWording.rating(rating) ?? "")
             }
             Image(systemName: row.badge.symbol)
-                .font(.system(size: 10))
+                .font(.zoomedSystem(size: 10))
                 .foregroundStyle((row.badge.leavesMac ? theme.textWarning : theme.textTertiary).color)
                 .help(row.badge.title)
                 .accessibilityLabel(row.badge.title)
             Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
+                .font(.zoomedSystem(size: 10, weight: .semibold))
                 .foregroundStyle(.tertiary)
         }
         .fixedSize()

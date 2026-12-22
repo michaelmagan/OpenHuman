@@ -73,7 +73,7 @@ public struct ComposerCard<Editor: View>: View {
                 .overlay(alignment: .bottomLeading) {
                     if !isDocked, let picker = session.snippetPicker {
                         SnippetPickerView(picker: picker, showsSearchField: session.snippetTriggerRange == nil)
-                            .offset(y: 8)
+                            .offset(y: AppZoom.scaled(8))
                     }
                 }
                 .overlay(alignment: .bottomLeading) {
@@ -198,7 +198,7 @@ public struct ComposerCard<Editor: View>: View {
                 .padding(.bottom, theme.space4)
                 .id(ComposerReveal.panelID)
                 .transition(reduceMotion ? AnyTransition.opacity
-                                         : AnyTransition.opacity.combined(with: .offset(y: 8)))
+                                         : AnyTransition.opacity.combined(with: .offset(y: AppZoom.scaled(8))))
         }
     }
 
@@ -300,33 +300,33 @@ public struct ComposerCard<Editor: View>: View {
 
 public enum ComposerMetrics {
     /// The label column: labels sit right-aligned in it, `labelGap` before the field, like the Mac's own forms.
-    static let labelWidth: CGFloat = 64
-    static let labelGap: CGFloat = 10
-    static let fieldHeight: CGFloat = 40
-    static let dockedFieldHeight: CGFloat = 34
-    static let lineBand: CGFloat = 22
-    static let iconButton: CGFloat = 28
-    static let toolGlyph: CGFloat = 15
-    static let chipSpacing: CGFloat = 6
-    static let chipLeading: CGFloat = 8
-    static let bodyTopInset: CGFloat = 10
-    static let actionBarHeight: CGFloat = 44
-    static let toolGroupHeight: CGFloat = 32
-    static let toolGroupPadding: CGFloat = 2
+    static var labelWidth: CGFloat { AppZoom.scaled(64) }
+    static var labelGap: CGFloat { AppZoom.scaled(10) }
+    static var fieldHeight: CGFloat { AppZoom.scaled(40) }
+    static var dockedFieldHeight: CGFloat { AppZoom.scaled(34) }
+    static var lineBand: CGFloat { AppZoom.scaled(22) }
+    static var iconButton: CGFloat { AppZoom.scaled(28) }
+    static var toolGlyph: CGFloat { AppZoom.scaled(15) }
+    static var chipSpacing: CGFloat { AppZoom.scaled(6) }
+    static var chipLeading: CGFloat { AppZoom.scaled(8) }
+    static var bodyTopInset: CGFloat { AppZoom.scaled(10) }
+    static var actionBarHeight: CGFloat { AppZoom.scaled(44) }
+    static var toolGroupHeight: CGFloat { AppZoom.scaled(32) }
+    static var toolGroupPadding: CGFloat { AppZoom.scaled(2) }
     static let sendShortcutOpacity: Double = 0.7
-    static let minimumCardRadius: CGFloat = 12
-    static let attachmentTileHeight: CGFloat = 44
-    static let attachmentTileMaxWidth: CGFloat = 280
-    static let attachmentIcon: CGFloat = 30
-    static let compactBannerHeight: CGFloat = 24
-    static let snippetPopoverWidth: CGFloat = 520
-    static let snippetRowHeight: CGFloat = 36
-    static let snippetNameWidth: CGFloat = 160
-    static let suggestionsWidth: CGFloat = 360
-    static let suggestionRowHeight: CGFloat = 40
-    static let bannerHeight: CGFloat = 32
-    public static let editorMinDocked: CGFloat = 96
-    public static let editorMinModal: CGFloat = 240
+    static var minimumCardRadius: CGFloat { AppZoom.scaled(12) }
+    static var attachmentTileHeight: CGFloat { AppZoom.scaled(44) }
+    static var attachmentTileMaxWidth: CGFloat { AppZoom.scaled(280) }
+    static var attachmentIcon: CGFloat { AppZoom.scaled(30) }
+    static var compactBannerHeight: CGFloat { AppZoom.scaled(24) }
+    static var snippetPopoverWidth: CGFloat { AppZoom.scaled(520) }
+    static var snippetRowHeight: CGFloat { AppZoom.scaled(36) }
+    static var snippetNameWidth: CGFloat { AppZoom.scaled(160) }
+    static var suggestionsWidth: CGFloat { AppZoom.scaled(360) }
+    static var suggestionRowHeight: CGFloat { AppZoom.scaled(40) }
+    static var bannerHeight: CGFloat { AppZoom.scaled(32) }
+    public static var editorMinDocked: CGFloat { AppZoom.scaled(96) }
+    public static var editorMinModal: CGFloat { AppZoom.scaled(240) }
     public static let dockedMaxFraction: CGFloat = 0.6
 }
 
@@ -381,7 +381,7 @@ struct IconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: size < ComposerMetrics.iconButton ? 12 : ComposerMetrics.toolGlyph))
+                .font(.system(size: size < ComposerMetrics.iconButton ? AppZoom.scaled(12) : ComposerMetrics.toolGlyph))
         }
         .buttonStyle(ComposerToolStyle(size: size, tint: tint))
         .shortcutTip(shortcut, title: tipTitle, hint: tipHint, orHelp: help)

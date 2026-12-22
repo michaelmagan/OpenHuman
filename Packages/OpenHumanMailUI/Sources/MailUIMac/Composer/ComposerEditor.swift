@@ -119,7 +119,8 @@ public struct ComposerEditor: NSViewRepresentable {
         context.coordinator.theme = theme
         let bridge = AttributedBridge(theme: theme)
         if text.bridge.font != bridge.font || text.bridge.textColor != bridge.textColor
-            || text.bridge.placeholderColor != bridge.placeholderColor || text.bridge.ghostColor != bridge.ghostColor {
+            || text.bridge.placeholderColor != bridge.placeholderColor || text.bridge.ghostColor != bridge.ghostColor
+            || text.bridge.imageZoom != bridge.imageZoom {
             // Typing not yet read is read with the styles it was typed in
             session.syncBody()
             text.bridge = bridge

@@ -81,7 +81,7 @@ public struct StatusBarView: View {
         .accessibilityIdentifier("status.sending")
     }
 
-    static let font = Font.system(size: NativeMetrics.HintLine.textSize)
+    static var font: Font { Font.system(size: NativeMetrics.HintLine.textSize) }
 
     private var syncColor: AnyShapeStyle {
         guard let state = model.shownSync?.state else { return AnyShapeStyle(.tertiary) }

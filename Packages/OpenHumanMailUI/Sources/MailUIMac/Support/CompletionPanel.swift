@@ -10,8 +10,8 @@ import SwiftUI
 // keeps the caret and its keys; it floats over the window, so opening it moves nothing in the form.
 @MainActor
 final class CompletionPanel {
-    static let shadowRoom: CGFloat = 12
-    static let gap: CGFloat = 4
+    static var shadowRoom: CGFloat { AppZoom.scaled(12) }
+    static var gap: CGFloat { AppZoom.scaled(4) }
 
     private var panel: CompletionPanelWindow?
     private let content = CompletionPanelContent()
@@ -185,6 +185,7 @@ struct CompletionPanelRoot: View {
         .padding(CompletionPanel.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.theme, content.theme)
+        .appZoomDefaults()
         .environment(\.colorScheme, content.theme.appearance == .dark ? .dark : .light)
         .tint(content.theme.accentFill.color)
     }

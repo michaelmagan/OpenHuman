@@ -68,11 +68,11 @@ public struct UnifiedInboxView: View {
                 }
                 .onKeyPress(.downArrow) { leaveSearch(); return .handled }
                 .accessibilityLabel("Search All Inboxes")
-            if model.isSearching || model.isLoading { ProgressView().controlSize(.small) }
+            if model.isSearching || model.isLoading { ProgressView().zoomedControlSize(.small) }
             Toggle("All accounts", isOn: Binding(get: { model.searchAllAccounts },
                                                  set: { model.setSearchAllAccounts($0) }))
                 .toggleStyle(.switch)
-                .controlSize(.small)
+                .zoomedControlSize(.small)
                 .font(theme.typeCaption.swiftUIFont)
                 .foregroundStyle(theme.textSecondary.color)
                 .fixedSize()
@@ -117,12 +117,12 @@ public struct UnifiedInboxView: View {
         } label: {
             HStack(spacing: theme.space3) {
                 accountTag(row.account)
-                    .frame(width: 120, alignment: .leading)
+                    .frame(width: AppZoom.scaled(120), alignment: .leading)
                 Text(row.thread.participantsDisplay)
                     .font(row.thread.isUnread ? theme.typeBodyStrong.swiftUIFont : theme.typeBody.swiftUIFont)
                     .foregroundStyle(theme.textPrimary.color)
                     .lineLimit(1)
-                    .frame(width: 150, alignment: .leading)
+                    .frame(width: AppZoom.scaled(150), alignment: .leading)
                 Text(row.thread.subject)
                     .font(theme.typeBody.swiftUIFont)
                     .foregroundStyle(theme.textSecondary.color)

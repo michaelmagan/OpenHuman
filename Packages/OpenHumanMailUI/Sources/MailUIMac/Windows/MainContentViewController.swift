@@ -10,7 +10,11 @@ public final class MainContentViewController: NSViewController {
     public let windowModel: AppRouter
     public var router: AppRouter { windowModel }
     public let keyRouter = KeyRouter.catalog()
+    /// The theme at actual size; the list and the reader draw it at `zoom`.
     public private(set) var theme: ThemeTokens
+    public let zoom: AppZoom
+    private var appliedZoom: Double
+    private var zoomObservation: ObservationLoop?
     private var listController: ThreadListViewController
     private var readerController: ReaderViewController
     private var observation: ObservationLoop?
@@ -36,12 +40,14 @@ public final class MainContentViewController: NSViewController {
         self.init(router: environment.router, theme: environment.theme)
     }
 
-    public init(router: AppRouter, theme: ThemeTokens? = nil) {
+    public init(router: AppRouter, theme: ThemeTokens? = nil, zoom: AppZoom = .shared) {
         self.windowModel = router
         let theme = theme ?? router.environment.theme
         self.theme = theme
-        listController = ThreadListViewController(theme: theme)
-        readerController = ReaderViewController(theme: theme)
+        self.zoom = zoom
+        appliedZoom = zoom.factor
+        listController = ThreadListViewController(theme: theme, zoom: zoom)
+        readerController = ReaderViewController(theme: theme, zoom: zoom)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -103,6 +109,7 @@ public final class MainContentViewController: NSViewController {
         router.willPersist = { [weak self] in self?.captureScroll(into: self?.boundAccount) }
         router.start()
         observation = ObservationLoop.observe { [weak self] in self?.render() }
+        zoomObservation = ObservationLoop.observe { [weak self] in self?.zoomChanged() }
         router.environment.ai?.preparation.start()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification,
                                                                          object: nil, queue: .main) { [weak self] _ in
@@ -113,11 +120,14 @@ public final class MainContentViewController: NSViewController {
     public override func viewDidAppear() {
         super.viewDidAppear()
         keyRouter.install()
+        AppZoomKeys.install()
+        if let window = view.window { AppZoomKeys.routes(window) }
     }
 
     public override func viewWillDisappear() {
         super.viewWillDisappear()
         keyRouter.uninstall()
+        if let window = view.window { AppZoomKeys.stopRouting(window) }
         captureScroll(into: boundAccount)
         router.persist()
     }
@@ -125,6 +135,7 @@ public final class MainContentViewController: NSViewController {
     isolated deinit {
         observation?.cancel()
         keymapObservation?.cancel()
+        zoomObservation?.cancel()
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
@@ -133,16 +144,28 @@ public final class MainContentViewController: NSViewController {
         guard newTheme != theme else { return }
         theme = newTheme
         listController.apply(theme: newTheme)
+        rebuildReader()
+    }
+
+    /// The list follows the zoom by itself; the reader is rebuilt at the new size, as for a theme change.
+    private func zoomChanged() {
+        let value = zoom.factor
+        guard value != appliedZoom else { return }
+        appliedZoom = value
+        rebuildReader()
+    }
+
+    private func rebuildReader() {
         guard isViewLoaded else {
-            readerController = ReaderViewController(theme: newTheme)
+            readerController = ReaderViewController(theme: theme, zoom: zoom)
             return
         }
         let oldReader = readerController
         oldReader.view.removeFromSuperview()
         oldReader.removeFromParent()
         oldReader.model = nil
-        readerController = ReaderViewController(theme: newTheme)
-        view.layer?.backgroundColor = newTheme.bgWindow.nsColor.cgColor
+        readerController = ReaderViewController(theme: theme, zoom: zoom)
+        view.layer?.backgroundColor = theme.bgWindow.nsColor.cgColor
         installReader(readerController)
         shownMode = nil
         render()

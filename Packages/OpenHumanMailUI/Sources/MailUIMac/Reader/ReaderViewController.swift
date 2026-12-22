@@ -9,11 +9,14 @@ import OpenHumanCore
 
 @MainActor
 public final class ReaderViewController: NSViewController {
+    /// The tokens at the app zoom, for the reader's own views: headers, cards, pills and the find bar.
     let theme: ThemeTokens
+    /// The tokens at actual size, for the email itself, which the page zoom scales instead.
+    let contentTheme: ThemeTokens
     let format = ThreadRowFormatting()
     let formatting = ReaderFormatting()
     public let webKit: ReaderWebKit
-    public let preferences: ReaderPreferences
+    public let appZoom: AppZoom
     private let root = ReaderRootView()
     private let scrollView = NSScrollView()
     private let document = ReaderDocumentView()
@@ -86,15 +89,18 @@ public final class ReaderViewController: NSViewController {
         didSet { if model !== oldValue { bind() } }
     }
 
-    public init(theme: ThemeTokens, webKit: ReaderWebKit = .shared, preferences: ReaderPreferences = .shared) {
-        self.theme = theme
+    /// `theme` is at actual size; the reader zooms its own views with `zoom` and the email by page zoom.
+    public init(theme: ThemeTokens, webKit: ReaderWebKit = .shared, zoom: AppZoom = .shared) {
+        let zoomed = theme.zoomed(zoom.factor)
+        self.theme = zoomed
+        self.contentTheme = theme
         self.webKit = webKit
-        self.preferences = preferences
-        findBar = ReaderFindBar(theme: theme)
-        linkPreview = LinkPreviewView(theme: theme)
-        newMessagesPill = NewMessagesPillView(theme: theme)
-        tooltipView = KeycapTooltipView(theme: theme)
-        tooltipTiming = KeycapTooltipTiming(theme: theme)
+        self.appZoom = zoom
+        findBar = ReaderFindBar(theme: zoomed)
+        linkPreview = LinkPreviewView(theme: zoomed)
+        newMessagesPill = NewMessagesPillView(theme: zoomed)
+        tooltipView = KeycapTooltipView(theme: zoomed)
+        tooltipTiming = KeycapTooltipTiming(theme: zoomed)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -236,7 +242,7 @@ public final class ReaderViewController: NSViewController {
                 self.hideTooltip()
             }
         }
-        router?.environment.renderQueue.setRenderer(ReaderAppearance.renderer(for: theme))
+        router?.environment.renderQueue.setRenderer(ReaderAppearance.renderer(for: contentTheme))
         zoomObservation = ObservationLoop.observe { [weak self] in self?.applyZoom() }
         bind()
     }
@@ -274,7 +280,7 @@ public final class ReaderViewController: NSViewController {
         // The headers' Reply, Reply All and Forward open through the compose manager and are not offered until it runs
         _ = router?.environment.compose
         Task { await webKit.prepare() }
-        model.useRenderer(ReaderAppearance.renderer(for: theme))
+        model.useRenderer(ReaderAppearance.renderer(for: contentTheme))
         observation = ObservationLoop.observe { [weak self] in self?.render() }
         // Why: the meta line reads the thread list, so list changes re-run only this line, not the whole reader
         metaObservation = ObservationLoop.observe { [weak self] in
@@ -892,15 +898,12 @@ public final class ReaderViewController: NSViewController {
         guard flags.contains(.command), !flags.contains(.control), !flags.contains(.option),
               let chars = event.charactersIgnoringModifiers?.lowercased() else { return false }
         if chars == "f" || chars == "g", view.window?.firstResponder is ComposerTextView { return false }
-        if chars == "f" || (chars == "g" && !flags.contains(.shift)) || chars == "s" || chars == "=" || chars == "+"
-            || chars == "-" || chars == "0", Self.isInside(inlineComposer, view.window?.firstResponder) { return false }
+        if chars == "f" || (chars == "g" && !flags.contains(.shift)) || chars == "s",
+           Self.isInside(inlineComposer, view.window?.firstResponder) { return false }
         if chars == "f", flags.contains(.shift) { return false }
         switch chars {
         case "f": showFind()
         case "g": findAgain(backwards: flags.contains(.shift))
-        case "=", "+": preferences.zoomIn()
-        case "-": preferences.zoomOut()
-        case "0": preferences.resetZoom()
         case "s":
             guard let key = model?.focusedMessage, let view = messageViews[key], let strip = view.attachmentsStrip else { return false }
             save(strip.attachments, of: key)
@@ -975,11 +978,12 @@ public final class ReaderViewController: NSViewController {
     }
 
     private func applyZoom() {
-        let zoom = CGFloat(preferences.textZoom)
+        let zoom = self.zoom
         for view in messageViews.values { view.setZoom(zoom) }
     }
 
-    var zoom: CGFloat { CGFloat(preferences.textZoom) }
+    /// The page zoom of the email bodies: the app zoom.
+    var zoom: CGFloat { CGFloat(appZoom.factor) }
 
     private struct FindState {
         var text = ""

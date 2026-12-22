@@ -9,7 +9,7 @@ import SwiftUI
 // keeps the caret and every key.
 @MainActor
 final class SearchDropdownPanel {
-    static let shadowRoom: CGFloat = 16
+    static var shadowRoom: CGFloat { AppZoom.scaled(16) }
     static let identifier = "search.suggestionsPanel"
     /// A window capture leaves glass blank, so off-screen renders draw the panel on the system material.
     static var drawsMaterial = false
@@ -182,6 +182,7 @@ struct SearchDropdownPanelRoot: View {
         .padding(SearchDropdownPanel.shadowRoom)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.theme, theme)
+        .appZoomDefaults()
         .environment(\.colorScheme, theme.appearance == .dark ? .dark : .light)
         .tint(theme.accentFill.color)
     }

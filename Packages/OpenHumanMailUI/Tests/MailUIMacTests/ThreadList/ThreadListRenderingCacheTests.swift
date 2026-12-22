@@ -266,7 +266,7 @@ struct ThreadListRenderingCacheTests {
             @MainActor func bindTemporaryController() {
                 let store = FakeMailStore(corpus: .make(threadCount: 5, now: Self.now))
                 let model = ThreadListModel(data: store, location: .system(.inbox), account: AccountID(1))
-                let controller = ThreadListViewController(theme: .light, zoom: ReaderPreferences(defaults: nil))
+                let controller = ThreadListViewController(theme: .light, zoom: AppZoom(defaults: nil))
                 _ = controller.view
                 controller.model = model
                 weakController = controller
