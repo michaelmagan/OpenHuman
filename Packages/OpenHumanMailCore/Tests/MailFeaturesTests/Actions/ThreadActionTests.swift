@@ -646,6 +646,28 @@ import Testing
         #expect(!f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")))
     }
 
+    /// `in:` inside an operator's group is that operator's value, so these searches leave Trash and Spam out
+    @Test(arguments: ["from:bob@mixed.example -label:(in:trash)", "{from:bob@mixed.example label:(in:spam in:trash)}"])
+    func moveToInboxFromASearchThatOnlyMentionsTrashAndSpamLeavesThemAlone(_ query: String) async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, query)
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        #expect(f.store.serverLabels(of: trashed).contains(GmailLabelID("TRASH")), "\(query)")
+        #expect(f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")), "\(query)")
+    }
+
+    @Test func moveToInboxFromATrashSearchLeavesTheSpamReplyInSpam() async throws {
+        let f = ActionFixture()
+        let (thread, trashed, spam) = try await mixedConversationInSearch(f, "from:bob@mixed.example in:trash")
+        #expect(await f.run(.moveToInbox))
+        await f.toast("Moved to Inbox")
+        #expect(inInbox(f, thread))
+        #expect(!f.store.serverLabels(of: trashed).contains(GmailLabelID("TRASH")))
+        #expect(f.store.serverLabels(of: spam).contains(GmailLabelID("SPAM")))
+    }
+
     @Test func theCleanupOfferWithNothingLeftInTheInboxOffersOnlyTrash() async throws {
         let f = ActionFixture()
         let (handler, window) = try heldWindow(f)

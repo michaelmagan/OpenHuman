@@ -63,9 +63,9 @@ public final class ThreadActionHandler: ActionHandler {
             case .system(.trash): command = .untrash(targets)
             case .system(.spam): command = .markNotSpam(targets)
             case .search(let query)?:
-                let scope = SearchScope(query)
-                guard scope.trash || scope.spam else { command = .moveToInbox(targets); break }
-                return moveToInbox(fromSearch: scope, targets, request)
+                let places = environment?.data.searchPlaces(query) ?? .none
+                guard places.trash || places.spam else { command = .moveToInbox(targets); break }
+                return moveToInbox(fromSearch: places, targets, request)
             default: command = .moveToInbox(targets)
             }
             return apply(command, request, title: Titles.movedToInbox(n), advances: true)
@@ -151,11 +151,11 @@ public final class ThreadActionHandler: ActionHandler {
 
     /// A search that opens Trash or Spam can list conversations from there. Untrash and not-spam reach every such
     /// message in a conversation, so each runs only when the query opens its place; all run under one undo entry.
-    private func moveToInbox(fromSearch scope: SearchScope, _ targets: [ThreadKey],
+    private func moveToInbox(fromSearch places: SearchPlaces, _ targets: [ThreadKey],
                              _ request: ActionRequest) -> ActionPerformance {
         var commands: [MailCommand] = []
-        if scope.trash { commands.append(.untrash(targets)) }
-        if scope.spam { commands.append(.markNotSpam(targets)) }
+        if places.trash { commands.append(.untrash(targets)) }
+        if places.spam { commands.append(.markNotSpam(targets)) }
         let steps = MailSteps.sequence(commands + [.moveToInbox(targets)])
         return apply(.moveToInbox(targets), request, title: Titles.movedToInbox(targets.count), advances: true,
                      steps: steps)
