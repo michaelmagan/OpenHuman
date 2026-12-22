@@ -365,4 +365,129 @@ import Testing
         let open = try f.ops([.pending])
         #expect(open.isEmpty)
     }
+
+    // MARK: Trash, spam and the Inbox
+
+    @Test func undoLeavesMailTrashedOrSpammedSinceAlone() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: ["INBOX"]),
+                      .fixture("m2", thread: "t2", minutes: 2, labels: ["INBOX"]),
+                      .fixture("m3", thread: "t3", minutes: 3, labels: ["INBOX"])])
+        let refs = try ["t1", "t2", "t3"].map { try f.ref($0) }
+        let receipt = try f.store.apply(.snooze(refs, until: nine), origin: .app)
+        try f.drain()
+        let (kMark, k9) = (try key(f, marker), try key(f, snooze9))
+        try remote(f, "m1", add: ["TRASH"], remove: [])
+        try remote(f, "m2", add: ["SPAM"], remove: [])
+
+        let undone = try #require(try f.store.undo(receipt, origin: .app))
+        for id in undone.operationIDs {
+            guard case let .modifyLabels(ids, _, _, _) = try f.op(id).payload else { continue }
+            #expect(ids == [GmailMessageID("m3")])
+        }
+        try f.drain()
+        let (m1, m2, m3) = (try f.server("m1"), try f.server("m2"), try f.server("m3"))
+        #expect(m1 == ["TRASH", kMark, k9])
+        #expect(m2 == ["SPAM", kMark, k9])
+        #expect(m3 == ["INBOX"])
+    }
+
+    @Test func redoAfterAMoveToTheInboxElsewhereKeepsTheMove() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: [])])
+        let refs = [try f.ref("t1")]
+        let receipt = try f.store.apply(.snooze(refs, until: nine), origin: .app)
+        try f.drain()
+        let undone = try #require(try f.store.undo(receipt, origin: .app))
+        try f.drain()
+        try remote(f, "m1", add: ["INBOX"], remove: [])
+
+        let redone = try f.store.undo(undone, origin: .app)
+        #expect(redone == nil)
+        let open = try f.ops([.pending])
+        #expect(open.isEmpty)
+        let m1 = try f.effective("m1")
+        #expect(m1 == ["INBOX"])
+        let snooze = try f.snoozeRow("t1")
+        #expect(snooze == nil)
+        let inbox = try f.inbox()
+        #expect(inbox == ["t1"])
+    }
+
+    @Test func undoOfARescheduleAfterAMoveToTheInboxElsewhereAddsNoReminder() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: [])])
+        let refs = [try f.ref("t1")]
+        _ = try f.store.apply(.snooze(refs, until: ten), origin: .app)
+        try f.drain()
+        let receipt = try f.store.apply(.snooze(refs, until: nine), origin: .app)
+        try f.drain()
+        let (kMark, k9) = (try key(f, marker), try key(f, snooze9))
+        // Gmail on the phone adds INBOX and leaves our labels
+        try remote(f, "m1", add: ["INBOX"], remove: [])
+
+        let undone = try f.store.undo(receipt, origin: .app)
+        #expect(undone == nil)
+        let m1 = try f.effective("m1")
+        #expect(m1 == ["INBOX", kMark, k9])
+        let stampAt10 = try f.raw("SELECT key FROM labels WHERE name = ?", [snooze10]).first
+        let k10: String? = stampAt10?["key"]
+        #expect(k10.map { !m1.contains($0) } ?? true)
+    }
+
+    // MARK: Another device
+
+    /// The second Mac or the phone sees another device's snooze and then its undo only through Gmail history.
+    @Test func anUndoSyncedFromAnotherDeviceDoesNotMoveTheThreadUp() throws {
+        let f = try MutationFixture()
+        let future = "OpenHuman/Reminder/20991012T0900Z"
+        try f.labels([("L_mark", marker), ("L_future", future), ("L_s9", snooze9)])
+        try f.upsert([.fixture("m1", thread: "t1", minutes: 1, labels: ["INBOX"]),
+                      .fixture("m2", thread: "t2", minutes: 2, labels: ["INBOX"]),
+                      .fixture("m3", thread: "t3", minutes: 3, labels: ["INBOX"])])
+        let before = try f.inbox()
+        #expect(before == ["t3", "t2", "t1"])
+
+        try remote(f, "m1", add: ["L_mark", "L_future"], remove: ["INBOX"])
+        let snoozed = try f.inbox()
+        #expect(snoozed == ["t3", "t2"])
+        try remote(f, "m1", add: ["INBOX"], remove: ["L_mark", "L_future"])
+        let after = try f.inbox()
+        #expect(after == before, "an undo is not a wake")
+        let boost: Int64? = try f.threadRow("t1")["sort_boost_at"]
+        #expect(boost == nil)
+
+        // A reminder that was due and disappears is still a wake: the thread comes back on top
+        try remote(f, "m2", add: ["L_mark", "L_s9"], remove: ["INBOX"])
+        try remote(f, "m2", add: ["INBOX"], remove: ["L_mark", "L_s9"])
+        let woken = try f.inbox()
+        #expect(woken == ["t2", "t3", "t1"])
+    }
+
+    // MARK: Echo path
+
+    /// The other device's change arrives after Gmail has echoed ours through history, with the op links still in place.
+    @Test func aNewerReminderAfterTheEchoIsKept() throws {
+        let f = try MutationFixture()
+        let refs = try f.seed(1)
+        let receipt = try f.store.apply(.snooze(refs, until: nine), origin: .app)
+        try f.drain()
+        let (kMark, k9) = (try key(f, marker), try key(f, snooze9))
+        try f.labels([("L_s10", snooze10)])
+        _ = try f.store.applyLabelDeltas([LabelDelta(gmailMessageID: GmailMessageID("m1"), historyID: HistoryID(1_000_000),
+                                                     added: [GmailLabelID(kMark), GmailLabelID(k9)],
+                                                     removed: [GmailLabelID("INBOX")], fullSetIfKnown: nil)],
+                                         account: f.account)
+        _ = try f.store.applyLabelDeltas([LabelDelta(gmailMessageID: GmailMessageID("m1"), historyID: HistoryID(1_000_001),
+                                                     added: [GmailLabelID("L_s10")], removed: [GmailLabelID(k9)],
+                                                     fullSetIfKnown: nil)],
+                                         account: f.account)
+
+        let undone = try f.store.undo(receipt, origin: .app)
+        #expect(undone == nil)
+        let m1 = try f.effective("m1")
+        #expect(m1 == [kMark, "L_s10", "UNREAD"])
+        let wake: Int64? = try f.snoozeRow("t1")?["wake_at"]
+        #expect(wake == epochMillis(ten))
+    }
 }

@@ -5,6 +5,8 @@ import OpenHumanCore
 // Why: undo of a reminder reverses only what that reminder changed, message by message, and only while the message
 // still shows exactly the reminder labels it left. A move back to the Inbox, a newer reminder or a wake made since,
 // here or on another device, is kept. Undo is never a wake: it does not mark anything unread or move a thread up.
+// Trash and spam are kept too. The check runs on local state, so a reminder changed elsewhere and not yet synced can
+// still lose its marker to an undo; Gmail's modify has no precondition to close that window.
 extension SnoozeMutations {
     /// INBOX and the reminder labels: the reminder and legacy snooze markers and stamps, Someday and Returned.
     static func isUndoLabel(_ name: String) -> Bool {
@@ -109,10 +111,15 @@ extension SnoozeMutations {
             let index = try LabelIndex.load(account: a, in: db)
             let targets = try ThreadActions.messageTargets(account: a, ids: edit.ids, in: db)
             let now = try undoNames(targets, index: index, account: a, in: db)
-            let left = family(Set(edit.remove.map(\.rawValue)))
+            let after = Set(edit.remove.map(\.rawValue))
+            let left = family(after)
+            let restoresStamp = edit.add.contains { isStamp($0.rawValue) }
             var inInbox: [String: Bool] = [:]
-            for t in targets where family(now[t.mid] ?? []) == left {
-                inInbox[t.gmailID] = (now[t.mid] ?? []).contains("INBOX")
+            for t in targets where !isTrashOrSpam(t) && family(now[t.mid] ?? []) == left {
+                let inbox = (now[t.mid] ?? []).contains("INBOX")
+                // Why: a reminder on an Inbox thread reads as woken by mail; a move to the Inbox made since wins
+                if inbox && !after.contains("INBOX") && restoresStamp { continue }
+                inInbox[t.gmailID] = inbox
             }
             matching.append(inInbox)
             for t in targets { seen.insert(t.tid) }
@@ -128,12 +135,17 @@ extension SnoozeMutations {
         }
         try LabelOverlay.recompute(mids: mids, in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
-        // Why: the aggregator takes a reminder leaving a thread in the Inbox for a wake and moves the thread up
+        // Why: the aggregator reads a due reminder leaving for the Inbox as a wake, but undo of an overdue one is not
         let stmt = try db.cached("UPDATE threads SET sort_boost_at = ? WHERE tid = ?")
         for (tid, boost) in boosts { try stmt.execute(arguments: [boost, tid]) }
         guard !ops.isEmpty || !cancelled.isEmpty else { return nil }
         let redo = edits.map { MessageLabelEdit(account: $0.account, ids: $0.ids, add: $0.remove, remove: $0.add) }
         return ActionReceipt(operationIDs: ops, undo: tag(refs, labels: redo.flatMap(\.add)), exactUndo: .modifyMessages(redo))
+    }
+
+    /// Trash and spam are left alone: undo never puts INBOX or a reminder on mail the user has since thrown away.
+    static func isTrashOrSpam(_ target: OpTarget) -> Bool {
+        target.labels.contains("TRASH") || target.labels.contains("SPAM")
     }
 
     static func sortBoosts(tids: Set<Int64>, in db: Database) throws -> [(tid: Int64, boost: Int64?)] {
@@ -163,7 +175,7 @@ extension SnoozeMutations {
         try MailStore.requireWritableAccount(edit.account, in: db)
         let index = try LabelIndex.load(account: a, in: db)
         let ids = edit.ids.filter { inInbox[$0.rawValue] != nil }
-        let targets = try ThreadActions.messageTargets(account: a, ids: ids, in: db)
+        let targets = try ThreadActions.messageTargets(account: a, ids: ids, in: db).filter { !isTrashOrSpam($0) }
         let now = try undoNames(targets, index: index, account: a, in: db)
         let before = Set(edit.add.map(\.rawValue)), after = Set(edit.remove.map(\.rawValue))
         let wanted = family(before)
@@ -177,7 +189,8 @@ extension SnoozeMutations {
             let has = now[t.mid] ?? []
             var add = wanted.subtracting(family(has)), remove = family(has).subtracting(wanted)
             // Why: cancelling the change's unsent op can bring back an INBOX that an earlier, superseded op removed
-            let inbox = toInbox || (!fromInbox && inInbox[t.gmailID] == true)
+            // Why: a reminder never stays on an Inbox message, as in remind()
+            let inbox = !wanted.contains(where: isStamp) && (toInbox || (!fromInbox && inInbox[t.gmailID] == true))
             if inbox && !has.contains("INBOX") { add.insert("INBOX") }
             if !inbox && has.contains("INBOX") { remove.insert("INBOX") }
             guard !add.isEmpty || !remove.isEmpty else { continue }
