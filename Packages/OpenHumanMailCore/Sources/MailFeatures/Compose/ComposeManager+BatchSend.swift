@@ -40,9 +40,28 @@ struct BatchSend {
     var failedAtStart: [Failure] = []
     var reminders: SentMailReminderRule?
     var undoEntry: UndoCoordinator.Entry.ID?
+    /// The drafts are still being handed to the send queue; the Undo entry is already up
+    var queuing = false
+    /// Undo came while queuing: the drafts not queued yet stay in Drafts
+    var undone = false
+    /// The app is quitting: the drafts not queued yet stay in Drafts
+    var stopped = false
+    /// An Undo is cancelling the queued drafts; the batch is reported once it has finished
+    var undoing = false
+    /// Drafts whose send Undo is cancelling. The store puts a cancelled draft back to editing, which its follower
+    /// must not read as a failed send
+    var cancelling: Set<UUID> = []
+    /// Drafts whose follower stopped on that row while their cancel was under way; followed again if it is refused
+    var unfollowed: Set<UUID> = []
+    /// When the Undo window ends, on the clock the holds run from
+    var undoEnds: Date?
+    /// Drafts left in Drafts because Undo or Quit came before they were queued
+    var notQueued = 0
+    /// An Undo or a Quit waiting for queuing to stop. Each is told how many drafts were never queued
+    var queueWaiters: [CheckedContinuation<Int, Never>] = []
 
     var isSettled: Bool {
-        items.allSatisfy { $0.state != .held && $0.state != .sending }
+        !queuing && !undoing && items.allSatisfy { $0.state != .held && $0.state != .sending }
     }
 
     var failures: [Failure] {
@@ -172,11 +191,32 @@ extension ComposeManager {
         guard canSend, let commands = environment.commands, !drafts.isEmpty else { return start }
         let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
         undoSendSeconds = seconds
-        var batch = BatchSend(kind: kind, reminders: reminders)
         let ordered = Self.byAccount(drafts)
-        for draft in ordered {
+        let id = UUID()
+        // Why: queuing a large batch can take longer than the undo window. The Undo entry is up before the first draft
+        // is queued, and every hold runs from this one moment, so each draft gets the whole window from when Undo
+        // appears. Every hold ends a short grace after the Undo expires, so an Undo pressed just before it does still
+        // reaches the store while a send call is in flight or the cancels are slow. Drafts queued after that go at
+        // once: the batch could have been undone until then. The Undo's expiry and every hold come from this one
+        // reading of the clock
+        let began = timing.now()
+        let deadline = began.addingTimeInterval(TimeInterval(seconds))
+        batches[id] = BatchSend(kind: kind, reminders: reminders, queuing: true, undoEnds: deadline)
+        // Why: the toast shows once a draft is queued, so a batch that fails at once shows only the error
+        let entry = push(Self.batchTitle(kind, ordered, count: ordered.count), .sendBatch(batch: id),
+                         expiresAt: deadline, showsToast: false)
+        batches[id]?.undoEntry = entry
+        for (index, draft) in ordered.enumerated() {
+            guard let batch = batches[id], !batch.undone, !batch.stopped else {
+                batches[id]?.notQueued = ordered.count - index
+                break
+            }
+            dropBatchUndoOncePast(id)
+            let queued = batches[id]?.items.count ?? 0
+            let extra = batchPacing.extraHold(at: queued, of: ordered.count) / .seconds(1)
+            let ends = began.addingTimeInterval(TimeInterval(seconds) + Self.batchHoldGrace + extra)
             do {
-                let hold = Duration.seconds(seconds) + batchPacing.extraHold(at: batch.items.count, of: ordered.count)
+                let hold = Duration.seconds(max(0, ends.timeIntervalSince(timing.now())))
                 let token = try await commands.send(draft.id, undoWindow: hold)
                 var item = BatchSend.Item(id: UUID(), draft: draft, token: token)
                 if let reminders {
@@ -186,39 +226,58 @@ extension ComposeManager {
                 }
                 let until = Date().addingTimeInterval(token.sendAfter.timeIntervalSince(timing.now()))
                 addSending(sendingMessage(item, state: .queued(until: until)))
-                batch.items.append(item)
+                batches[id]?.items.append(item)
+                if let entry { sendingUndoEntries[item.id] = entry }
                 start.queued.append(draft.id)
+                track(watchBatchItem(id, item: item))
+                if let entry = batches[id]?.undoEntry { environment.undo?.showToast(entry) }
             } catch {
-                batch.failedAtStart.append(BatchSend.Failure(draft: draft, detail: (error as? MailPortError)?.description))
+                batches[id]?.failedAtStart.append(BatchSend.Failure(draft: draft,
+                                                                    detail: (error as? MailPortError)?.description))
                 start.failed.append(draft.id)
+                if let entry = batches[id]?.undoEntry, case .checked = kind {
+                    environment.undo?.retitle(entry, Self.batchTitle(kind, ordered,
+                                                                     count: ordered.count - start.failed.count))
+                }
             }
         }
-        let id = UUID()
+        batches[id]?.queuing = false
+        // An Undo or Quit that came while queuing goes on once this returns to the main actor, after the bookkeeping
+        // below
+        let notQueued = batches[id]?.notQueued ?? 0
+        for waiter in batches[id]?.queueWaiters ?? [] { waiter.resume(returning: notQueued) }
+        batches[id]?.queueWaiters = []
+        guard let batch = batches[id] else { return start }
         guard !batch.items.isEmpty else {
+            dropBatchUndo(batch)
+            batches[id] = nil
             report(batch)
             return start
         }
         start.batch = id
-        batches[id] = batch
-        let count = batch.items.count
-        let earliest = batch.items.map(\.token.sendAfter).min() ?? timing.now()
-        let expiresAt = undoDeadline(after: earliest.timeIntervalSince(timing.now()))
-        let title: LocalizedStringResource
-        if case .scheduledNow = kind, let only = batch.items.first {
-            let fields = only.draft.fields
-            title = "Sending to \(Self.recipientSummary(fields.to + fields.cc + fields.bcc))…"
-        } else {
-            title = count == 1 ? "Sending 1 draft…" : "Sending \(count) drafts…"
-        }
-        if let entry = push(title, .sendBatch(batch: id), expiresAt: expiresAt) {
-            batches[id]?.undoEntry = entry
-            for item in batch.items { sendingUndoEntries[item.id] = entry }
+        if let entry = batch.undoEntry, !batch.undone, batch.items.count != ordered.count {
+            environment.undo?.retitle(entry, Self.batchTitle(kind, ordered, count: batch.items.count))
         }
         updateSendingLine()
-        for item in batch.items { track(watchBatchItem(id, item: item)) }
+        // Why: a slow queue may have outrun the window; once nothing is held the Undo goes, and a batch already out is
+        // reported
+        dropBatchUndoOncePast(id)
+        settleBatch(id)
         // Why: every reminder intent is stored before the batch is reported started, so all survive a relaunch
         if batch.items.contains(where: { $0.reminder != nil }) { await sendReminderUpdate?.value }
         return start
+    }
+
+    /// How long every batch hold outlasts the Undo offered for it.
+    static let batchHoldGrace: TimeInterval = 2
+
+    private static func batchTitle(_ kind: BatchSend.Kind, _ drafts: [DraftSummary],
+                                   count: Int) -> LocalizedStringResource {
+        if case .scheduledNow = kind, let only = drafts.first {
+            let fields = only.fields
+            return "Sending to \(recipientSummary(fields.to + fields.cc + fields.bcc))…"
+        }
+        return count == 1 ? "Sending 1 draft…" : "Sending \(count) drafts…"
     }
 
     func sendScheduledNowAction(in thread: ThreadKey) -> ActionPerformance {
@@ -365,7 +424,7 @@ extension ComposeManager {
         let token = item.token
         return Task { [weak self] in
             let wait = token.sendAfter.timeIntervalSince(timing.now())
-            if wait > 0 { try? await timing.sleep(.milliseconds(Int(wait * 1000))) }
+            if wait > 0 { try? await timing.sleepUntilSend(.milliseconds(Int(wait * 1000))) }
             // Why: quitting sends held items at once and marks them sending; they are still followed to the end
             guard let self, let state = self.batchItem(batch, item.id)?.state, state == .held || state == .sending
             else { return }
@@ -387,6 +446,11 @@ extension ComposeManager {
                 case .sending?:
                     continue
                 case .failed?, .editing?:
+                    // Why: Undo cancelling this send puts the draft back to editing; Undo decides what happened to it
+                    if batches[batch]?.cancelling.contains(item.id) == true {
+                        batches[batch]?.unfollowed.insert(item.id)
+                        return
+                    }
                     finishBatchItem(batch, item, .failed(row?.lastError))
                     return
                 case .scheduled?, .discarded?:
@@ -465,9 +529,13 @@ extension ComposeManager {
         report(batch)
     }
 
-    /// Once no draft in the batch can be held back any more, its Undo toast goes, even if the pointer is keeping it.
+    /// Once the window has passed, or no draft in the batch can be held back any more, its Undo toast goes, even if
+    /// the pointer is keeping it: its Undo would do nothing.
     private func dropBatchUndoOncePast(_ id: UUID) {
-        guard let batch = batches[id], !batch.items.contains(where: { $0.state == .held }) else { return }
+        guard let batch = batches[id], batch.undoEntry != nil else { return }
+        let expired = batch.undoEnds.map { timing.now() >= $0 } ?? false
+        let nothingHeld = !batch.queuing && !batch.items.contains(where: { $0.state == .held })
+        guard expired || nothingHeld else { return }
         dropBatchUndo(batch)
         batches[id]?.undoEntry = nil
     }
@@ -566,40 +634,70 @@ extension ComposeManager {
     }
 
     func undoBatch(_ id: UUID) async throws {
-        guard let commands = environment.commands, let batch = batches[id] else { return }
-        var cancelled = 0
+        guard let commands = environment.commands, let kind = batches[id]?.kind else { return }
+        // Why: Undo while drafts are still being queued stops the rest from being queued. Drafts already queued are
+        // cancelled at once, before their holds can end while the draft in flight is still being queued; that one,
+        // and any queued meanwhile, are cancelled once queuing stops. The batch is not reported until Undo is done
+        batches[id]?.undone = true
+        batches[id]?.undoing = true
+        var cancelled: [BatchSend.Item] = []
         var late = 0
+        var tried: Set<UUID> = []
         var failure: (any Error)?
-        for item in batch.items {
-            guard batchItem(id, item.id)?.state == .held else {
-                if batchItem(id, item.id)?.state == .sending { late += 1 }
-                continue
-            }
-            do {
-                if try await commands.cancelSend(item.token) {
-                    cancelled += 1
-                    finishBatchItem(id, item, .cancelled)
-                } else {
-                    late += 1
+        func cancelQueued() async {
+            for item in batches[id]?.items ?? [] where !tried.contains(item.id) {
+                tried.insert(item.id)
+                // Why: a draft marked sending only means its hold ended; the store still cancels it until the send
+                // queue has taken it, and refuses once it has
+                guard let state = batchItem(id, item.id)?.state, state == .held || state == .sending else { continue }
+                batches[id]?.cancelling.insert(item.id)
+                var undone = false
+                do {
+                    undone = try await commands.cancelSend(item.token)
+                    if !undone { late += 1 }
+                } catch {
+                    failure = error
                 }
-            } catch {
-                failure = error
+                batches[id]?.cancelling.remove(item.id)
+                let unfollowed = batches[id]?.unfollowed.remove(item.id) != nil
+                if undone {
+                    cancelled.append(item)
+                    finishBatchItem(id, item, .cancelled)
+                } else if unfollowed {
+                    track(Task { [weak self] in await self?.followBatchItem(id, item: item) })
+                }
             }
         }
-        if let failure, batches[id]?.items.contains(where: { $0.state == .held }) == true { throw failure }
-        if case .scheduledNow(let at, let condition) = batch.kind, cancelled > 0 {
-            await putScheduleBack(batch.items[0].draft.id, at: at, condition: condition, reminder: batch.items[0].reminder)
+        await cancelQueued()
+        var notQueued: Int?
+        if batches[id]?.queuing == true {
+            notQueued = await withCheckedContinuation { batches[id]?.queueWaiters.append($0) }
+        }
+        // Why: a draft can be queued while the first pass is cancelling, after which queuing stops on its own; it is
+        // in neither pass's list unless this runs again whatever the state of queuing
+        await cancelQueued()
+        let back = cancelled.count + (notQueued ?? batches[id]?.notQueued ?? 0)
+        let stillHeld = batches[id]?.items.contains(where: { $0.state == .held }) == true
+        batches[id]?.undoing = false
+        settleBatch(id)
+        if let failure, stillHeld { throw failure }
+        if case .scheduledNow(let at, let condition) = kind, let first = cancelled.first {
+            await putScheduleBack(first.draft.id, at: at, condition: condition, reminder: first.reminder)
             return
         }
-        if late > 0 {
-            let text = late == 1 ? String(localized: "Too late to undo 1 draft: it's already on its way.")
-                                 : String(localized: "Too late to undo \(late) drafts: they're already on their way.")
-            environment.notices.post(text, style: .info, duration: NoticeCenter.infoDuration)
-        } else if cancelled > 0 {
-            let text = cancelled == 1 ? String(localized: "Not sent. The draft is back in Drafts.")
-                                      : String(localized: "Not sent. The \(cancelled) drafts are back in Drafts.")
-            environment.notices.post(text, style: .info, duration: NoticeCenter.infoDuration)
+        let text: String
+        if late > 0, back > 0 {
+            text = String(localized: "\(back) back in Drafts. Too late for \(late).")
+        } else if late > 0 {
+            text = late == 1 ? String(localized: "Too late to undo 1 draft: it's already on its way.")
+                             : String(localized: "Too late to undo \(late) drafts: they're already on their way.")
+        } else if back > 0 {
+            text = back == 1 ? String(localized: "Not sent. The draft is back in Drafts.")
+                             : String(localized: "Not sent. The \(back) drafts are back in Drafts.")
+        } else {
+            return
         }
+        environment.notices.post(text, style: .info, duration: NoticeCenter.infoDuration)
     }
 
     private func putScheduleBack(_ draft: DraftKey, at date: Date, condition: SendLaterCondition,
@@ -627,8 +725,16 @@ extension ComposeManager {
         batches.values.reduce(0) { total, batch in total + batch.items.count { $0.state == .held } }
     }
 
+    var isQueuingBatch: Bool { batches.values.contains(where: \.queuing) }
+
+    /// On quit: stops every batch still being queued, so the drafts not queued yet stay in Drafts, then sends at once
+    /// every draft already queued, the one in flight included, as quitting does with any held send.
     func releaseHeldBatches() async {
         let commands = environment.commands
+        for id in Array(batches.keys) where batches[id]?.queuing == true {
+            batches[id]?.stopped = true
+            _ = await withCheckedContinuation { batches[id]?.queueWaiters.append($0) }
+        }
         for (id, batch) in batches {
             for item in batch.items where batchItem(id, item.id)?.state == .held {
                 setBatchItem(id, item.id, .sending)

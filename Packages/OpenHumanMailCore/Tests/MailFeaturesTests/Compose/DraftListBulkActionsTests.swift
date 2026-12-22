@@ -132,6 +132,11 @@ import Testing
         await f.toast("Deleted \(rows.count) drafts")
         await soon { scheduled.allSatisfy { registry.isOpen($0.id) } }
         #expect(!f.recorder.calls.contains("send") && f.store.sentMessages.isEmpty)
+        // The schedules are off in the store before Undo, so the checks below see them put back, not still there
+        for draft in scheduled {
+            let id = draft.id
+            await eventuallyAsync { await f.draftRow(id)?.status != .scheduled }
+        }
 
         #expect(await f.run(.undo))
         await soon { Set(listed(f)) == Set(rows) }

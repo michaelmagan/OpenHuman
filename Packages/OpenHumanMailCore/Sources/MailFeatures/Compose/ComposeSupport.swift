@@ -10,16 +10,24 @@ public struct ComposeTiming: Sendable {
     public var bodySyncDelay: Duration
     public var now: @Sendable () -> Date
     public var sleep: @Sendable (Duration) async throws -> Void
+    /// The wait for a held send's undo window to end; `sleep` when nil
+    public var sendWait: (@Sendable (Duration) async throws -> Void)?
 
     public init(autosaveDelay: Duration = .seconds(1), discardWindow: Duration = .seconds(6),
                 bodySyncDelay: Duration = .milliseconds(250),
                 now: @escaping @Sendable () -> Date = { Date() },
-                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                sendWait: (@Sendable (Duration) async throws -> Void)? = nil) {
         self.autosaveDelay = autosaveDelay
         self.discardWindow = discardWindow
         self.bodySyncDelay = bodySyncDelay
         self.now = now
         self.sleep = sleep
+        self.sendWait = sendWait
+    }
+
+    func sleepUntilSend(_ duration: Duration) async throws {
+        try await (sendWait ?? sleep)(duration)
     }
 }
 
