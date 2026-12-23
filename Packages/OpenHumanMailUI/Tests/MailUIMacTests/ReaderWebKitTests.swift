@@ -254,6 +254,10 @@ struct ReaderWebKitTests {
             ReaderWebKit.shared.pool.recycle(view)
             window.close()
         }
+        // Why: the view has no intrinsic width, so a layout pass would shrink it to zero and every page would overflow.
+        // The constraint goes away with the superview when the view is recycled.
+        let container = try #require(window.contentView)
+        view.trailingAnchor.constraint(equalTo: container.trailingAnchor).isActive = true
         try await Reports.heights(of: view).wait { view.isShown && view.horizontallyScrollable }
 
         let enclosing = ScrollRecorder()
@@ -275,8 +279,9 @@ struct ReaderWebKitTests {
         view.load(narrow, width: 600, zoom: 1)
         #expect(!view.horizontallyScrollable)
         try await Reports.heights(of: view).wait { view.isShown }
+        #expect(view.bounds.width == 600, "the narrow page is laid out at the pane's width, not \(view.bounds.width)")
         view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0, in: view)))
-        #expect(!view.horizontallyScrollable)
+        #expect(!view.horizontallyScrollable, "a page that fits, measured at \(view.bounds.width) pt, is not scrollable")
         #expect(enclosing.events == 2, "a page that fits leaves sideways scrolling to the conversation")
     }
 
