@@ -248,28 +248,65 @@ struct ReaderWebKitTests {
             Issue.record("expected html"); return
         }
         let view = try #require(ReaderWebView.make(for: rendered, width: 600))
-        defer { ReaderWebKit.shared.pool.recycle(view) }
         view.setFrameSize(NSSize(width: 600, height: 200))
+        let window = TestWindows.window(view, size: NSSize(width: 600, height: 200))
+        defer {
+            ReaderWebKit.shared.pool.recycle(view)
+            window.close()
+        }
         try await Reports.heights(of: view).wait { view.isShown && view.horizontallyScrollable }
 
         let enclosing = ScrollRecorder()
         view.nextResponder = enclosing
-        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0)))
-        #expect(enclosing.events == 0, "a sideways wheel over a wide page must pan the page")
-        view.scrollWheel(with: try #require(Self.wheelEvent(dx: 0, dy: -40)))
+        func scrollLeft() async -> Double {
+            let value = try? await view.evaluateJavaScript("document.scrollingElement.scrollLeft", in: nil, contentWorld: .defaultClient)
+            return (value as? Double) ?? -1
+        }
+        #expect(await scrollLeft() == 0)
+
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: 0, dy: -40, in: view)))
         #expect(enclosing.events == 1, "vertical scrolling still scrolls the conversation")
+        #expect(await scrollLeft() == 0, "vertical input must not pan the page")
+
+        for _ in 0..<4 { view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0, in: view))) }
+        #expect(enclosing.events == 1, "a sideways wheel over a wide page must pan the page")
+        try await until { await scrollLeft() > 0 }
 
         view.load(narrow, width: 600, zoom: 1)
         #expect(!view.horizontallyScrollable)
         try await Reports.heights(of: view).wait { view.isShown }
-        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0)))
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0, in: view)))
         #expect(!view.horizontallyScrollable)
         #expect(enclosing.events == 2, "a page that fits leaves sideways scrolling to the conversation")
     }
 
-    static func wheelEvent(dx: Int32, dy: Int32) -> NSEvent? {
-        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
-            .flatMap(NSEvent.init(cgEvent:))
+    @Test func recyclingAViewDropsItsScrollRouting() throws {
+        let (view, _) = try controlledReader()
+        view.heldScrollEvents = [try #require(Self.wheelEvent(dx: -40, dy: 0))]
+        let began = ReaderScrollRouter.Event(phase: .began, momentumPhase: [], deltaX: -8, deltaY: 0)
+        let momentum = ReaderScrollRouter.Event(phase: [], momentumPhase: .changed, deltaX: -8, deltaY: 0)
+        #expect(view.scrollRouter.route(began, horizontallyScrollable: true) == .send(.content))
+        #expect(view.scrollRouter.route(momentum, horizontallyScrollable: true) == .send(.content))
+        view.resetForPool()
+        #expect(view.heldScrollEvents.isEmpty)
+        #expect(view.scrollRouter.route(momentum, horizontallyScrollable: true) == .send(.enclosing),
+                "a reused view starts with no routing lock")
+    }
+
+    // With a view, the event is aimed at the middle of it so WebKit hit-tests the page.
+    static func wheelEvent(dx: Int32, dy: Int32, in view: NSView? = nil) -> NSEvent? {
+        guard let cgEvent = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                    wheel1: dy, wheel2: dx, wheel3: 0) else { return nil }
+        if let view, let window = view.window, let screen = NSScreen.screens.first {
+            let middle = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            let onScreen = window.convertPoint(toScreen: middle)
+            cgEvent.location = CGPoint(x: onScreen.x, y: screen.frame.height - onScreen.y)
+            // kCGMouseEventWindowUnderMousePointer
+            if let field = CGEventField(rawValue: 91) {
+                cgEvent.setIntegerValueField(field, value: Int64(window.windowNumber))
+            }
+        }
+        return NSEvent(cgEvent: cgEvent)
     }
 
     @Test func contentScriptsDoNotRun() async throws {

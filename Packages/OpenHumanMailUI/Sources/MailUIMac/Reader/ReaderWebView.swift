@@ -61,8 +61,9 @@ public final class ReaderWebView: WKWebView {
     public private(set) var loadCount = 0
     // The page is wider than the view, so sideways scrolling belongs to the web view
     private(set) var horizontallyScrollable = false
-    private var scrollRouter = ReaderScrollRouter()
-    private var heldScrollEvents: [NSEvent] = []
+    // Internal so tests can observe what a recycled view carries over
+    var scrollRouter = ReaderScrollRouter()
+    var heldScrollEvents: [NSEvent] = []
 
     init(mode: ReaderWebKit.Mode, configuration: WKWebViewConfiguration, webKit: ReaderWebKit) {
         self.mode = mode
@@ -308,6 +309,8 @@ public final class ReaderWebView: WKWebView {
         pendingReport = nil
         selfGrowth = ReaderSelfGrowthGuard()
         horizontallyScrollable = false
+        scrollRouter = ReaderScrollRouter()
+        heldScrollEvents.removeAll()
         awaitsLayoutWidth = false
         shown = false
         committed = false

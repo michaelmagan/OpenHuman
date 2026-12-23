@@ -80,7 +80,7 @@ struct ReaderScrollRouterTests {
             == [.send(.content), .send(.enclosing), .send(.enclosing)])
     }
 
-    @Test func overflowMessagesAreValidated() {
+    @MainActor @Test func overflowMessagesAreValidated() {
         #expect(OverflowMessageRouter.parse(NSNumber(value: 1)) == true)
         #expect(OverflowMessageRouter.parse(NSNumber(value: 0)) == false)
         #expect(OverflowMessageRouter.parse(NSNumber(value: 2)) == nil)
