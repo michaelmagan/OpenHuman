@@ -72,6 +72,34 @@ struct ReaderScrollRouterTests {
         ])
     }
 
+    @Test func aTouchThatNeverBeginsIsCancelledWhereItWasAnnounced() {
+        // The previous swipe ended without its momentum clearing the lock, then a touch comes and goes
+        let panned = [Self.gesture(.began, -8, 0), Self.gesture(.changed, -9, 0), Self.gesture(.ended, 0, 0)]
+        #expect(Self.routes(panned + [Self.gesture(.mayBegin, 0, 0), Self.gesture(.cancelled, 0, 0)])
+            == [.send(.content), .send(.content), .send(.content), .send(.enclosing), .send(.enclosing)])
+        // After the momentum of a pan, a touch that is cancelled stays with the conversation too
+        let coasted = panned + [Self.momentum(.began, -8, 0), Self.momentum(.ended, 0, 0)]
+        #expect(Self.routes(coasted + [Self.gesture(.mayBegin, 0, 0), Self.gesture(.cancelled, 0, 0)]).suffix(2)
+            == [.send(.enclosing), .send(.enclosing)])
+        // A touch during momentum: the momentum keeps its target, the touch and its cancellation go together
+        #expect(Self.routes(panned + [Self.momentum(.began, -8, 0), Self.gesture(.mayBegin, 0, 0),
+                                      Self.momentum(.changed, -4, 0), Self.gesture(.cancelled, 0, 0),
+                                      Self.momentum(.changed, -2, 0)]).suffix(4)
+            == [.send(.enclosing), .send(.content), .send(.enclosing), .send(.content)])
+        // The next gesture is decided fresh, and a later cancellation of a real gesture follows its lock
+        #expect(Self.routes(coasted + [Self.gesture(.mayBegin, 0, 0), Self.gesture(.cancelled, 0, 0),
+                                       Self.gesture(.mayBegin, 0, 0), Self.gesture(.began, -8, 0),
+                                       Self.gesture(.cancelled, 0, 0)]).suffix(3)
+            == [.send(.enclosing), .send(.content), .send(.content)])
+    }
+
+    @Test func aStaleLockDoesNotOutliveItsMomentum() {
+        // Momentum arriving with no gesture before it has nothing to continue
+        let events = [Self.gesture(.began, -8, 0), Self.momentum(.began, -8, 0), Self.momentum(.ended, 0, 0),
+                      Self.momentum(.began, -8, 0)]
+        #expect(Self.routes(events) == [.send(.content), .send(.content), .send(.content), .send(.enclosing)])
+    }
+
     @Test func aMouseWheelDecidesEachStepOnItsOwn() {
         // Shift + wheel reaches the app as a horizontal delta
         #expect(Self.routes([Self.wheel(-3, 0), Self.wheel(0, -3), Self.wheel(-3, 1), Self.wheel(1, 1)])

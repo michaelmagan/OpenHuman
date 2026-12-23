@@ -27,16 +27,33 @@ struct ReaderScrollRouter {
 
     private var lock: Target?
     private var held = 0
+    // A touch that may become a gesture was sent to the conversation: whatever ends it goes the same way
+    private var mayBeginPending = false
 
     mutating func route(_ event: Event, horizontallyScrollable: Bool) -> Routing {
         if event.phase.isEmpty, event.momentumPhase.isEmpty {
             // A mouse wheel (Shift + wheel arrives as a horizontal delta): each event decides on its own
             lock = nil
             held = 0
+            mayBeginPending = false
             return .send(Self.target(event, horizontallyScrollable: horizontallyScrollable))
         }
-        if !event.momentumPhase.isEmpty { return .send(lock ?? .enclosing) }
-        if event.phase.contains(.mayBegin) { return .send(.enclosing) }
+        if !event.momentumPhase.isEmpty {
+            let target = lock ?? .enclosing
+            // The lock only has to last as long as its momentum, so a later touch never inherits it
+            if !event.momentumPhase.isDisjoint(with: [.ended, .cancelled]) { lock = nil }
+            return .send(target)
+        }
+        if event.phase.contains(.mayBegin) {
+            // The previous lock may still be set (the momentum of an earlier swipe, or none at all), and its
+            // momentum may still be arriving: leave it alone, and answer the cancellation of this touch here
+            mayBeginPending = true
+            return .send(.enclosing)
+        }
+        if mayBeginPending {
+            mayBeginPending = false
+            if event.phase.contains(.cancelled) { return .send(.enclosing) }
+        }
         if event.phase.contains(.began) {
             lock = nil
             held = 0
