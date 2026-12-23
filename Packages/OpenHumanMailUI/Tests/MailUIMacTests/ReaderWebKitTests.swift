@@ -241,6 +241,37 @@ struct ReaderWebKitTests {
         #expect(width == 600, "page width \(String(describing: width))")
     }
 
+    @Test func sidewaysScrollingOverAWidePageStaysInTheWebView() async throws {
+        let wide = "<table width=\"1400\"><tr><td>A newsletter laid out wider than the reading pane.</td></tr></table>"
+        guard case .html(let rendered) = MessageRenderer().render(MessageContent(html: wide, text: nil)),
+              case .html(let narrow) = MessageRenderer().render(MessageContent(html: "<p>Fits.</p>", text: nil)) else {
+            Issue.record("expected html"); return
+        }
+        let view = try #require(ReaderWebView.make(for: rendered, width: 600))
+        defer { ReaderWebKit.shared.pool.recycle(view) }
+        view.setFrameSize(NSSize(width: 600, height: 200))
+        try await Reports.heights(of: view).wait { view.isShown && view.horizontallyScrollable }
+
+        let enclosing = ScrollRecorder()
+        view.nextResponder = enclosing
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0)))
+        #expect(enclosing.events == 0, "a sideways wheel over a wide page must pan the page")
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: 0, dy: -40)))
+        #expect(enclosing.events == 1, "vertical scrolling still scrolls the conversation")
+
+        view.load(narrow, width: 600, zoom: 1)
+        #expect(!view.horizontallyScrollable)
+        try await Reports.heights(of: view).wait { view.isShown }
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0)))
+        #expect(!view.horizontallyScrollable)
+        #expect(enclosing.events == 2, "a page that fits leaves sideways scrolling to the conversation")
+    }
+
+    static func wheelEvent(dx: Int32, dy: Int32) -> NSEvent? {
+        CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)
+            .flatMap(NSEvent.init(cgEvent:))
+    }
+
     @Test func contentScriptsDoNotRun() async throws {
         let config = try #require(ReaderWebKit.shared.makeConfiguration())
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
@@ -1008,4 +1039,10 @@ final class HitServer: @unchecked Sendable {
         <p>text</p></div></body></html>
         """
     }
+}
+
+@MainActor
+final class ScrollRecorder: NSResponder {
+    private(set) var events = 0
+    override func scrollWheel(with event: NSEvent) { events += 1 }
 }

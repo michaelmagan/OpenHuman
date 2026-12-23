@@ -22,24 +22,29 @@ public final class ReaderWebKit {
     }
 
     static let heightHandlerName = "ohHeight"
+    static let overflowHandlerName = "ohOverflow"
     static let linkHandlerName = "ohLink"
     static let quotesHandlerName = "ohQuotes"
     static let selectionHandlerName = "ohSelection"
     static let dateHandlerName = "ohDate"
     static let maxSelection = 20_000
 
-    // Why: Math.ceil of the #oh-root height, since scrollHeight is floored at the viewport height
+    // Why: Math.ceil of the #oh-root height, since scrollHeight is floored at the viewport height.
+    // It also reports whether the page is wider than the view, which decides where sideways scrolling goes.
     public static let measureScript = """
     (function () {
       var handler = window.webkit.messageHandlers.\(heightHandlerName);
+      var overflowHandler = window.webkit.messageHandlers.\(overflowHandlerName);
       var doc = document;
       var byId = Document.prototype.getElementById;
       var rect = Element.prototype.getBoundingClientRect;
       var docElement = Object.getOwnPropertyDescriptor(Document.prototype, 'documentElement').get;
       var clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth').get;
+      var scrollWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth').get;
       var RO = window.ResizeObserver;
       var last = -1;
       var lastWidth = -1;
+      var lastOverflow = -1;
       var loaded = 0;
       function report(force) {
         var root = byId.call(doc, 'oh-root');
@@ -48,6 +53,8 @@ public final class ReaderWebKit {
         var page = docElement.call(doc);
         var w = page ? clientWidth.call(page) : 0;
         if (h !== last || w !== lastWidth || force) { last = h; lastWidth = w; handler.postMessage([h, loaded, w]); }
+        var o = page && scrollWidth.call(page) > w + 1 ? 1 : 0;
+        if (o !== lastOverflow) { lastOverflow = o; overflowHandler.postMessage(o); }
       }
       doc.addEventListener('DOMContentLoaded', function () {
         report(false);
@@ -142,6 +149,7 @@ public final class ReaderWebKit {
     private var memoryPressure: (any DispatchSourceMemoryPressure)?
     let cidHandler = CIDSchemeHandler()
     let heightRouter = HeightMessageRouter()
+    let overflowRouter = OverflowMessageRouter()
     let linkRouter = LinkMessageRouter()
     let quotesRouter = QuoteMessageRouter()
     let selectionRouter = SelectionMessageRouter()
@@ -231,6 +239,7 @@ public final class ReaderWebKit {
         let controller = WKUserContentController()
         controller.add(list)
         controller.add(heightRouter, contentWorld: .defaultClient, name: Self.heightHandlerName)
+        controller.add(overflowRouter, contentWorld: .defaultClient, name: Self.overflowHandlerName)
         controller.add(linkRouter, contentWorld: .defaultClient, name: Self.linkHandlerName)
         controller.add(quotesRouter, contentWorld: .defaultClient, name: Self.quotesHandlerName)
         controller.add(selectionRouter, contentWorld: .defaultClient, name: Self.selectionHandlerName)
@@ -359,6 +368,19 @@ final class HeightMessageRouter: NSObject, WKScriptMessageHandler {
             width = CGFloat(value)
         }
         return (CGFloat(height), parts.count >= 2 && parts[1].intValue == 1, width)
+    }
+}
+
+@MainActor
+final class OverflowMessageRouter: NSObject, WKScriptMessageHandler {
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let view = message.webView as? ReaderWebView, let overflows = Self.parse(message.body) else { return }
+        view.horizontalOverflowDidChange(overflows)
+    }
+
+    static func parse(_ body: Any) -> Bool? {
+        guard let number = body as? NSNumber, [0, 1].contains(number.doubleValue) else { return nil }
+        return number.doubleValue == 1
     }
 }
 
