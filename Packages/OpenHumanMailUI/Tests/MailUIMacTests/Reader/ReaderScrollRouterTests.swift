@@ -107,13 +107,4 @@ struct ReaderScrollRouterTests {
         #expect(Self.routes([Self.gesture(.began, -8, 0), Self.wheel(0, 4), Self.momentum(.changed, -8, 0)])
             == [.send(.content), .send(.enclosing), .send(.enclosing)])
     }
-
-    @MainActor @Test func overflowMessagesAreValidated() {
-        #expect(OverflowMessageRouter.parse(NSNumber(value: 1)) == true)
-        #expect(OverflowMessageRouter.parse(NSNumber(value: 0)) == false)
-        #expect(OverflowMessageRouter.parse(NSNumber(value: 2)) == nil)
-        #expect(OverflowMessageRouter.parse(NSNumber(value: Double.nan)) == nil)
-        #expect(OverflowMessageRouter.parse("1") == nil)
-        #expect(OverflowMessageRouter.parse([NSNumber(value: 1)]) == nil)
-    }
 }

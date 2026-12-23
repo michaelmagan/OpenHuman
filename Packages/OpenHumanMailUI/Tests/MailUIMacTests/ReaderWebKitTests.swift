@@ -280,6 +280,27 @@ struct ReaderWebKitTests {
         #expect(enclosing.events == 2, "a page that fits leaves sideways scrolling to the conversation")
     }
 
+    @Test func theWidthFlagArrivesWithTheHeightThatRevealsThePage() throws {
+        let (view, rendered) = try controlledReader()
+        defer { view.resetForPool() }
+        let width = view.bounds.width
+        var scrollableWhenShown: Bool?
+        view.onShown = { [unowned view] in scrollableWhenShown = view.horizontallyScrollable }
+        view.contentHeightDidChange(120, loaded: true, width: width, overflows: true)
+        #expect(scrollableWhenShown == true, "routing is decided before the page is visible")
+
+        view.load(rendered, width: width, zoom: 1)
+        view.stopLoading()
+        view.contentHeightDidChange(120, loaded: true, width: width, overflows: true)
+        #expect(!view.horizontallyScrollable, "a report from before the next page commits is ignored")
+        view.navigationCommitted(view.currentNavigation)
+        scrollableWhenShown = nil
+        view.contentHeightDidChange(40, loaded: true, width: width, overflows: false)
+        #expect(scrollableWhenShown == false)
+        view.contentHeightDidChange(40, loaded: true, width: width)
+        #expect(!view.horizontallyScrollable, "a report without the flag keeps it")
+    }
+
     @Test func recyclingAViewDropsItsScrollRouting() throws {
         let (view, _) = try controlledReader()
         view.heldScrollEvents = [try #require(Self.wheelEvent(dx: -40, dy: 0))]
@@ -447,7 +468,12 @@ struct ReaderWebKitTests {
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1)])?.2 == nil)
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: Double.nan)]) == nil)
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: -1)]) == nil)
-        #expect(HeightMessageRouter.parse([NSNumber(value: 1), NSNumber(value: 1), NSNumber(value: 1), NSNumber(value: 1)]) == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640)])?.3 == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 1)])?.3 == true)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 0)])?.3 == false)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 2)]) == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: Double.nan)]) == nil)
+        #expect(HeightMessageRouter.parse(Array(repeating: NSNumber(value: 1), count: 5)) == nil)
     }
 
     @Test func aHeightMeasuredAtAnotherWidthIsNeitherShownNorRemembered() async throws {

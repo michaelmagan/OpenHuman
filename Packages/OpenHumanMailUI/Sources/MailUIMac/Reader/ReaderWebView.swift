@@ -135,7 +135,9 @@ public final class ReaderWebView: WKWebView {
         if navigation === currentNavigation { committed = true }
     }
 
-    func contentHeightDidChange(_ reported: CGFloat, loaded: Bool = true, width: CGFloat? = nil) {
+    func contentHeightDidChange(_ reported: CGFloat, loaded: Bool = true, width: CGFloat? = nil, overflows: Bool? = nil) {
+        // Why: set before the height can reveal the view, so a shown page never routes by the last page's width
+        if committed, let overflows { horizontallyScrollable = overflows }
         cancelHeightRecheck()
         let id = heightRecheckID
         applyContentHeight(reported, loaded: loaded, width: width)
@@ -226,11 +228,6 @@ public final class ReaderWebView: WKWebView {
         guard let report = pendingReport else { return }
         pendingReport = nil
         contentHeightDidChange(report.cssHeight, loaded: report.loaded, width: report.width)
-    }
-
-    func horizontalOverflowDidChange(_ overflows: Bool) {
-        guard committed else { return }
-        horizontallyScrollable = overflows
     }
 
     func linkHovered(_ link: HoveredLink?) {
