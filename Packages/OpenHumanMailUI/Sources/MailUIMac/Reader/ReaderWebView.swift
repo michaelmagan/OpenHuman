@@ -59,6 +59,11 @@ public final class ReaderWebView: WKWebView {
     weak var owner: ReaderWebViewOwner?
     public private(set) var hoveredLink: HoveredLink?
     public private(set) var loadCount = 0
+    // The page is wider than the view, so sideways scrolling belongs to the web view
+    private(set) var horizontallyScrollable = false
+    // Internal so tests can observe what a recycled view carries over
+    var scrollRouter = ReaderScrollRouter()
+    var heldScrollEvents: [NSEvent] = []
 
     init(mode: ReaderWebKit.Mode, configuration: WKWebViewConfiguration, webKit: ReaderWebKit) {
         self.mode = mode
@@ -100,6 +105,7 @@ public final class ReaderWebView: WKWebView {
         cssHeight = nil
         pendingReport = nil
         selfGrowth = ReaderSelfGrowthGuard()
+        horizontallyScrollable = false
         pageZoom = zoom
         alphaValue = 0
         setFrameSize(NSSize(width: max(width, 100), height: frame.height))
@@ -129,7 +135,9 @@ public final class ReaderWebView: WKWebView {
         if navigation === currentNavigation { committed = true }
     }
 
-    func contentHeightDidChange(_ reported: CGFloat, loaded: Bool = true, width: CGFloat? = nil) {
+    func contentHeightDidChange(_ reported: CGFloat, loaded: Bool = true, width: CGFloat? = nil, overflows: Bool? = nil) {
+        // Why: set before the height can reveal the view, so a shown page never routes by the last page's width
+        if committed, let overflows { horizontallyScrollable = overflows }
         cancelHeightRecheck()
         let id = heightRecheckID
         applyContentHeight(reported, loaded: loaded, width: width)
@@ -297,6 +305,9 @@ public final class ReaderWebView: WKWebView {
         cssHeight = nil
         pendingReport = nil
         selfGrowth = ReaderSelfGrowthGuard()
+        horizontallyScrollable = false
+        scrollRouter = ReaderScrollRouter()
+        heldScrollEvents.removeAll()
         awaitsLayoutWidth = false
         shown = false
         committed = false
@@ -344,7 +355,19 @@ public final class ReaderWebView: WKWebView {
     }
 
     public override func scrollWheel(with event: NSEvent) {
-        nextResponder?.scrollWheel(with: event)
+        switch scrollRouter.route(ReaderScrollRouter.Event(event), horizontallyScrollable: horizontallyScrollable) {
+        case .hold:
+            heldScrollEvents.append(event)
+        case let .send(target):
+            let events = heldScrollEvents + [event]
+            heldScrollEvents.removeAll()
+            for event in events {
+                switch target {
+                case .content: super.scrollWheel(with: event)
+                case .enclosing: nextResponder?.scrollWheel(with: event)
+                }
+            }
+        }
     }
 
     public override func keyDown(with event: NSEvent) {

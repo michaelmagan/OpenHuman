@@ -241,6 +241,100 @@ struct ReaderWebKitTests {
         #expect(width == 600, "page width \(String(describing: width))")
     }
 
+    @Test func sidewaysScrollingOverAWidePageStaysInTheWebView() async throws {
+        let wide = "<table width=\"1400\"><tr><td>A newsletter laid out wider than the reading pane.</td></tr></table>"
+        guard case .html(let rendered) = MessageRenderer().render(MessageContent(html: wide, text: nil)),
+              case .html(let narrow) = MessageRenderer().render(MessageContent(html: "<p>Fits.</p>", text: nil)) else {
+            Issue.record("expected html"); return
+        }
+        let view = try #require(ReaderWebView.make(for: rendered, width: 600))
+        view.setFrameSize(NSSize(width: 600, height: 200))
+        let window = TestWindows.window(view, size: NSSize(width: 600, height: 200))
+        defer {
+            ReaderWebKit.shared.pool.recycle(view)
+            window.close()
+        }
+        // Why: the view has no intrinsic width, so a layout pass would shrink it to zero and every page would overflow.
+        // The constraint goes away with the superview when the view is recycled.
+        let container = try #require(window.contentView)
+        view.trailingAnchor.constraint(equalTo: container.trailingAnchor).isActive = true
+        try await Reports.heights(of: view).wait { view.isShown && view.horizontallyScrollable }
+
+        let enclosing = ScrollRecorder()
+        view.nextResponder = enclosing
+        func scrollLeft() async -> Double {
+            let value = try? await view.evaluateJavaScript("document.scrollingElement.scrollLeft", in: nil, contentWorld: .defaultClient)
+            return (value as? Double) ?? -1
+        }
+        #expect(await scrollLeft() == 0)
+
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: 0, dy: -40, in: view)))
+        #expect(enclosing.events == 1, "vertical scrolling still scrolls the conversation")
+        #expect(await scrollLeft() == 0, "vertical input must not pan the page")
+
+        for _ in 0..<4 { view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0, in: view))) }
+        #expect(enclosing.events == 1, "a sideways wheel over a wide page must pan the page")
+        try await until { await scrollLeft() > 0 }
+
+        view.load(narrow, width: 600, zoom: 1)
+        #expect(!view.horizontallyScrollable)
+        try await Reports.heights(of: view).wait { view.isShown }
+        #expect(view.bounds.width == 600, "the narrow page is laid out at the pane's width, not \(view.bounds.width)")
+        view.scrollWheel(with: try #require(Self.wheelEvent(dx: -40, dy: 0, in: view)))
+        #expect(!view.horizontallyScrollable, "a page that fits, measured at \(view.bounds.width) pt, is not scrollable")
+        #expect(enclosing.events == 2, "a page that fits leaves sideways scrolling to the conversation")
+    }
+
+    @Test func theWidthFlagArrivesWithTheHeightThatRevealsThePage() throws {
+        let (view, rendered) = try controlledReader()
+        defer { view.resetForPool() }
+        let width = view.bounds.width
+        var scrollableWhenShown: Bool?
+        view.onShown = { [unowned view] in scrollableWhenShown = view.horizontallyScrollable }
+        view.contentHeightDidChange(120, loaded: true, width: width, overflows: true)
+        #expect(scrollableWhenShown == true, "routing is decided before the page is visible")
+
+        view.load(rendered, width: width, zoom: 1)
+        view.stopLoading()
+        view.contentHeightDidChange(120, loaded: true, width: width, overflows: true)
+        #expect(!view.horizontallyScrollable, "a report from before the next page commits is ignored")
+        view.navigationCommitted(view.currentNavigation)
+        scrollableWhenShown = nil
+        view.contentHeightDidChange(40, loaded: true, width: width, overflows: false)
+        #expect(scrollableWhenShown == false)
+        view.contentHeightDidChange(40, loaded: true, width: width)
+        #expect(!view.horizontallyScrollable, "a report without the flag keeps it")
+    }
+
+    @Test func recyclingAViewDropsItsScrollRouting() throws {
+        let (view, _) = try controlledReader()
+        view.heldScrollEvents = [try #require(Self.wheelEvent(dx: -40, dy: 0))]
+        let began = ReaderScrollRouter.Event(phase: .began, momentumPhase: [], deltaX: -8, deltaY: 0)
+        let momentum = ReaderScrollRouter.Event(phase: [], momentumPhase: .changed, deltaX: -8, deltaY: 0)
+        #expect(view.scrollRouter.route(began, horizontallyScrollable: true) == .send(.content))
+        #expect(view.scrollRouter.route(momentum, horizontallyScrollable: true) == .send(.content))
+        view.resetForPool()
+        #expect(view.heldScrollEvents.isEmpty)
+        #expect(view.scrollRouter.route(momentum, horizontallyScrollable: true) == .send(.enclosing),
+                "a reused view starts with no routing lock")
+    }
+
+    // With a view, the event is aimed at the middle of it so WebKit hit-tests the page.
+    static func wheelEvent(dx: Int32, dy: Int32, in view: NSView? = nil) -> NSEvent? {
+        guard let cgEvent = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                    wheel1: dy, wheel2: dx, wheel3: 0) else { return nil }
+        if let view, let window = view.window, let screen = NSScreen.screens.first {
+            let middle = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            let onScreen = window.convertPoint(toScreen: middle)
+            cgEvent.location = CGPoint(x: onScreen.x, y: screen.frame.height - onScreen.y)
+            // kCGMouseEventWindowUnderMousePointer
+            if let field = CGEventField(rawValue: 91) {
+                cgEvent.setIntegerValueField(field, value: Int64(window.windowNumber))
+            }
+        }
+        return NSEvent(cgEvent: cgEvent)
+    }
+
     @Test func contentScriptsDoNotRun() async throws {
         let config = try #require(ReaderWebKit.shared.makeConfiguration())
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: config)
@@ -379,7 +473,12 @@ struct ReaderWebKitTests {
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1)])?.2 == nil)
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: Double.nan)]) == nil)
         #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: -1)]) == nil)
-        #expect(HeightMessageRouter.parse([NSNumber(value: 1), NSNumber(value: 1), NSNumber(value: 1), NSNumber(value: 1)]) == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640)])?.3 == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 1)])?.3 == true)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 0)])?.3 == false)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: 2)]) == nil)
+        #expect(HeightMessageRouter.parse([NSNumber(value: 120), NSNumber(value: 1), NSNumber(value: 640), NSNumber(value: Double.nan)]) == nil)
+        #expect(HeightMessageRouter.parse(Array(repeating: NSNumber(value: 1), count: 5)) == nil)
     }
 
     @Test func aHeightMeasuredAtAnotherWidthIsNeitherShownNorRemembered() async throws {
@@ -1008,4 +1107,10 @@ final class HitServer: @unchecked Sendable {
         <p>text</p></div></body></html>
         """
     }
+}
+
+@MainActor
+final class ScrollRecorder: NSResponder {
+    private(set) var events = 0
+    override func scrollWheel(with event: NSEvent) { events += 1 }
 }
