@@ -25,6 +25,8 @@ public enum URLPolicy {
         } else {
             value = raw
         }
+        // Why: a reader page has no base URL, so a protocol-relative image becomes an explicit https: remote image
+        if context != .link, let remote = protocolRelative(value) { return .remote(remote) }
         guard let scheme = scheme(of: value) else { return .reject }
         let rest = value.dropFirst(scheme.count + 1)
         switch context {
@@ -32,6 +34,7 @@ public enum URLPolicy {
             switch scheme {
             case "http", "https": return .allow(scheme + ":" + rest)
             case "mailto": return .allow("mailto:" + rest)
+            case "tel": return telephone(rest).map { .allow("tel:" + $0) } ?? .reject
             default: return .reject
             }
         case .image, .composeImage:
@@ -47,6 +50,43 @@ public enum URLPolicy {
                 return .reject
             }
         }
+    }
+
+    static func protocolRelative(_ value: String) -> String? {
+        let u = Array(value.utf8.prefix(3))
+        guard u.count == 3, u[0] == 47, u[1] == 47, u[2] > 32, u[2] != 47, u[2] != 92 else { return nil }
+        let url = "https:" + value
+        return httpParts(url) == nil ? nil : url
+    }
+
+    // Why: only a dialable number is kept, and the system asks before calling, so the link opens nothing by itself
+    static func telephone(_ rest: Substring) -> String? {
+        let bytes = Array(rest.utf8)
+        var out = ""
+        var digits = 0
+        var i = 0
+        while i < bytes.count {
+            let b = bytes[i]
+            switch b {
+            case 48...57:
+                digits += 1
+                out.unicodeScalars.append(Unicode.Scalar(b))
+            case 65...90, 97...122, 40, 41, 43, 44, 45, 46, 59, 61:
+                out.unicodeScalars.append(Unicode.Scalar(b))
+            case 32:
+                out += "%20"
+            case 37:
+                // Why: an escaped "#", "*" or control byte could turn the number into a carrier code or hide text
+                guard i + 2 < bytes.count, bytes[i + 1] == 50, bytes[i + 2] == 48 || bytes[i + 2] | 0x20 == 98
+                else { return nil }
+                out += bytes[i + 2] == 48 ? "%20" : "%2B"
+                i += 2
+            default:
+                return nil
+            }
+            i += 1
+        }
+        return digits > 0 ? out : nil
     }
 
     static func scheme(of value: String) -> String? {

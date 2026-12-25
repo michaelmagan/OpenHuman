@@ -69,9 +69,11 @@ struct WriteHarness {
         try store.operations(account: account, statuses: statuses, limit: 500)
     }
 
-    func drainer(api: any GmailAPI, events: EventLog = EventLog(), applied: Counter? = nil) -> OperationDrainer {
+    func drainer(api: any GmailAPI, events: EventLog = EventLog(), applied: Counter? = nil,
+                 idsPerCall: Int = OperationDrainer.maxIDsPerCall) -> OperationDrainer {
         OperationDrainer(account: account, store: store, api: api, clock: clock, storeClock: clock, ownerID: "test-owner",
-                         emit: { events.append($0) }, onApplied: { _ in applied?.increment() })
+                         emit: { events.append($0) }, onApplied: { _ in applied?.increment() }, draftEchoes: nil,
+                         idsPerCall: idsPerCall)
     }
 }
 

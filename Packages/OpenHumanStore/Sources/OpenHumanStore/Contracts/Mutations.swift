@@ -11,6 +11,8 @@ public enum MailAction: Hashable, Codable, Sendable {
     case markSpam([ThreadRef]), markNotSpam([ThreadRef])
     case modifyLabels([ThreadRef], add: [GmailLabelID], remove: [GmailLabelID])
     case modifyMessageLabels(AccountID, [GmailMessageID], add: [GmailLabelID], remove: [GmailLabelID])
+    // Each edit names exact messages; TRASH in add or remove moves them with Gmail's trash or untrash call
+    case modifyMessages([MessageLabelEdit])
     case snooze([ThreadRef], until: Date)
     case unsnooze([ThreadRef])
     case clearSnooze([ThreadRef])
@@ -44,6 +46,27 @@ public struct LabelEditReceipt: Hashable, Codable, Sendable {
         self.name = name
         self.newName = newName
         self.affectedThreads = affectedThreads
+    }
+    // end generated-init
+}
+
+public struct MessageLabelEdit: Hashable, Codable, Sendable {
+    public var account: AccountID
+    public var ids: [GmailMessageID]
+    public var add: [GmailLabelID]
+    public var remove: [GmailLabelID]
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        account: AccountID,
+        ids: [GmailMessageID],
+        add: [GmailLabelID],
+        remove: [GmailLabelID]
+    ) {
+        self.account = account
+        self.ids = ids
+        self.add = add
+        self.remove = remove
     }
     // end generated-init
 }

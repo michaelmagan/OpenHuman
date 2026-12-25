@@ -500,6 +500,8 @@ import Testing
         let h = try await syncedHarness(onDisk: true)
         defer { h.cleanup() }
         let engine = h.engine()
+        // The user's own draft upload claims first and is where the deadline is reached
+        let first = try h.store.saveDraftRemotely(try localDraft(h, subject: "Synthetic first draft"))
         let mine = try h.store.apply(.archive([try h.ref(h.threads[0])]), origin: .app).operationIDs[0]
         let cli = try h.store.apply(.star([try h.ref(h.threads[1])]), origin: .cli).operationIDs[0]
         let remote = try await h.gmail.createDraft(rawRFC822: rawDraft(subject: "Synthetic refused send"), threadID: nil)
@@ -515,29 +517,35 @@ import Testing
         await h.gmail.resetAccounting()
         let clock = h.clock
         let deadline = clock.now.addingTimeInterval(20)
-        await h.gmail.afterNext(.batchModify) { _ in clock.advance(to: deadline) }
+        await h.gmail.afterNext(.createDraft) { _ in clock.advance(to: deadline) }
 
         let cut = await engine.refreshOnce(deadline: deadline)
 
+        // The deadline releases the refused send and draft ops untouched, with the label work behind them
         let drained = try #require(cut.operations[h.account])
-        #expect(drained.succeeded == 1 && drained.released == 3)
-        #expect(try h.store.operation(mine)?.status == .succeeded)
+        #expect(drained.succeeded == 1 && drained.failed == 0 && drained.released == 4)
+        #expect(try h.store.operation(first)?.status == .succeeded)
+        #expect(try h.store.operation(mine)?.status == .pending)
         for earlier in before {
             let op = try #require(try h.store.operation(earlier.id))
             #expect(op.status == .pending && op.attempts == 0 && op.origin == earlier.origin, "\(op.kind)")
             #expect(op.notBefore == earlier.notBefore && op.lastErrorCode == nil, "\(op.kind)")
         }
 
+        // The limit caps the claim: the refused send and draft first, then the archive and the CLI change
         let limited = await engine.refreshOnce(deadline: h.clock.now.addingTimeInterval(20), maxOperations: 2)
         #expect(limited.operations[h.account]?.claimed == 2 && limited.operations[h.account]?.failed == 2)
         let rest = await engine.refreshOnce(deadline: h.clock.now.addingTimeInterval(20), maxOperations: 2)
-        #expect(rest.operations[h.account]?.claimed == 1 && rest.operations[h.account]?.failed == 1)
+        #expect(rest.operations[h.account]?.claimed == 2 && rest.operations[h.account]?.failed == 1)
+        #expect(rest.operations[h.account]?.succeeded == 1)
+        #expect(try h.store.operation(mine)?.status == .succeeded)
         for id in refused {
             let op = try #require(try h.store.operation(id))
             #expect(op.status == .failed && op.lastErrorCode == "not_applied_outside_app", "\(op.kind)")
         }
         #expect(await h.gmail.callCount(.batchModify) == 1)
-        for method: GmailMethod in [.sendDraft, .createDraft, .updateDraft, .modifyMessage] {
+        #expect(await h.gmail.callCount(.createDraft) == 1, "only the user's own draft")
+        for method: GmailMethod in [.sendDraft, .updateDraft, .modifyMessage] {
             #expect(await h.gmail.callCount(method) == 0, "\(method.rawValue)")
         }
         #expect(!(await h.serverLabels(ofThread: h.threads[1])).contains("STARRED"))

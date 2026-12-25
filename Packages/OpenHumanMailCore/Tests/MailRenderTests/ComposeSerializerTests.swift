@@ -24,15 +24,15 @@ private let sample = Doc(blocks: [
 @Test func htmlIsMinimalSemanticMarkup() {
     let html = ComposeSerializer.html(sample, signature: nil, style: ComposeStyle(fontFamily: "Helvetica Neue", fontSize: 15))
     #expect(html.hasPrefix("<div dir=\"auto\" style=\"font-family:&#39;Helvetica Neue&#39;,-apple-system,Helvetica,Arial,sans-serif;font-size:15px\">"))
-    #expect(html.contains("<p style=\"margin:0\">Hi <a href=\"mailto:dana@example.com\">@Dana</a>,</p>"))
-    #expect(html.contains("<p style=\"margin:0\"><br></p>"))
+    #expect(html.contains("<p dir=\"auto\" style=\"margin:0\">Hi <a href=\"mailto:dana@example.com\">@Dana</a>,</p>"))
+    #expect(html.contains("<p dir=\"auto\" style=\"margin:0\"><br></p>"))
     #expect(html.contains("Two &nbsp;spaces, <strong>bold</strong> and <strong><em>both</em></strong><br><code>code</code> "))
     #expect(html.contains("<a href=\"https://example.com/a?b=1&amp;c=2\"><u>a link</u></a>"))
-    #expect(html.contains("<ul><li>one</li><li><s>two</s><ol><li>nested</li><li></li></ol></li><li></li></ul>")
-            || html.contains("<ul><li>one</li><li><p style=\"margin:0\"><s>two</s></p><ol><li>nested</li><li></li></ol></li><li></li></ul>"))
+    #expect(html.contains("<ul><li dir=\"auto\">one</li><li dir=\"auto\"><s>two</s><ol><li dir=\"auto\">nested</li><li dir=\"auto\"></li></ol></li><li dir=\"auto\"></li></ul>")
+            || html.contains("<ul><li dir=\"auto\">one</li><li dir=\"auto\"><p dir=\"auto\" style=\"margin:0\"><s>two</s></p><ol><li dir=\"auto\">nested</li><li dir=\"auto\"></li></ol></li><li dir=\"auto\"></li></ul>"))
     #expect(html.contains("quoted &amp; &lt;escaped&gt;"))
     #expect(html.contains("<img src=\"cid:img-1@example.com\" alt=\"Chart\" width=\"320\" height=\"200\" style=\"max-width:100%;height:auto\">"))
-    #expect(html.contains("<p style=\"margin:0\">&nbsp;leading and trailing&nbsp;</p>"))
+    #expect(html.contains("<p dir=\"auto\" style=\"margin:0\">&nbsp;leading and trailing&nbsp;</p>"))
     #expect(!html.contains("gmail_quote"), "the serializer never builds a quote")
 }
 
@@ -51,8 +51,42 @@ private let sample = Doc(blocks: [
     #expect(html.contains("<div class=\"gmail_signature\" data-smartmail=\"gmail_signature\"><b>Sam</b><img src=\"https://logo.example/l.png\"><img src=\"cid:logo\"></div>"))
 }
 
+@Test func eachBlockTakesItsOwnTextDirection() {
+    let html = ComposeSerializer.html(Doc(blocks: [
+        .paragraph([.text("Hi,", [])]), .paragraph([.text("مرحبا بك.", [])]),
+        .list(ordered: false, items: [[.paragraph([.text("שלום", [])])]]),
+        .quote([.paragraph([.text("quoted", [])])]),
+    ]), signature: nil)
+    #expect(html.contains("<p dir=\"auto\" style=\"margin:0\">Hi,</p><p dir=\"auto\" style=\"margin:0\">مرحبا بك.</p>"))
+    #expect(html.contains("<ul><li dir=\"auto\">שלום</li></ul>"), "\(html)")
+    #expect(html.contains("<blockquote dir=\"auto\" style="), "\(html)")
+}
+
+@Test func spacesNextToALineBreakDoNotCollapse() {
+    let url = URL(string: "https://example.com/y")!
+    let indented = ComposeSerializer.html(Doc(blocks: [.paragraph([.text("a", []), .lineBreak, .text("  b", [])])]),
+                                          signature: nil)
+    #expect(indented.contains("a<br>&nbsp;&nbsp;b"), "\(indented)")
+    let trailing = ComposeSerializer.html(Doc(blocks: [.paragraph([.text("a ", []), .lineBreak, .text("b", [])])]),
+                                          signature: nil)
+    #expect(trailing.contains("a&nbsp;<br>b"), "\(trailing)")
+    let typed = ComposeSerializer.html(Doc(blocks: [.paragraph([.text("a\n b", [])])]), signature: nil)
+    #expect(typed.contains("a<br>&nbsp;b"), "\(typed)")
+    let mixed = ComposeSerializer.html(Doc(blocks: [.paragraph([
+        .text("x", []), .lineBreak, .text(" y", []), .link(url, [.text("link", [])]), .text(" z", []),
+    ])]), signature: nil)
+    #expect(mixed.contains("x<br>&nbsp;y<a href=\"https://example.com/y\">link</a> z</p>"), "\(mixed)")
+}
+
+@Test func theSignatureSeparatorInTheTextKeepsItsSpace() {
+    let doc = Doc(blocks: [.paragraph([.text("Hi  ", [])]), .paragraph([.text("-- ", [])]), .paragraph([.text("Sam", [])])])
+    #expect(ComposeSerializer.plainText(doc, signature: nil) == "Hi\n-- \nSam")
+    let typed = Doc(blocks: [.paragraph([.text("--", [])]), .paragraph([.text("-- x ", [])])])
+    #expect(ComposeSerializer.plainText(typed, signature: nil) == "--\n-- x")
+}
+
 @Test func emptyDocumentIsOneEmptyParagraph() {
-    #expect(ComposeSerializer.html(Doc(), signature: nil) == "<div dir=\"auto\"><p style=\"margin:0\"><br></p></div>")
+    #expect(ComposeSerializer.html(Doc(), signature: nil) == "<div dir=\"auto\"><p dir=\"auto\" style=\"margin:0\"><br></p></div>")
 }
 
 @Test func roundTripThroughImportHTML() {

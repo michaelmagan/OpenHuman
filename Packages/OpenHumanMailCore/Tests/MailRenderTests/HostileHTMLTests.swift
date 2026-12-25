@@ -238,12 +238,81 @@ func sanitize(_ html: String, allowRemote: Bool = false) -> SanitizedHTML {
 @Test func outlookHistoryFoldsToTheEndOfItsParent() {
     let web = sanitize("<div>Reply</div><div id=\"appendonsend\"></div><hr><div id=\"divRplyFwdMsg\"><b>From:</b> Dana</div><div>old text</div>")
     #expect(web.bodyHTML == "<div>Reply</div><details class=\"oh-quoted\"><summary title=\"Show quoted text\">•••</summary><div id=\"appendonsend\"></div><hr><div id=\"divRplyFwdMsg\"><b>From:</b> Dana</div><div>old text</div></details>")
-    let desktop = sanitize("<div class=\"WordSection1\"><p>Thanks</p><div><div style=\"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in\"><p><b>From:</b> Sam</p></div></div><p>earlier</p></div>")
+    let desktop = sanitize("<div class=\"WordSection1\"><p>Thanks</p><div><div style=\"border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in\"><p><b>From:</b> Sam<br><b>Sent:</b> Monday</p></div></div><p>earlier</p></div>")
     #expect(desktop.hasQuotedText)
     #expect(desktop.bodyHTML.contains("<p>Thanks</p><details class=\"oh-quoted\">"))
     #expect(desktop.bodyHTML.hasSuffix("<p>earlier</p></details></div>"))
     let hotmail = sanitize("<div>Hi</div><hr id=\"stopSpelling\"><div>old</div>")
     #expect(hotmail.bodyHTML.contains("<details class=\"oh-quoted\"><summary title=\"Show quoted text\">•••</summary><hr id=\"stopSpelling\">"))
+}
+
+@Test func forwardsWithoutACommentStayExpanded() {
+    let outlook = sanitize("<div id=\"appendonsend\"></div><hr style=\"display:inline-block;width:98%\">"
+        + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Billing<br><b>Sent:</b> Monday<br><b>Subject:</b> Invoice</div>"
+        + "<div>Amount due: 40.00</div>")
+    #expect(!outlook.hasQuotedText)
+    #expect(!outlook.bodyHTML.contains("<details"))
+    #expect(outlook.bodyHTML.contains("Amount due: 40.00"))
+    let desktop = sanitize("<div class=\"WordSection1\"><p>&nbsp;</p><div style=\"border:none;border-top:solid #E1E1E1 1.0pt\">"
+        + "<p><b>From:</b> Billing<br><b>Sent:</b> Monday</p></div><p>Amount due</p></div>")
+    #expect(!desktop.hasQuotedText)
+    let gmail = sanitize("<div dir=\"ltr\"><br><br><div class=\"gmail_quote\"><div class=\"gmail_attr\">On Mon, Dana wrote:<br></div>"
+        + "<blockquote class=\"gmail_quote\">Agenda attached</blockquote></div></div>")
+    #expect(!gmail.hasQuotedText, "nothing visible above the quote")
+    let signature = sanitize("<div class=\"gmail_signature\">Dana Ruiz</div>")
+    #expect(!signature.hasQuotedText)
+}
+
+@Test func historyInsideAForwardStillFolds() {
+    let s = sanitize("<div id=\"divRplyFwdMsg\"><b>From:</b> Billing<br><b>Sent:</b> Monday</div><div>Amount due</div>"
+        + "<div id=\"divRplyFwdMsg\"><b>From:</b> Dana<br><b>Sent:</b> Sunday</div><div>older</div>")
+    #expect(s.hasQuotedText)
+    #expect(s.bodyHTML.hasPrefix("<div id=\"divRplyFwdMsg\"><b>From:</b> Billing"))
+    #expect(s.bodyHTML.contains("<div>Amount due</div><details class=\"oh-quoted\">"))
+}
+
+@Test func localizedForwardsStayExpanded() {
+    let cases = [
+        "<div>FYI</div><div>Anfang der weitergeleiteten Nachricht:</div><blockquote type=\"cite\"><div>Inhalt</div></blockquote>",
+        "<div><br><blockquote type=\"cite\"><div>Anfang der weitergeleiteten Nachricht:</div><div>Inhalt</div></blockquote></div>",
+        "<div dir=\"ltr\">Zur Info<br><div class=\"gmail_quote\"><div dir=\"ltr\" class=\"gmail_attr\">"
+            + "---------- Weitergeleitete Nachricht ---------<br>Von: Dana</div><div>Inhalt</div></div></div>",
+        "<p>Pour info</p><div class=\"gmail_quote\"><div class=\"gmail_attr\">---------- Message transf\u{00E9}r\u{00E9} ---------"
+            + "<br>De : Dana</div><div>Contenu</div></div>",
+        "<p>Para ti</p><div>Inicio del mensaje reenviado:</div><blockquote type=\"cite\"><div>Contenido</div></blockquote>",
+        "<p>\u{53C2}\u{8003}</p><blockquote type=\"cite\"><div>\u{8EE2}\u{9001}\u{3055}\u{308C}\u{305F}\u{30E1}\u{30C3}\u{30BB}\u{30FC}\u{30B8}:</div>"
+            + "<div>\u{5185}\u{5BB9}</div></blockquote>",
+    ]
+    for html in cases {
+        let s = sanitize(html)
+        #expect(!s.hasQuotedText, "\(html)")
+        #expect(!s.bodyHTML.contains("<details"), "\(html)")
+    }
+}
+
+@Test func newsletterSectionStartingWithFromDoesNotFold() {
+    let s = sanitize("<p>Weekly notes</p><div style=\"border-top:solid 1px #dddddd\"><p>From: our editor</p>"
+        + "<p>Three new cameras this week.</p></div><p>More stories</p>")
+    #expect(!s.hasQuotedText)
+    #expect(s.bodyHTML.contains("More stories") && !s.bodyHTML.contains("<details"))
+}
+
+@Test func containersWithVisibleTextKeepIt() {
+    #expect(sanitize("<menu><li>Keep</li></menu>").bodyHTML.contains("<ul><li>Keep</li></ul>"))
+    #expect(sanitize("<p>x</p><xmp>a <b> c</xmp>").bodyHTML.contains("<pre>a &lt;b&gt; c</pre>"))
+    #expect(sanitize("<p>x</p><listing>code</listing>").bodyHTML.contains("<pre>code</pre>"))
+    let unwrapped = sanitize("<search><p>Find</p></search><output>42</output>").bodyHTML
+    #expect(unwrapped.contains("<p>Find</p>") && unwrapped.contains("42") && !unwrapped.contains("<search") && !unwrapped.contains("<output"))
+    let dialogs = sanitize("<dialog open>Shown</dialog><dialog>Closed</dialog>").bodyHTML
+    #expect(dialogs.contains("Shown") && !dialogs.contains("Closed") && !dialogs.contains("<dialog"))
+}
+
+@Test func linkTextComesFromTheWalk() {
+    let s = sanitize("<p><a href=\"https://evil.example/x\"><span>www.</span><b>bank.example</b></a></p>"
+        + "<p><a href=\"https://ok.example/\">Line<br>www.bank.example</a></p>")
+    #expect(s.suspiciousLinks.count == 1)
+    #expect(s.suspiciousLinks.first?.displayedDestination == "bank.example")
+    #expect(s.suspiciousLinks.first?.actualDestination == "evil.example")
 }
 
 @Test func signaturesFold() {

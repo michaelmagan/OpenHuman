@@ -11,7 +11,8 @@ enum ContentType {
 
     static func parse(_ value: String) -> (type: String, params: [String: String]) {
         if !value.contains(";") {
-            return (value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), [:])
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.contains(where: \.isWhitespace) { return (trimmed.lowercased(), [:]) }
         }
         var pieces: [String] = []
         var current = ""
@@ -24,7 +25,13 @@ enum ContentType {
             if c == ";" && !inQuote { pieces.append(current); current = "" } else { current.append(c) }
         }
         pieces.append(current)
-        let type = pieces.first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        var first = pieces.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A missing semicolon, as in `text/html charset=utf-8`, ends the type at the first space
+        if let gap = first.firstIndex(where: \.isWhitespace) {
+            pieces.insert(String(first[gap...]), at: 1)
+            first = String(first[..<gap])
+        }
+        let type = first.lowercased()
         var raw: [(String, String)] = []
         for piece in pieces.dropFirst().prefix(200) {
             guard let eq = piece.firstIndex(of: "=") else { continue }

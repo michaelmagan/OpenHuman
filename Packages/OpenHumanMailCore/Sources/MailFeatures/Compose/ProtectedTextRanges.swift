@@ -9,6 +9,7 @@ public enum ProtectedTextRanges {
     ].map { try! NSRegularExpression(pattern: $0) }
 
     public static func find(in text: String) -> [NSRange] {
+        guard mayHoldProtectedText(text) else { return [] }
         let whole = NSRange(location: 0, length: (text as NSString).length)
         var ranges: [NSRange] = []
         for pattern in patterns {
@@ -26,6 +27,12 @@ public enum ProtectedTextRanges {
             }
         }
         return merged
+    }
+
+    // Every pattern needs one of these, so most text is passed over without running the expressions
+    static func mayHoldProtectedText(_ text: String) -> Bool {
+        text.contains("@") || text.contains(";;") || text.contains("{{") || text.contains("://")
+            || text.range(of: "mailto:", options: .caseInsensitive) != nil
     }
 
     public static func touches(_ range: NSRange, _ protected: [NSRange]) -> Bool {

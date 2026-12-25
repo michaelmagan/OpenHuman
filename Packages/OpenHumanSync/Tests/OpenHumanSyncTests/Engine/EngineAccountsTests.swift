@@ -119,6 +119,23 @@ import Testing
         #expect(await reauthEvents(engine) == [account.id])
     }
 
+    @Test func aChangedGrantDoesNotBringBackADisabledAccount() async throws {
+        let rig = try await Rig()
+        let engine = rig.engine()
+        let account = try await engine.addAccount(using: rig.google.flow(), loginHint: nil)
+        try rig.store.setAccountStatus(account.id, .disabled)
+
+        await engine.handle(TokenEvent.scopesChanged(account: "me@example.com", scopes: [GmailScope.readonly]))
+        let afterLoss = try #require(try rig.store.accounts().first { $0.id == account.id })
+        #expect(afterLoss.status == .disabled)
+        #expect(afterLoss.grantedScopes == [GmailScope.readonly])
+
+        await engine.handle(TokenEvent.scopesChanged(account: "me@example.com", scopes: [GmailScope.modify]))
+        let afterGain = try #require(try rig.store.accounts().first { $0.id == account.id })
+        #expect(afterGain.status == .disabled)
+        #expect(await engine.runtime(for: account.id) == nil)
+    }
+
     @Test func removalSignsOutLocallyAndRemovesTheData() async throws {
         let rig = try await Rig()
         let engine = rig.engine()

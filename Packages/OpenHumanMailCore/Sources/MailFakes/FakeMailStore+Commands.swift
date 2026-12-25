@@ -45,8 +45,25 @@ extension FakeMailStore {
         let now = self.now
         return try mutate { s in
             try checkWritable(&s)
-            var (fields, thread, replyTo) = try s.skeleton(input)
-            if let content = input.content { fields = FakeReplySkeleton.overlay(content, on: fields) }
+            let skeleton: (fields: DraftFields, thread: ThreadKey?, replyTo: GmailMessageID?)
+            do {
+                skeleton = try s.skeleton(input)
+            } catch MailPortError.notFound(let what) where input.carriesQuote && what == "the message to reply to" {
+                // As the engine does: a kept draft whose original is gone is saved without threading
+                var unthreaded = input
+                unthreaded.mode = .new
+                skeleton = try s.skeleton(unthreaded)
+            }
+            var (fields, thread, replyTo) = skeleton
+            if let content = input.content {
+                if input.carriesQuote {
+                    let from = content.from ?? fields.from
+                    fields = content
+                    fields.from = from
+                } else {
+                    fields = FakeReplySkeleton.overlay(content, on: fields)
+                }
+            }
             let id = s.ids.nextDraft()
             s.drafts[id] = FakeDraft(id: id, account: input.account, thread: thread, mode: input.mode, replyTo: replyTo,
                                      fields: fields, source: .user, review: .none, status: .editing, version: 1,
@@ -57,6 +74,10 @@ extension FakeMailStore {
             }
             return (id, 1)
         }
+    }
+
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        state.withLock { $0.remoteDraftAttachments[key] ?? [] }
     }
 
     public func draftSkeleton(_ input: DraftInput) async throws -> DraftFields? {
@@ -97,6 +118,7 @@ extension FakeMailStore {
             try checkWritable(&s)
             guard s.drafts[key] != nil else { throw MailPortError.notFound("draft") }
             s.removeDraft(key)
+            s.discardedDrafts.insert(key)
         }
     }
 
@@ -107,7 +129,10 @@ extension FakeMailStore {
             let keys = s.drafts.values.filter { draft in
                 draft.status != .sending && draft.thread.map { wanted.contains($0) } == true
             }.map(\.id)
-            for key in keys { s.removeDraft(key) }
+            for key in keys {
+                s.removeDraft(key)
+                s.discardedDrafts.insert(key)
+            }
         }
     }
 
@@ -149,7 +174,6 @@ extension FakeMailStore {
                 throw MailPortError.conflict("the draft has no recipients")
             }
             draft.status = .sending
-            draft.sendStamp = nil
             draft.updatedAt = now
             s.drafts[key] = draft
             let held = HeldSend(id: s.nextHeld, draft: key, sendAfter: now.addingTimeInterval(undoWindow.seconds))
@@ -175,6 +199,12 @@ extension FakeMailStore {
         let now = self.now
         return mutate { s in
             guard s.held.removeValue(forKey: held.id) != nil, var draft = s.drafts[held.draft] else { return false }
+            // As the store does: a cancelled send leaves a plain draft, whatever schedule it had
+            if draft.sendStamp != nil {
+                draft.sendStamp = nil
+                draft.sendCondition = .always
+                draft.version += 1
+            }
             draft.status = .editing
             draft.updatedAt = now
             s.drafts[held.draft] = draft
@@ -453,6 +483,29 @@ extension FakeMailStore {
     public func dismissFailedOperation(_ id: FailedOperationInfo.ID) async throws {
         mutate { s in s.failures.removeAll { $0.id == id } }
     }
+
+    // Like the live store: the failed op's own message edits are queued again as a new op, and the failure goes
+    public func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        let now = self.now
+        let receipt = try mutate { s -> FakeReceipt in
+            try checkWritable(&s)
+            guard s.failures.contains(where: { $0.id == id }), let op = s.operations[id], op.status == .failed else {
+                throw MailPortError.notFound("the change")
+            }
+            // Why: the live store refuses label creation, name adds, drafts and sends; only triage changes run again
+            guard Self.retryableKinds.contains(op.kind) else { throw MailPortError.conflict("the change") }
+            s.failures.removeAll { $0.id == id }
+            let edits = op.edits.filter { s.messageIndex[$0.key] != nil }
+            let ops = s.enqueue(op.kind, account: op.account, threads: op.threads, edits: edits).map { [$0] } ?? []
+            if options.remoteAck == .immediate { s.acknowledge(ops, now: now) }
+            return FakeReceipt(operations: ops, undo: [], redo: [])
+        }
+        scheduleAcknowledgement(receipt.operations)
+        return receipt.token
+    }
+
+    static let retryableKinds: Set<String> = ["markDone", "moveToInbox", "trash", "untrash", "markRead", "markUnread",
+                                              "star", "unstar", "markSpam", "markNotSpam"]
 }
 
 extension State {
@@ -462,7 +515,10 @@ extension State {
         let from = EmailAddress(name: identity?.name ?? account.account.displayName,
                                 email: identity?.email ?? account.account.email)
         guard input.mode != .new else { return (DraftFields(from: from), nil, nil) }
-        guard let key = input.replyTo, let threadKey = messageIndex[key],
+        let gmailKey = input.replyToGmailMessageID.flatMap { id in
+            messageIndex.keys.first { $0.account == input.account && $0.gmailMessageID == id }
+        }
+        guard let key = input.replyTo ?? gmailKey, let threadKey = messageIndex[key],
               let original = threads[threadKey]?.messages.first(where: { $0.summary.id == key }),
               let subject = threads[threadKey]?.subject else {
             throw MailPortError.notFound("the message to reply to")

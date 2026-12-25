@@ -481,6 +481,10 @@ public struct DraftAttachment: Hashable, Codable, Sendable {
     public var size: Int
     public var contentID: String?
     public var isInline: Bool
+    // An attachment that came with a draft written elsewhere: Gmail's part id for it in the Gmail message
+    // `remoteMessageID`. Names and order can repeat; the part id tells two same-named files apart
+    public var remotePartID: String?
+    public var remoteMessageID: String?
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -490,7 +494,9 @@ public struct DraftAttachment: Hashable, Codable, Sendable {
         mimeType: String,
         size: Int,
         contentID: String? = nil,
-        isInline: Bool
+        isInline: Bool,
+        remotePartID: String? = nil,
+        remoteMessageID: String? = nil
     ) {
         self.localPath = localPath
         self.sourceAttachmentID = sourceAttachmentID
@@ -499,6 +505,8 @@ public struct DraftAttachment: Hashable, Codable, Sendable {
         self.size = size
         self.contentID = contentID
         self.isInline = isInline
+        self.remotePartID = remotePartID
+        self.remoteMessageID = remoteMessageID
     }
     // end generated-init
 }
@@ -880,6 +888,7 @@ public enum StoreError: Error, Equatable, Sendable {
     case integrity(String)
     case reservedLabel(String)
     case limitExceeded(String)
+    case accountRemovalInProgress(AccountID)
 }
 
 public indirect enum SplitRule: Codable, Hashable, Sendable {

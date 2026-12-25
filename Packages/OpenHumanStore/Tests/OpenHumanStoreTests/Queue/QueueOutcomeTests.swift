@@ -63,7 +63,7 @@ import Testing
         #expect(try f.ops([.pending]).filter { $0.kind == .createLabel }.count == 3)
         _ = try f.store.apply(.moveToInbox([refs[0]]), origin: .app)
         try f.drain()
-        _ = try f.store.apply(.setReminder(refs[0], dueAt: nine, condition: .always), origin: .app)
+        try f.localReminder(refs[0], dueAt: nine, condition: .always)
         let id = try #require(try f.store.activeReminders(account: f.account, limit: 1).first?.reminder.id)
         _ = try f.store.apply(.archive([refs[0]]), origin: .app)
         let fired = try #require(try f.store.fireReminder(id, now: nine, satisfied: false))
@@ -105,11 +105,11 @@ import Testing
         let f = try MutationFixture()
         let refs = try f.seed(1)
         _ = try f.store.apply(.snooze(refs, until: nine), origin: .app)
-        try f.labels([("L_mark", OHGmailLabels.snoozed)])
+        try f.labels([("L_mark", OHGmailLabels.reminder)])
         let create = try #require(try f.claim().first)
         try f.store.complete(create.id, outcome: .labelCreated(LabelUpsert(gmailLabelID: GmailLabelID("L_mark"),
-                                                                           name: OHGmailLabels.snoozed, type: "user")))
-        #expect(try f.raw("SELECT count(*) AS n FROM labels WHERE name = ?", [OHGmailLabels.snoozed]).first?["n"] as Int? == 1)
+                                                                           name: OHGmailLabels.reminder, type: "user")))
+        #expect(try f.raw("SELECT count(*) AS n FROM labels WHERE name = ?", [OHGmailLabels.reminder]).first?["n"] as Int? == 1)
         try f.drain()
         #expect(try f.server("m1").contains("L_mark"))
     }
@@ -134,7 +134,23 @@ import Testing
         let id = try f.syncedDraft()
         let receipt = try f.store.send(id, undoWindow: .zero, origin: .app)
         _ = try f.claim()
+        // A claimer this store cannot see may still be inside drafts.send: its send is left alone for the lease
+        #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 0)
+        #expect(try f.op(receipt.sendOperationID).status == .inFlight)
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE pending_operations SET updated_at = updated_at - ? WHERE op_id = ?",
+                           arguments: [Int64((MailStore.sendCallLease + 1) * 1000), receipt.sendOperationID.rawValue])
+        }
         #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 1)
         #expect(try f.op(receipt.sendOperationID).attempts == 1 && !f.store.cancelSend(receipt))
+    }
+
+    @Test func anInFlightLabelChangeOfAClaimerNobodyCanSeeIsRequeuedAtOnce() throws {
+        let f = try MutationFixture()
+        try f.upsert([.fixture("a1", thread: "t1", labels: ["INBOX"], history: 5)])
+        let receipt = try f.store.apply(.archive([try f.ref("t1")]), origin: .app)
+        _ = try f.claim()
+        #expect(try f.store.requeueStaleInFlight(account: f.account, claimedBefore: Date().addingTimeInterval(60)) == 1)
+        #expect(try f.op(receipt.operationIDs[0]).status == .pending)
     }
 }

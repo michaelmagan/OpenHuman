@@ -25,7 +25,31 @@ public struct SyncSettings: Sendable {
     public var rateLimitPause: Duration = .seconds(60)
     public var bodyDownload = BodyDownloadPolicy()
     public var inviteChecksPerRun: Int = 20
-    public var charsetRechecksPerRun: Int = 20
+    public var bodyRepairsPerRun: Int = 20
+    // The shortest time between two body repair batches that download mail
+    public var bodyRepairInterval: Duration = .seconds(60)
+    // A message or thread Gmail fails on this many runs in a row is skipped and retried later
+    public var failedItemAttempts: Int = 3
+    // More items than this skipped within `failedItemBurstWindow` looks like an outage, not a few bad items: sync
+    // waits (history is held) instead of skipping more. Older skips leave the window, so they never stall sync
+    public var failedItemBurstLimit: Int = 200
+    public var failedItemBurstWindow: Duration = .seconds(86_400)
+    // The most skipped items kept for retry. When it is full sync waits instead of skipping more: nothing is dropped.
+    // Why 6,000: brake skips are at most `failedItemBurstLimit` per `failedItemBurstWindow` and each leaves the list
+    // `failedItemRetireAfter` after its first failure, so at most 200 x 30 = 6,000 are ever recorded. At this size the
+    // cap never holds sync on its own; only the burst brake does, and it frees within a window.
+    // A 404 not proven gone (`not_proven_gone`) is skipped at once with no skip time, so it counts toward neither the
+    // burst limit nor this cap. Those entries are bounded otherwise: a history delete or a fetch that stores the
+    // message clears one, and what is left retires `failedItemRetireAfter` after its first failure. However many there
+    // are, at most `failedItemRetriesPerRun` items are retried a run
+    public var failedItemCap: Int = 6_000
+    // A skipped item still failing this long after its first failure is no longer retried; the sync log records it
+    public var failedItemRetireAfter: Duration = .seconds(30 * 86_400)
+    public var failedItemRetriesPerRun: Int = 20
+    // First retry delay after a skip; doubles per failed retry up to 128 times this
+    public var failedItemRetryDelay: Duration = .seconds(300)
+    // Why: a fetch that read Gmail before a delete can land after it; a fresh tombstone keeps that copy out
+    public var tombstoneRetention: Duration = .seconds(86_400)
 
     public init(inboxThreads: Int = 50, prefetchFullBodies: Int = 10, bodyHorizon: Duration = .seconds(90 * 86_400),
                 historyPageSize: Int = 500, labelsRefreshEveryCycles: Int = 10, resyncReconcileLimit: Int = 500,
@@ -34,7 +58,7 @@ public struct SyncSettings: Sendable {
                 fetchChunk: Int = 50, bodyChunk: Int = 25, metadataHorizon: Duration? = nil,
                 backfillUnitsPerMinute: Int = 3_000, rateLimitPause: Duration = .seconds(60),
                 bodyDownload: BodyDownloadPolicy = BodyDownloadPolicy(), inviteChecksPerRun: Int = 20,
-                charsetRechecksPerRun: Int = 20) {
+                bodyRepairsPerRun: Int = 20, bodyRepairInterval: Duration = .seconds(60)) {
         self.inboxThreads = inboxThreads
         self.prefetchFullBodies = prefetchFullBodies
         self.bodyHorizon = bodyHorizon
@@ -53,7 +77,8 @@ public struct SyncSettings: Sendable {
         self.rateLimitPause = rateLimitPause
         self.bodyDownload = bodyDownload
         self.inviteChecksPerRun = inviteChecksPerRun
-        self.charsetRechecksPerRun = charsetRechecksPerRun
+        self.bodyRepairsPerRun = bodyRepairsPerRun
+        self.bodyRepairInterval = bodyRepairInterval
     }
 }
 
@@ -78,23 +103,36 @@ public actor AccountSyncer {
     var backfillTask: Task<BackfillOutcome, Never>?
     var backfillTaskID: UInt64 = 0
     var backfillFinished = false
+    // Counts incremental runs that stored a message without its body; a backfill that ran meanwhile may have missed it
+    var bodyDeferrals: UInt64 = 0
     var backfillPaused = false
     var backfillWaitsForRun = false
     var pacer: BackfillPacer
+    var bodyRepairAt: Date?
     let gate: BackfillGate?
     let bodyPolicy: @Sendable () -> BodyDownloadPolicy
     var rateLimitStreak = 0
+    // Messages whose body part failed in the invite check, with the time each may be checked again
+    var inviteSkipped: [GmailMessageID: Date] = [:]
+    // A draft refresh left a draft out because a body part may download later; incremental runs refresh drafts until
+    // one reads every draft
+    var draftsDeferred = false
     var draftCache: [String: RemoteDraftUpsert] = [:]
+    var failedItems: [String: SyncFailedItem]?
     let draftEchoes: DraftEchoCache?
+    // Notices for the user, such as a scheduled send the drafts refresh stopped
+    let emit: (@Sendable (EngineEvent) -> Void)?
     let muting: (any MailMutating)?
     let blocking: (any BlockStoring)?
 
     public init(account: AccountID, store: any SyncStore, api: any GmailAPI, clock: any OHClock,
                 settings: SyncSettings = SyncSettings(), metrics: SyncMetricsCollector? = nil,
                 gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
-                muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil) {
+                muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil,
+                emit: (@Sendable (EngineEvent) -> Void)? = nil) {
         self.gate = gate
         self.draftEchoes = nil
+        self.emit = emit
         self.muting = muting
         self.blocking = blocking
         let fallback = settings.bodyDownload
@@ -112,9 +150,10 @@ public actor AccountSyncer {
          settings: SyncSettings = SyncSettings(), metrics: SyncMetricsCollector? = nil,
          gate: BackfillGate? = nil, bodyPolicy: (@Sendable () -> BodyDownloadPolicy)? = nil,
          muting: (any MailMutating)? = nil, blocking: (any BlockStoring)? = nil,
-         draftEchoes: DraftEchoCache?) {
+         draftEchoes: DraftEchoCache?, emit: (@Sendable (EngineEvent) -> Void)? = nil) {
         self.gate = gate
         self.draftEchoes = draftEchoes
+        self.emit = emit
         self.muting = muting
         self.blocking = blocking
         let fallback = settings.bodyDownload
@@ -283,41 +322,55 @@ public actor AccountSyncer {
         let fetched = try await fetchThreadChunk(targets, generation: generation, priority: .interactive, sweep: resync,
                                                  tombstone: bootstrap)
         counts += fetched.counts
+        var outcomes = fetched.outcomes
         if resync {
             let complete = listing.nextPageToken == nil
-            counts += try await recheckMissingInboxThreads(listed: Set(stubs.map(\.id)), fetched: fetched.threads,
-                                                           complete: complete, generation: generation,
-                                                           tombstone: bootstrap)
+            let recheck = try await recheckMissingInboxThreads(listed: Set(stubs.map(\.id)), fetched: fetched.threads,
+                                                               complete: complete, generation: generation,
+                                                               tombstone: bootstrap)
+            counts += recheck.counts
+            outcomes.formUnion(recheck.outcomes)
+        }
+        SyncSignposts.end(firstInbox)
+        if let error = outcomes.firstAccountError { throw error }
+        // Why: the failures are recorded before the history id moves, so a crash between the two writes leaves the
+        // expired id and the next run resyncs again instead of moving past items nobody recorded
+        var settleError: Error?
+        do {
+            try settleItemOutcomes(outcomes)
+        } catch let error where Self.isItemFault(error) {
+            settleError = error
         }
         try store.updateSyncState(account: account) {
             $0.phase = .inboxReady
             $0.backfillComplete = false
+            // Why: a resync that stopped on a failing inbox item would otherwise keep the expired history id, and the
+            // next poll would start another resync. The item stays recorded, which keeps its rows from the sweep
+            if resync { $0.historyID = bootstrap }
         }
-        SyncSignposts.end(firstInbox)
-        if let error = fetched.firstError { throw error }
+        if let settleError { throw settleError }
 
         let top = stubs.prefix(settings.prefetchFullBodies).compactMap { stub in
             fetched.threads[stub.id]?.messages?.max { ($0.internalDateValue ?? .distantPast) < ($1.internalDateValue ?? .distantPast) }?.id
         }
         try await prefetchBodies(top)
         try await checkInvites()
-        try store.updateSyncState(account: account) { $0.historyID = bootstrap }
+        if !resync { try store.updateSyncState(account: account) { $0.historyID = bootstrap } }
         refreshInboxProgress()
         return counts
     }
 
+    // The caller settles the outcomes, then saves the resync's history id
     private func recheckMissingInboxThreads(listed: Set<String>, fetched: [String: GmailThread], complete: Bool,
-                                            generation: Int, tombstone: HistoryID) async throws -> Counts {
+                                            generation: Int, tombstone: HistoryID) async throws -> ThreadFetch {
         let newestDates = fetched.values.compactMap { thread in
             thread.messages?.compactMap(\.internalDateValue).max()
         }
         let cutoff = complete ? Date.distantPast : (newestDates.min() ?? Date.distantPast)
         let missing = Array(try missingLocalInboxThreads(listed: listed, newerThan: cutoff).prefix(settings.inboxThreads))
-        guard !missing.isEmpty else { return Counts() }
-        let result = try await fetchThreadChunk(missing, generation: generation, priority: .interactive, sweep: true,
-                                                tombstone: tombstone)
-        if let error = result.firstError { throw error }
-        return result.counts
+        guard !missing.isEmpty else { return ThreadFetch() }
+        return try await fetchThreadChunk(missing, generation: generation, priority: .interactive, sweep: true,
+                                          tombstone: tombstone)
     }
 
     private func prefetchBodies(_ messageIDs: [String]) async throws {
@@ -327,7 +380,9 @@ public actor AccountSyncer {
         }
         guard !needed.isEmpty else { return }
         do {
-            let results = try await api.getMessages(ids: needed, format: .full, metadataHeaders: [], priority: .interactive)
+            let response = try await api.getMessages(ids: needed, format: .full, metadataHeaders: [], priority: .interactive)
+            let results = try await BodyPartFetcher.fill(response, api: api, priority: .interactive, log: log,
+                                                         account: account)
             try BodyFetcher.store(results, account: account, store: store, log: log)
         } catch GmailError.cancelled {
             throw GmailError.cancelled
@@ -344,6 +399,9 @@ public actor AccountSyncer {
         var newest = start
         var touchesDrafts = false
         var knownLabels = try knownLabelKeys()
+        // Why: a message a page announced that answers 404 without proof may be deleted by a later page; it waits here
+        // until every page is read (history is saved only after the last), so that delete settles it first
+        var notProvenGone: [String: ItemOutcomes.Failure] = [:]
         repeat {
             let page = try await api.listHistory(startHistoryID: start, pageToken: token,
                                                  types: [.messageAdded, .messageDeleted, .labelAdded, .labelRemoved],
@@ -385,6 +443,14 @@ public actor AccountSyncer {
             let unknown = candidates.filter {
                 !known.contains($0) && !echo.skipFetchMessageIDs.contains($0.rawValue) && seen.insert($0).inserted
             }.map(\.rawValue)
+            var hints = FetchHints(threadIDs: batch.threadIDs, historyIDs: batch.addedHistoryIDs)
+            for delta in batch.labelDeltas {
+                let id = delta.gmailMessageID.rawValue
+                hints.seenAt[id] = max(hints.seenAt[id] ?? delta.historyID, delta.historyID)
+            }
+            var outcomes = ItemOutcomes()
+            // Why: a message history deletes is settled, so one kept after a 404 that was not proven leaves the list
+            for id in deleted { outcomes.succeed(.message, id.rawValue) }
             for start in stride(from: 0, to: unknown.count, by: chunkSize) {
                 var fetched: [GmailMessage] = []
                 defer {
@@ -392,8 +458,16 @@ public actor AccountSyncer {
                     applyBlockRule(fetched)
                 }
                 counts += try await fetchMessagesFull(Array(unknown[start..<min(start + chunkSize, unknown.count)]),
-                                                      generation: generation, tombstone: pageNewest, fetched: &fetched)
+                                                      generation: generation, tombstone: pageNewest, hints: hints,
+                                                      fetched: &fetched, outcomes: &outcomes)
             }
+            for (kind, id) in outcomes.succeeded where kind == .message { notProvenGone.removeValue(forKey: id) }
+            for failure in outcomes.failures where failure.error is MessageNotProvenGone {
+                notProvenGone[failure.id] = failure
+            }
+            outcomes.failures.removeAll { $0.error is MessageNotProvenGone }
+            // Why: a message Gmail keeps failing on is skipped after a few runs, so history can move past it
+            try settleItemOutcomes(outcomes)
             // Why: a message stored before this run is not fetched again, so label changes after its arrival apply as deltas
             let applicable = (batch.labelDeltas + batch.addedLabelDeltas).filter { known.contains($0.gmailMessageID) }
             if !applicable.isEmpty {
@@ -402,16 +476,22 @@ public actor AccountSyncer {
             newest = max(newest, pageNewest)
             token = page.nextPageToken
         } while token != nil
-        if touchesDrafts { try await refreshDrafts() }
+        if !notProvenGone.isEmpty {
+            var rest = ItemOutcomes()
+            rest.failures = notProvenGone.values.sorted { $0.id < $1.id }
+            try settleItemOutcomes(rest)
+        }
+        if touchesDrafts || draftsDeferred { try await refreshDrafts() }
         let now = clock.now
         try store.updateSyncState(account: account) {
             $0.historyID = newest
             $0.lastIncrementalAt = now
         }
+        counts += try await retryFailedItems(generation: generation, tombstone: newest)
         recheckMuteRule()
         recheckBlockRule()
         try await checkInvites()
-        try await recheckCharsets()
+        try await repairBodies()
         return counts
     }
 
@@ -457,7 +537,7 @@ public actor AccountSyncer {
         try store.updateSyncState(account: account) { $0.sendAsRefreshedAt = now }
     }
 
-    private func applyMuteRule(_ arrived: [GmailMessage]) {
+    func applyMuteRule(_ arrived: [GmailMessage]) {
         guard let muting, !arrived.isEmpty else { return }
         do {
             let changed = try MuteRule.apply(arrived: arrived, account: account, store: store, mutating: muting)
@@ -469,7 +549,7 @@ public actor AccountSyncer {
         }
     }
 
-    private func applyBlockRule(_ arrived: [GmailMessage]) {
+    func applyBlockRule(_ arrived: [GmailMessage]) {
         guard let blocking, !arrived.isEmpty else { return }
         do {
             let changed = try BlockIngest.apply(arrived: arrived, account: account, store: blocking, mutating: blocking)
@@ -626,12 +706,6 @@ public actor AccountSyncer {
         Set(try store.labels(account: account).map(\.key))
     }
 
-    func localMessageIDs(thread id: String) throws -> [String] {
-        guard let ref = try store.thread(account: account, gmailThreadID: GmailThreadID(id)),
-              let detail = try store.threadDetail(ref.rowID) else { return [] }
-        return detail.messages.map(\.gmailMessageID.rawValue)
-    }
-
     func refreshInboxProgress() {
         let inbox = (try? store.label(account: account, key: "INBOX"))?.map(\.totalThreads) ?? 0
         let all = (try? store.label(account: account, key: "oh:allmail"))?.map(\.totalThreads) ?? 0
@@ -645,6 +719,8 @@ public actor AccountSyncer {
         switch error {
         case let e as GmailError: return e.code
         case is GmailMapperError: return "mapping"
+        case is SyncItemsHeld: return "items_held"
+        case is MessageNotProvenGone: return "not_proven_gone"
         case is StoreError: return "store"
         case is CancellationError: return "cancelled"
         default: return "error"

@@ -40,6 +40,7 @@ public actor MailEngine {
 
     var jitterOverride: Duration?
     var runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)?
+    var openDraftsOverride: OpenDraftRegistry?
 
     public init(store: MailStore, gmailFactory: GmailClientFactory?, tokenStore: TokenStore?,
                 oauthClient: OAuthClientConfig?, configuration: EngineConfiguration,
@@ -142,6 +143,7 @@ public actor MailEngine {
     func launchRuntime(_ account: AccountItem) async {
         guard runtimes[account.id] == nil else { return }
         reconcileAtLaunch(account)
+        queueUnsavedDraftUploads(account)
         guard let runtime = makeRuntime(account) else { return }
         runtimes[account.id] = runtime
         log.notice("account \(account.id.rawValue): owned (schedulers \(runtime.schedulerKinds.map(\.rawValue).sorted()))")
@@ -205,7 +207,8 @@ public actor MailEngine {
                                   pollInterval: configuration.pollInterval, syncSettings: settings,
                                   downloadBodies: window.downloadBodiesKey,
                                   jitter: jitterOverride ?? ScheduleJitter.delay(for: store.writerID),
-                                  metrics: metrics, runnerOverride: runnerOverride)
+                                  metrics: metrics, runnerOverride: runnerOverride,
+                                  openDrafts: openDraftsOverride ?? .shared)
     }
 
     func ownershipChanged(_ account: AccountID, isOwner: Bool) async {
@@ -248,9 +251,13 @@ public actor MailEngine {
     }
 
     @discardableResult
-    nonisolated static func maintenancePass(_ store: MailStore, now: Date = Date()) -> MaintenanceReport? {
+    nonisolated static func maintenancePass(_ store: MailStore, now: Date = Date(),
+                                            draftFolders: DraftFolderClaims = .shared) -> MaintenanceReport? {
         try? store.garbageCollectOperations(now: now)
-        return try? store.runIdleMaintenance(now: now)
+        let report = try? store.runIdleMaintenance(now: now)
+        // Files staged for drafts that were sent or discarded, which no composer of this app still uses
+        store.sweepDraftFiles(claims: draftFolders, now: now)
+        return report
     }
 
     private func startBackgroundTasks() {
@@ -375,6 +382,15 @@ public actor MailEngine {
         return result
     }
 
+    /// Runs a failed label, trash or untrash change again on the messages it held when it failed.
+    public func retryFailedOperation(_ id: OperationID) async throws -> ActionReceipt {
+        guard let op = try store.operation(id) else { throw StoreError.notFound("operation \(id.rawValue)") }
+        try checkMailWrite([op.accountID], what: "retry")
+        let receipt = try store.retryFailedOperation(id, origin: roleOrigin)
+        await poke([op.accountID])
+        return receipt
+    }
+
     public func createLabel(account: AccountID, name: String, applyTo: [ThreadRef]) async throws -> ActionReceipt {
         try await perform(.createLabel(account, name: name, applyTo: applyTo), origin: roleOrigin)
     }
@@ -455,9 +471,11 @@ public actor MailEngine {
     }
 
     func setTestSeams(jitter: Duration? = nil,
-                      runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)? = nil) {
+                      runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)? = nil,
+                      openDrafts: OpenDraftRegistry? = nil) {
         jitterOverride = jitter
         self.runnerOverride = runnerOverride
+        openDraftsOverride = openDrafts
     }
 
     func runtime(for account: AccountID) -> AccountRuntime? { runtimes[account] }

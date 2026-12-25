@@ -4,6 +4,7 @@ import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanMIME
 import OpenHumanStore
+import SQLite3
 import Synchronization
 import Testing
 @testable import OpenHumanSync
@@ -15,6 +16,14 @@ extension WriteHarness {
 
     func advancePast(_ receipt: SendReceipt) {
         instant.advance(by: .seconds(max(0, receipt.sendAfter.timeIntervalSince(clock.now)) + 1))
+    }
+
+    // The store stamps a send's window from the wall clock, while the drainer reads the injected clock, which stood
+    // still while the harness was set up. Moving it to the moment the store queued the send keeps a slow setup from
+    // carrying the drainer's own retry times past the window end along with it.
+    func catchUp(to receipt: SendReceipt, undoWindow: Duration) {
+        let queuedAt = receipt.sendAfter.addingTimeInterval(-undoWindow.timeInterval)
+        instant.advance(by: .seconds(max(0, queuedAt.timeIntervalSince(clock.now))))
     }
 
     func newDraft(to: [String] = ["bob@example.com"], cc: [String] = [], bcc: [String] = [],
@@ -65,13 +74,25 @@ final class ProbeGmail: GmailAPI {
     let inner: FakeGmail
     private let state = Mutex<(writes: [Write], hideSentLookups: Bool, afterUpdate: SendableBox<Hook>?)>(
         ([], false, nil))
+    private let lag = Mutex<(hideSentCopies: Bool, afterMetadataLook: SendableBox<Hook>?)>((false, nil))
     private let gates = Mutex<[GmailMethod: Gate]>([:])
+    private let threadless = Mutex<Bool>(false)
 
     init(_ inner: FakeGmail) { self.inner = inner }
 
     var accountEmail: String { inner.accountEmail }
     var writes: [Write] { state.withLock { $0.writes } }
     func hideSentLookups(_ on: Bool) { state.withLock { $0.hideSentLookups = on } }
+    // Created drafts are answered without their thread id, so this Mac never learns it
+    func answerCreatedDraftsWithoutThread(_ on: Bool) { threadless.withLock { $0 = on } }
+    // Gmail has not caught up with a send yet: searches, message reads and thread reads all miss the sent copy
+    func hideSentCopies(_ on: Bool) { lag.withLock { $0.hideSentCopies = on } }
+    private var hidingSentCopies: Bool { lag.withLock { $0.hideSentCopies } }
+    // Runs once, right after the next drafts.get in metadata format has answered
+    func afterNextMetadataLook(_ hook: Hook?) {
+        let box = hook.map { SendableBox($0) }
+        lag.withLock { $0.afterMetadataLook = box }
+    }
     func afterNextUpdate(_ hook: Hook?) {
         let box = hook.map { SendableBox($0) }
         state.withLock { $0.afterUpdate = box }
@@ -136,7 +157,9 @@ final class ProbeGmail: GmailAPI {
         try await inner.listThreads(query, priority: priority)
     }
     func getThread(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailThread {
-        try await inner.getThread(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        var thread = try await inner.getThread(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        if hidingSentCopies { thread.messages = thread.messages?.filter { !($0.labelIds ?? []).contains("SENT") } }
+        return thread
     }
     func getThreads(ids: [String], format: MessageFormat, metadataHeaders: [String],
                     priority: RequestPriority) async throws -> [BatchItemResult<GmailThread>] {
@@ -147,20 +170,23 @@ final class ProbeGmail: GmailAPI {
     func trashThread(id: String) async throws -> GmailThread { note(.trashThread); return try await inner.trashThread(id: id) }
     func untrashThread(id: String) async throws -> GmailThread { note(.untrashThread); return try await inner.untrashThread(id: id) }
     func listMessages(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListMessagesResponse {
-        if state.withLock({ $0.hideSentLookups }), query.q?.contains("rfc822msgid:") == true {
+        let answer = try await inner.listMessages(query, priority: priority)
+        if state.withLock({ $0.hideSentLookups }) || hidingSentCopies, query.q?.contains("rfc822msgid:") == true {
             return GmailListMessagesResponse(messages: nil, nextPageToken: nil, resultSizeEstimate: 0)
         }
-        return try await inner.listMessages(query, priority: priority)
+        return answer
     }
     func getMessage(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailMessage {
-        try await inner.getMessage(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        let message = try await inner.getMessage(id: id, format: format, metadataHeaders: metadataHeaders, priority: priority)
+        if hidingSentCopies, (message.labelIds ?? []).contains("SENT") { throw GmailError.notFound("messages/\(id)") }
+        return message
     }
     func getMessages(ids: [String], format: MessageFormat, metadataHeaders: [String],
                      priority: RequestPriority) async throws -> [BatchItemResult<GmailMessage>] {
         try await inner.getMessages(ids: ids, format: format, metadataHeaders: metadataHeaders, priority: priority)
     }
-    func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
-        try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID)
+    func getAttachment(messageID: String, attachmentID: String, priority: RequestPriority) async throws -> Data {
+        try await inner.getAttachment(messageID: messageID, attachmentID: attachmentID, priority: priority)
     }
     func batchModifyMessages(ids: [String], add: [String], remove: [String]) async throws {
         note(.batchModify)
@@ -181,11 +207,33 @@ final class ProbeGmail: GmailAPI {
     }
     func getDraft(id: String, format: MessageFormat) async throws -> GmailDraft {
         if format == .metadata { await pass(.getDraft) }
-        return try await inner.getDraft(id: id, format: format)
+        let stale = lagging.withLock { s -> GmailDraft? in
+            guard let entry = s.drafts[id], entry.looks > 0 else { return nil }
+            s.drafts[id] = (entry.draft, entry.looks - 1)
+            return entry.draft
+        }
+        if let stale { return stale }
+        let draft = try await inner.getDraft(id: id, format: format)
+        if format == .metadata {
+            let hook = lag.withLock { s -> SendableBox<Hook>? in
+                defer { s.afterMetadataLook = nil }
+                return s.afterMetadataLook
+            }
+            await hook?.value(inner, draft)
+        }
+        return draft
     }
+
+    // Gmail can keep answering drafts.get for a draft it is still sending: the next sent draft is listed this many
+    // more times after it is gone
+    func keepListingNextSentDraft(looks: Int) { lagging.withLock { $0.next = looks } }
+
+    private let lagging = Mutex<(next: Int, drafts: [String: (draft: GmailDraft, looks: Int)])>((0, [:]))
     func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         note(.createDraft, rawRFC822)
-        let draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
+        var draft = try await inner.createDraft(rawRFC822: rawRFC822, threadID: threadID)
+        if threadless.withLock({ $0 }) { draft.message?.threadId = nil }
+        await answered(.createDraft)
         try await committed(.createDraft)
         return draft
     }
@@ -198,12 +246,20 @@ final class ProbeGmail: GmailAPI {
             return s.afterUpdate
         }
         await hook?.value(inner, draft)
+        try await committed(.updateDraft)
         return draft
     }
     func deleteDraft(id: String) async throws { note(.deleteDraft); try await inner.deleteDraft(id: id) }
     func sendDraft(id: String) async throws -> GmailMessage {
         await pass(.sendDraft)
         note(.sendDraft)
+        let looks = lagging.withLock { s -> Int in
+            defer { s.next = 0 }
+            return s.next
+        }
+        if looks > 0, let listed = try? await inner.getDraft(id: id, format: .metadata) {
+            lagging.withLock { $0.drafts[id] = (listed, looks) }
+        }
         let sent = try await inner.sendDraft(id: id)
         try await committed(.sendDraft)
         return sent
@@ -355,6 +411,16 @@ final class Hold: Sendable {
         }
         waiter?.resume(with: outcome.mapError { $0 as Error })
     }
+}
+
+// Runs SQL on an on-disk harness's store file from a second connection, as another process would
+func executeOnStoreFile(_ h: WriteHarness, _ sql: String) throws {
+    let path = StoreLocation(directory: try #require(h.temporary).url).databaseURL.path
+    var handle: OpaquePointer?
+    defer { sqlite3_close_v2(handle) }
+    #expect(sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+    sqlite3_busy_timeout(handle, 5_000)
+    #expect(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK, "\(String(cString: sqlite3_errmsg(handle)))")
 }
 
 func sentOnGmail(_ gmail: FakeGmail) async throws -> [String] {

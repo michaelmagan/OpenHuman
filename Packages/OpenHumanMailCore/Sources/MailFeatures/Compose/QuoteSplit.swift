@@ -7,9 +7,29 @@ public enum QuoteSplit {
     public static func splitHTML(_ html: String) -> (own: String, quote: String) {
         guard let marker = html.range(of: markerAttribute),
               let open = html.range(of: "<div", options: .backwards, range: html.startIndex..<marker.lowerBound) else {
-            return (html, "")
+            return gmailWebSplit(html) ?? (html, "")
         }
         return (String(html[..<open.lowerBound]), String(html[open.lowerBound...]))
+    }
+
+    // Why: a reply started in Gmail web saves its quote as <div class="gmail_quote"> without our marker. Unsplit, the
+    // importer turned the quoted original into editable paragraphs and dropped its tables, pictures and styles on the
+    // first edit. The outermost Gmail quote is carried verbatim instead, as our own quote is. It is used only when it
+    // sits at the top level, so the text before it is whole; earlier replies nest further gmail_quote divs inside it.
+    static func gmailWebSplit(_ html: String) -> (own: String, quote: String)? {
+        guard let match = html.range(of: gmailQuoteOpen, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let own = html[..<match.lowerBound]
+        guard count(of: "<div\\b", in: own) == count(of: "</div\\s*>", in: own) else { return nil }
+        return (String(own), String(html[match.lowerBound...]))
+    }
+
+    static let gmailQuoteOpen =
+        #"<div\b[^>]*\bclass\s*=\s*("|')([^"']*\s)?gmail_quote(_container)?(\s[^"']*)?\1[^>]*>"#
+
+    private static func count(of pattern: String, in text: Substring) -> Int {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return 0 }
+        let string = String(text)
+        return regex.numberOfMatches(in: string, range: NSRange(string.startIndex..., in: string))
     }
 
     public static func splitText(_ text: String?, quoteHTML: String, ownText: String) -> String {

@@ -39,12 +39,14 @@ extension FakeGmail {
     }
 
     @discardableResult
+    // `attachments` holds what attachments.get serves for each attachment ID the payload names
     public func deliver(payload: GmailMessagePart, snippet: String = "", labels: [String] = ["INBOX", "UNREAD"],
-                        threadID: String? = nil, date: Date? = nil) -> (messageID: String, threadID: String) {
+                        threadID: String? = nil, date: Date? = nil,
+                        attachments: [String: Data] = [:]) -> (messageID: String, threadID: String) {
         let id = nextID()
         let thread = threadID ?? id
         insert(StoredMessage(id: id, threadID: thread, labels: Set(labels), internalDate: nextDate(date), historyID: 0,
-                             snippet: snippet, payload: payload, sizeEstimate: 4_000))
+                             snippet: snippet, payload: payload, sizeEstimate: 4_000, attachments: attachments))
         return (id, thread)
     }
 
@@ -83,6 +85,11 @@ extension FakeGmail {
 
     public func deleteMessagePermanently(_ id: String) {
         removeMessage(id)
+    }
+
+    // Gmail can put a message in another thread; the old thread no longer lists it, but the message is still there
+    public func moveMessage(_ id: String, toThread threadID: String) {
+        messages[id]?.threadID = threadID
     }
 
     public func labelIDs(ofMessage id: String) -> Set<String>? { messages[id]?.labels }
@@ -167,6 +174,10 @@ extension FakeGmail {
         var out = GmailMessage(id: m.id, threadId: m.threadID, labelIds: m.labels.sorted(), snippet: m.snippet,
                                historyId: String(m.historyID), internalDate: String(m.internalDate),
                                sizeEstimate: m.sizeEstimate)
+        let omitted = omittedFields[m.id] ?? []
+        if omitted.contains(.threadId) { out.threadId = nil }
+        if omitted.contains(.historyId) { out.historyId = nil }
+        if omitted.contains(.internalDate) { out.internalDate = nil }
         switch format {
         case .minimal:
             break
@@ -279,14 +290,24 @@ extension FakeGmail {
         }
         headers.removeAll { ["content-type", "content-transfer-encoding", "mime-version"].contains($0.name.lowercased()) }
         var body = rawBody, html: String?
-        if let parsed = try? MIMEParser.parse(rfc822: raw), parsed.textBody != nil || parsed.htmlBody != nil {
+        let parsed = try? MIMEParser.parse(rfc822: raw)
+        if let parsed, parsed.textBody != nil || parsed.htmlBody != nil {
             body = parsed.textBody ?? ""
             html = parsed.htmlBody
         }
         let id = nextID()
+        let files = keepsUploadedAttachments ? (parsed?.attachments ?? []).compactMap { file in
+            file.inlineData.map {
+                FakeGmailAttachment(filename: file.filename, mimeType: file.mimeType, data: $0, contentID: file.contentID,
+                                    isAttachment: !file.isInline)
+            }
+        } : []
+        let (payload, stored) = files.isEmpty
+            ? (Self.payload(headers: headers, text: body, html: html), [:])
+            : Self.payload(headers: headers, text: body, html: html, attachments: files, messageID: id)
         insert(StoredMessage(id: id, threadID: threadID ?? id, labels: labels, internalDate: nextDate(nil), historyID: 0,
-                             snippet: String(body.prefix(100)), payload: Self.payload(headers: headers, text: body, html: html),
-                             sizeEstimate: raw.count))
+                             snippet: String(body.prefix(100)), payload: payload, sizeEstimate: raw.count,
+                             attachments: stored))
         return id
     }
 

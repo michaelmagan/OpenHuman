@@ -30,13 +30,37 @@ public struct AttributedBridge {
     public let lineHeight: CGFloat?
     public let maxImageFraction: CGFloat
 
+    /// Marks a quoted paragraph. The value is an `Int`, the paragraph's quote depth: 1 inside one quote, 2 inside a quote
+    /// within a quote, and so on. Absent means not quoted. Any other value that is present (such as `true`) counts as
+    /// depth 1; read it with `quoteDepth(_:)`. Every character of the paragraph, its terminator included, carries the same
+    /// value, and the paragraph style is indented by `quoteIndent` per level (`paragraphStyle(lists:quoteDepth:)`).
     public static let quoteKey = NSAttributedString.Key("dev.openhuman.mail.composer.quote")
+    /// Optional companion to `quoteKey`: an `[Int]` with one entry per quote level, outermost first, giving how many of
+    /// the paragraph's list levels enclose that quote. Absent means every quote encloses all of the paragraph's lists
+    /// (a list inside a quote), which is what quoting paragraphs in the editor makes. `[1]` on a paragraph in one list is
+    /// a quote inside that list's item (`<li><blockquote>`). It is ignored unless it has one entry per quote level, none
+    /// above the paragraph's list count and none below the one before it.
+    public static let quoteListDepthsKey = NSAttributedString.Key("dev.openhuman.mail.composer.quoteListDepths")
+    /// The marks the bridge gave a run, as a `RichTextDocument.Marks` raw value, with `marksFamilyKey` naming the font
+    /// family it chose for them. While the run's font is still of that family, bold and italic are read from the font, so
+    /// the Font menu can change them; code is always read from here. When the font is of another family, AppKit has
+    /// substituted a fallback font for some characters (a monospaced one for box drawing, the emoji font inside bold
+    /// text), and all three are read from here, so the fallback adds or drops no mark. Text without it, such as a foreign
+    /// paste, is read from its font's traits.
+    public static let marksKey = NSAttributedString.Key("dev.openhuman.mail.composer.marks")
+    public static let marksFamilyKey = NSAttributedString.Key("dev.openhuman.mail.composer.marksFamily")
     public static let inlineImageKey = NSAttributedString.Key("dev.openhuman.mail.composer.inlineImage")
     public static let inlineImageAltKey = NSAttributedString.Key("dev.openhuman.mail.composer.inlineImageAlt")
     static let quoteIndent: CGFloat = 12
     static let listIndent: CGFloat = 24
     static let markerGap: CGFloat = 6
     static let unsizedImageWidth: CGFloat = 480
+
+    /// The quote depth a `quoteKey` value stands for: 0 when absent, otherwise at least 1
+    public static func quoteDepth(_ value: Any?) -> Int {
+        guard let value else { return 0 }
+        return max(value as? Int ?? 1, 1)
+    }
 
     public init(theme: ThemeTokens) {
         font = theme.typeBody.font
@@ -66,7 +90,8 @@ public struct AttributedBridge {
     }
 
     public var typingAttributes: [NSAttributedString.Key: Any] {
-        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor]
+        var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor, Self.marksKey: 0]
+        if let family = font.familyName { attrs[Self.marksFamilyKey] = family }
         if let style = paragraphStyle() { attrs[.paragraphStyle] = style }
         return attrs
     }
@@ -88,13 +113,22 @@ public struct AttributedBridge {
     }
 
     func paragraphStyle(lists: [NSTextList] = [], quoted: Bool = false) -> NSMutableParagraphStyle? {
-        guard lineHeight != nil || !lists.isEmpty || quoted else { return nil }
+        paragraphStyle(lists: lists, quoteDepth: quoted ? 1 : 0)
+    }
+
+    /// The style of a paragraph in `lists` (outermost first) and `quoteDepth` quotes, each quote indented `quoteIndent`.
+    /// A list paragraph that opens with its marker hangs the marker in the indent. A `continuation`, a later paragraph of
+    /// the same item, has no marker and starts at the item's text; `document(_:)` reads a list paragraph that does not
+    /// hang as one, so text in it that starts with a tab is never taken for a marker.
+    func paragraphStyle(lists: [NSTextList] = [], quoteDepth: Int, continuation: Bool = false) -> NSMutableParagraphStyle? {
+        guard lineHeight != nil || !lists.isEmpty || quoteDepth > 0 else { return nil }
         let style = NSMutableParagraphStyle()
         if let lineHeight {
             style.minimumLineHeight = lineHeight
             style.maximumLineHeight = lineHeight
         }
-        var indent: CGFloat = quoted ? Self.quoteIndent : 0
+        let quote = CGFloat(max(quoteDepth, 0)) * Self.quoteIndent
+        var indent = quote
         if !lists.isEmpty {
             style.textLists = lists
             indent += CGFloat(lists.count) * Self.listIndent
@@ -103,7 +137,7 @@ public struct AttributedBridge {
                               NSTextTab(textAlignment: .left, location: indent)]
             style.defaultTabInterval = Self.listIndent
             style.headIndent = indent
-            style.firstLineHeadIndent = quoted ? Self.quoteIndent : 0
+            style.firstLineHeadIndent = continuation ? indent : quote
         } else {
             style.headIndent = indent
             style.firstLineHeadIndent = indent
@@ -113,72 +147,126 @@ public struct AttributedBridge {
 
     public func attributedString(_ document: RichTextDocument,
                                  images: (InlineImageRef) -> InlineImageContent? = { _ in nil }) -> NSAttributedString {
-        let out = NSMutableAttributedString()
-        let blocks = document.blocks
-        for (index, block) in blocks.enumerated() {
-            append(block, to: out, lists: [], images: images)
-            if index < blocks.count - 1 { out.append(NSAttributedString(string: "\n", attributes: typingAttributes)) }
+        var builder = Builder()
+        for (index, block) in document.blocks.filter(Self.laysOut).enumerated() {
+            if index > 0 { separator(&builder) }
+            append(block, in: Nesting(), to: &builder, images: images)
         }
-        Self.uncapLineHeights(in: out)
-        return out
+        Self.uncapLineHeights(in: builder.out)
+        return builder.out
     }
 
-    private func append(_ block: RichTextDocument.Block, to out: NSMutableAttributedString, lists: [NSTextList],
+    // Where a paragraph sits: its lists, outermost first, and for each quote around it, outermost first, how many of
+    // those lists enclose the quote
+    struct Nesting {
+        var lists: [NSTextList] = []
+        var quotes: [Int] = []
+    }
+
+    private struct Builder {
+        let out = NSMutableAttributedString()
+        // A list item's marker, waiting for the item's first paragraph. An item that opens with a nested list gets both
+        // markers on one line.
+        var marker: String?
+        // The next block continues the current paragraph: a picture next to text in a list item
+        var joining = false
+        // The paragraph attributes of the paragraph the next line break ends, so the break belongs to it
+        var paragraph: [NSAttributedString.Key: Any] = [:]
+    }
+
+    private func separator(_ builder: inout Builder) {
+        builder.out.append(NSAttributedString(string: "\n", attributes: typingAttributes.merging(builder.paragraph) { $1 }))
+    }
+
+    private func append(_ block: RichTextDocument.Block, in nesting: Nesting, to builder: inout Builder,
                         images: (InlineImageRef) -> InlineImageContent?) {
         switch block {
         case .paragraph(let inlines):
-            let start = out.length
-            for inline in inlines { append(inline, marks: [], link: nil, to: out) }
-            applyParagraph(lists: lists, to: out, from: start)
+            let start = builder.out.length
+            let marked = takeMarker(&builder)
+            for inline in inlines { append(inline, marks: [], link: nil, to: builder.out) }
+            applyParagraph(nesting, marked: marked, from: start, to: &builder)
+        case .image(let ref):
+            let start = builder.out.length
+            let marked = takeMarker(&builder)
+            builder.out.append(imageCharacter(ref, content: images(ref)))
+            applyParagraph(nesting, marked: marked, from: start, to: &builder)
         case .list(let ordered, let items, let first):
-            let list = NSTextList(markerFormat: Self.markerFormat(ordered: ordered, depth: lists.count), options: 0)
+            let list = NSTextList(markerFormat: Self.markerFormat(ordered: ordered, depth: nesting.lists.count), options: 0)
             let number = RichTextDocument.listStart(first, ordered: ordered) ?? 1
             list.startingItemNumber = number
-            let levels = lists + [list]
+            var inner = nesting
+            inner.lists.append(list)
             for (i, item) in items.enumerated() {
-                if i > 0 { out.append(NSAttributedString(string: "\n", attributes: typingAttributes)) }
-                var start = out.length
-                let marker = Self.marker(list, number: number + i)
-                out.append(NSAttributedString(string: marker, attributes: typingAttributes))
-                let paragraphs = item.isEmpty ? [RichTextDocument.Block.paragraph([])] : item
-                for (j, inner) in paragraphs.enumerated() {
-                    if j > 0, !Self.isImage(inner), !Self.isImage(paragraphs[j - 1]) {
-                        out.append(NSAttributedString(string: "\n", attributes: typingAttributes))
-                        if case .list = paragraphs[j - 1] { start = out.length }
+                if i > 0 { separator(&builder) }
+                builder.marker = (builder.marker ?? "") + Self.marker(list, number: number + i)
+                let shown = item.filter(Self.laysOut)
+                let content = shown.isEmpty ? [RichTextDocument.Block.paragraph([])] : shown
+                for (j, block) in content.enumerated() {
+                    if j > 0 {
+                        if Self.joins(content[j - 1], block) { builder.joining = true } else { separator(&builder) }
                     }
-                    if case .paragraph(let inlines) = inner {
-                        for inline in inlines { append(inline, marks: [], link: nil, to: out) }
-                    } else if case .list = inner {
-                        applyParagraph(lists: levels, to: out, from: start)
-                        append(inner, to: out, lists: levels, images: images)
-                        start = out.length
-                    } else {
-                        append(inner, to: out, lists: levels, images: images)
-                    }
-                }
-                applyParagraph(lists: levels, to: out, from: start)
-            }
-        case .quote(let inner):
-            let start = out.length
-            for (i, b) in inner.enumerated() {
-                if i > 0 { out.append(NSAttributedString(string: "\n", attributes: typingAttributes)) }
-                append(b, to: out, lists: lists, images: images)
-            }
-            if out.length > start {
-                let range = NSRange(location: start, length: out.length - start)
-                out.addAttribute(Self.quoteKey, value: true, range: range)
-                // Each run keeps its own lists, so a list inside the quote is still a list
-                var runs: [(NSRange, [NSTextList])] = []
-                out.enumerateAttribute(.paragraphStyle, in: range, options: .longestEffectiveRangeNotRequired) { value, run, _ in
-                    runs.append((run, (value as? NSParagraphStyle)?.textLists ?? lists))
-                }
-                for (run, own) in runs {
-                    if let style = paragraphStyle(lists: own, quoted: true) { out.addAttribute(.paragraphStyle, value: style, range: run) }
+                    append(block, in: inner, to: &builder, images: images)
                 }
             }
-        case .image(let ref):
-            out.append(imageCharacter(ref, content: images(ref)))
+        case .quote(let blocks):
+            var inner = nesting
+            inner.quotes.append(nesting.lists.count)
+            for (i, block) in blocks.filter(Self.laysOut).enumerated() {
+                if i > 0 { separator(&builder) }
+                append(block, in: inner, to: &builder, images: images)
+            }
         }
+    }
+
+    // An empty quote or list has no line to show, so it gets no line break either
+    static func laysOut(_ block: RichTextDocument.Block) -> Bool {
+        switch block {
+        case .paragraph, .image: return true
+        case .list(_, let items, _): return !items.isEmpty
+        case .quote(let blocks): return blocks.contains(where: laysOut)
+        }
+    }
+
+    private func takeMarker(_ builder: inout Builder) -> Bool {
+        guard let marker = builder.marker else { return false }
+        builder.out.append(NSAttributedString(string: marker, attributes: typingAttributes))
+        builder.marker = nil
+        return true
+    }
+
+    private func applyParagraph(_ nesting: Nesting, marked: Bool, from start: Int, to builder: inout Builder) {
+        if builder.joining {
+            builder.joining = false
+        } else {
+            builder.paragraph = paragraphAttributes(nesting, continuation: !marked)
+        }
+        guard !builder.paragraph.isEmpty, builder.out.length > start else { return }
+        builder.out.addAttributes(builder.paragraph, range: NSRange(location: start, length: builder.out.length - start))
+    }
+
+    func paragraphAttributes(_ nesting: Nesting, continuation: Bool = false) -> [NSAttributedString.Key: Any] {
+        guard !nesting.lists.isEmpty || !nesting.quotes.isEmpty else { return [:] }
+        var attrs: [NSAttributedString.Key: Any] = [:]
+        if let style = paragraphStyle(lists: nesting.lists, quoteDepth: nesting.quotes.count, continuation: continuation) {
+            attrs[.paragraphStyle] = style
+        }
+        if !nesting.quotes.isEmpty {
+            attrs[Self.quoteKey] = nesting.quotes.count
+            if nesting.quotes.contains(where: { $0 > 0 }) { attrs[Self.quoteListDepthsKey] = nesting.quotes }
+        }
+        return attrs
+    }
+
+    // Inside a list item a picture shares the line of the text next to it, as it did before the draft was saved
+    static func joins(_ before: RichTextDocument.Block, _ after: RichTextDocument.Block) -> Bool {
+        func inline(_ block: RichTextDocument.Block) -> Bool {
+            switch block {
+            case .paragraph, .image: return true
+            case .list, .quote: return false
+            }
+        }
+        return inline(before) && inline(after) && (isImage(before) || isImage(after))
     }
 
     static func isImage(_ block: RichTextDocument.Block) -> Bool {
@@ -194,6 +282,7 @@ public struct AttributedBridge {
             wrapper?.preferredFilename = Self.attachmentName(contentID: ref.contentID, fileExtension: content.fileExtension)
         }
         attachment.show(content?.image ?? Self.missingImage, file: wrapper)
+        if content == nil { attachment.declared = InlineImageAttachment.Declared(width: ref.width, height: ref.height) }
         let size = Self.displaySize(ref: ref, image: content?.image)
         attachment.size = size
         attachment.natural = content.flatMap { Self.naturalSize($0.image) } ?? size
@@ -249,11 +338,6 @@ public struct AttributedBridge {
         }
     }
 
-    private func applyParagraph(lists: [NSTextList], to out: NSMutableAttributedString, from start: Int) {
-        guard !lists.isEmpty, out.length > start, let style = paragraphStyle(lists: lists) else { return }
-        out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: start, length: out.length - start))
-    }
-
     private func append(_ inline: RichTextDocument.Inline, marks: RichTextDocument.Marks, link: URL?,
                         to out: NSMutableAttributedString) {
         switch inline {
@@ -271,7 +355,7 @@ public struct AttributedBridge {
     }
 
     func attributes(_ marks: RichTextDocument.Marks, link: URL?) -> [NSAttributedString.Key: Any] {
-        var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: textColor]
+        var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: textColor, Self.marksKey: marks.rawValue]
         if let style = paragraphStyle() { attrs[.paragraphStyle] = style }
         var f = marks.contains(.code) ? NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .regular) : font
         var traits: NSFontDescriptor.SymbolicTraits = []
@@ -282,6 +366,7 @@ public struct AttributedBridge {
             f = NSFont(descriptor: descriptor, size: f.pointSize) ?? f
         }
         attrs[.font] = f
+        if let family = f.familyName { attrs[Self.marksFamilyKey] = family }
         if marks.contains(.underline) { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         if marks.contains(.strikethrough) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         if let link {
@@ -293,56 +378,191 @@ public struct AttributedBridge {
 
     public func document(_ text: NSAttributedString) -> RichTextDocument {
         let ns = text.string as NSString
-        var paragraphs: [NSRange] = []
-        var start = 0
-        for i in 0..<ns.length {
-            let c = ns.character(at: i)
-            if c == 0x0A || c == 0x2029 || c == 0x0D {
-                paragraphs.append(NSRange(location: start, length: i - start))
-                start = i + 1
-            }
-        }
-        paragraphs.append(NSRange(location: start, length: ns.length - start))
-
-        var blocks: [RichTextDocument.Block] = []
-        var quoted: [RichTextDocument.Block]?
-        var openList: (top: NSTextList, entries: [ListEntry])?
-        func emit(_ block: RichTextDocument.Block) {
-            if quoted != nil { quoted?.append(block) } else { blocks.append(block) }
-        }
-        func flushList() {
-            if let list = openList, !list.entries.isEmpty { emit(Self.listBlock(list.entries[...], depth: 0)) }
-            openList = nil
-        }
-        func flushQuote() {
-            flushList()
-            if let inner = quoted, !inner.isEmpty { blocks.append(.quote(inner)) }
-            quoted = nil
-        }
-        for range in paragraphs {
-            let style = range.location < text.length
-                ? text.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle : nil
-            let isQuote = range.location < text.length && text.attribute(Self.quoteKey, at: range.location, effectiveRange: nil) != nil
-            if isQuote != (quoted != nil) {
-                if isQuote { flushList(); quoted = [] } else { flushQuote() }
-            }
+        let outline = Outline()
+        for range in Self.paragraphRanges(in: ns) {
+            let at = range.location < text.length ? range.location : nil
+            let style = at.flatMap { text.attribute(.paragraphStyle, at: $0, effectiveRange: nil) as? NSParagraphStyle }
             let lists = style?.textLists ?? []
-            if let top = lists.first {
-                let content = self.blocks(in: text.attributedSubstring(from: Self.droppingMarker(range, in: ns)))
-                if openList == nil || openList?.top !== top {
-                    flushList()
-                    openList = (top, [])
-                }
-                openList?.entries.append(ListEntry(lists: lists, content: content))
-            } else {
-                flushList()
-                for block in self.blocks(in: text.attributedSubstring(from: range)) { emit(block) }
-            }
+            let depth = Self.quoteDepth(at.flatMap { text.attribute(Self.quoteKey, at: $0, effectiveRange: nil) })
+            let listDepths = at.flatMap { text.attribute(Self.quoteListDepthsKey, at: $0, effectiveRange: nil) }
+            let path = Self.path(lists: lists, quotes: Self.quoteListDepths(listDepths, depth: depth, lists: lists.count))
+            let hangs = style.map { $0.firstLineHeadIndent < $0.headIndent } ?? false
+            let (markers, content) = lists.isEmpty
+                ? (count: 0, content: range) : Self.markers(range, in: ns, lists: lists, hangs: hangs)
+            outline.add(self.blocks(in: text.attributedSubstring(from: content)), at: path, newItems: markers)
         }
-        flushQuote()
-        flushList()
+        var blocks = outline.finish()
         if blocks == [.paragraph([])] { blocks = [] }
         return RichTextDocument(blocks: blocks).normalized
+    }
+
+    static let paragraphSeparators = CharacterSet(charactersIn: "\n\r\u{2029}")
+
+    // Each of LF, CR and U+2029 ends a paragraph; searched by Foundation rather than one character at a time
+    static func paragraphRanges(in ns: NSString) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var start = 0
+        while start < ns.length {
+            let found = ns.rangeOfCharacter(from: paragraphSeparators, options: .literal,
+                                            range: NSRange(location: start, length: ns.length - start))
+            guard found.location != NSNotFound else { break }
+            ranges.append(NSRange(location: start, length: found.location - start))
+            start = found.location + 1
+        }
+        ranges.append(NSRange(location: start, length: ns.length - start))
+        return ranges
+    }
+
+    // The `quoteListDepthsKey` value when it fits the paragraph, otherwise every quote around all of its lists
+    static func quoteListDepths(_ value: Any?, depth: Int, lists: Int) -> [Int] {
+        if let depths = value as? [Int], depths.count == depth, zip(depths, depths.dropFirst()).allSatisfy({ $0 <= $1 }),
+           depths.allSatisfy({ (0...lists).contains($0) }) {
+            return depths
+        }
+        return Array(repeating: 0, count: depth)
+    }
+
+    enum Container {
+        case quote
+        case list(NSTextList)
+
+        func matches(_ other: Container) -> Bool {
+            switch (self, other) {
+            case (.quote, .quote): return true
+            case (.list(let a), .list(let b)): return a === b
+            default: return false
+            }
+        }
+    }
+
+    // The containers around a paragraph, outermost first
+    static func path(lists: [NSTextList], quotes: [Int]) -> [Container] {
+        var path: [Container] = []
+        var pending = quotes[...]
+        for level in 0...lists.count {
+            while pending.first == level {
+                path.append(.quote)
+                pending = pending.dropFirst()
+            }
+            if level < lists.count { path.append(.list(lists[level])) }
+        }
+        return path
+    }
+
+    // How many list markers open the paragraph, one for each of its innermost lists that starts an item here, and the
+    // range after them. Each must read as its list's marker, so a later paragraph of an item whose text starts with a
+    // tab stays text. A foreign list whose marker text this does not recognise still starts an item when its paragraph
+    // hangs the marker in the indent.
+    static func markers(_ range: NSRange, in ns: NSString, lists: [NSTextList],
+                        hangs: Bool) -> (count: Int, content: NSRange) {
+        var tokens: [String] = []
+        var ends = [range]
+        while tokens.count < lists.count {
+            let rest = ends[ends.count - 1]
+            let next = droppingMarker(rest, in: ns)
+            guard next != rest else { break }
+            tokens.append(ns.substring(with: NSRange(location: rest.location, length: next.location - rest.location)))
+            ends.append(next)
+        }
+        var count = tokens.count
+        while count > 0 {
+            let levels = lists[(lists.count - count)...]
+            let first = isMarker(tokens[0], of: levels[levels.startIndex]) || (hangs && count == 1)
+            if first, zip(tokens[1..<count], levels.dropFirst()).allSatisfy({ isMarker($0, of: $1) }) { break }
+            count -= 1
+        }
+        return (count, ends[count])
+    }
+
+    // A bullet list's marker is its bullet. A numbered one's is the format's text around a number or letter count,
+    // with the period `marker(_:number:)` adds when the format has no punctuation of its own.
+    static func isMarker(_ token: String, of list: NSTextList) -> Bool {
+        guard isOrdered(list) else { return token == marker(list, number: 1) }
+        guard token.count > 2, token.hasPrefix("\t"), token.hasSuffix("\t") else { return false }
+        var label = Substring(token.dropFirst().dropLast())
+        let format = list.markerFormat.rawValue
+        if let open = format.firstIndex(of: "{"), let close = format[open...].firstIndex(of: "}") {
+            let before = format[..<open]
+            let after = format[format.index(after: close)...]
+            guard label.hasPrefix(before) else { return false }
+            label = label.dropFirst(before.count)
+            if label.hasSuffix(after), !after.isEmpty {
+                label = label.dropLast(after.count)
+            } else if label.hasSuffix(".") {
+                label = label.dropLast()
+            } else {
+                return false
+            }
+        } else if label.hasSuffix(".") {
+            label = label.dropLast()
+        }
+        return !label.isEmpty && label.count <= 12 && label.allSatisfy { $0.isNumber || $0.isLetter }
+    }
+
+    // Rebuilds the nesting from each paragraph's containers: a paragraph stays in the containers it shares with the one
+    // before, a marker starts a new item, and a list paragraph without one continues the current item
+    @MainActor
+    final class Outline {
+        @MainActor
+        final class Node {
+            let container: Container?
+            var blocks: [RichTextDocument.Block] = []
+            var items: [[RichTextDocument.Block]] = []
+
+            init(_ container: Container?) {
+                self.container = container
+                if case .list = container { items = [[]] }
+            }
+
+            func add(_ block: RichTextDocument.Block) {
+                guard case .list = container else { return blocks.append(block) }
+                if items.isEmpty { items.append([]) }
+                items[items.count - 1].append(block)
+            }
+
+            var block: RichTextDocument.Block? {
+                switch container {
+                case .quote: return blocks.isEmpty ? nil : .quote(blocks)
+                case .list(let list):
+                    let ordered = AttributedBridge.isOrdered(list)
+                    return .list(ordered: ordered, items: items,
+                                 start: RichTextDocument.listStart(list.startingItemNumber, ordered: ordered))
+                case nil: return nil
+                }
+            }
+        }
+
+        private var stack = [Node(nil)]
+
+        func add(_ content: [RichTextDocument.Block], at path: [Container], newItems: Int) {
+            var kept = 0
+            while kept < path.count, kept + 1 < stack.count, stack[kept + 1].container?.matches(path[kept]) == true {
+                kept += 1
+            }
+            var restart = false
+            let lists = path.indices.filter { if case .list = path[$0] { true } else { false } }
+            if newItems > 0, newItems <= lists.count {
+                let outermost = lists[lists.count - newItems]
+                if kept > outermost {
+                    kept = outermost + 1
+                    restart = true
+                }
+            }
+            while stack.count > kept + 1 { close() }
+            if restart { stack[stack.count - 1].items.append([]) }
+            for container in path[kept...] { stack.append(Node(container)) }
+            for block in content { stack[stack.count - 1].add(block) }
+        }
+
+        func finish() -> [RichTextDocument.Block] {
+            while stack.count > 1 { close() }
+            return stack[0].blocks
+        }
+
+        private func close() {
+            let node = stack.removeLast()
+            if let block = node.block { stack[stack.count - 1].add(block) }
+        }
     }
 
     func blocks(in paragraph: NSAttributedString) -> [RichTextDocument.Block] {
@@ -371,11 +591,14 @@ public struct AttributedBridge {
 
     func imageRef(_ contentID: String, at index: Int, in text: NSAttributedString) -> InlineImageRef {
         let attachment = text.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment
-        let alt = text.attribute(Self.inlineImageAltKey, at: index, effectiveRange: nil) as? String
+        let found = text.attribute(Self.inlineImageAltKey, at: index, effectiveRange: nil) as? String
+        let alt = found?.isEmpty == false ? found : nil
+        if let declared = (attachment as? InlineImageAttachment)?.declared {
+            return InlineImageRef(contentID: contentID, width: declared.width, height: declared.height, alt: alt)
+        }
         let size = (attachment as? InlineImageAttachment)?.size ?? attachment?.bounds.size ?? .zero
         return InlineImageRef(contentID: contentID, width: size.width > 0 ? Int(size.width.rounded()) : nil,
-                              height: size.height > 0 ? Int(size.height.rounded()) : nil,
-                              alt: alt?.isEmpty == false ? alt : nil)
+                              height: size.height > 0 ? Int(size.height.rounded()) : nil, alt: alt)
     }
 
     func inlines(_ text: NSAttributedString) -> [RichTextDocument.Inline] {
@@ -416,8 +639,18 @@ public struct AttributedBridge {
 
     static func marks(_ attrs: [NSAttributedString.Key: Any]) -> RichTextDocument.Marks {
         var marks: RichTextDocument.Marks = []
-        if let font = attrs[.font] as? NSFont {
-            let traits = font.fontDescriptor.symbolicTraits
+        let font = attrs[.font] as? NSFont
+        let traits = font?.fontDescriptor.symbolicTraits ?? []
+        if let raw = attrs[marksKey] as? Int {
+            let given = RichTextDocument.Marks(rawValue: raw)
+            if let font, let family = attrs[marksFamilyKey] as? String, font.familyName == family {
+                if traits.contains(.bold) { marks.insert(.bold) }
+                if traits.contains(.italic) { marks.insert(.italic) }
+                marks.formUnion(given.intersection(.code))
+            } else {
+                marks = given.intersection([.bold, .italic, .code])
+            }
+        } else if font != nil {
             if traits.contains(.bold) { marks.insert(.bold) }
             if traits.contains(.italic) { marks.insert(.italic) }
             if traits.contains(.monoSpace) { marks.insert(.code) }
@@ -431,12 +664,6 @@ public struct AttributedBridge {
         if let url = value as? URL { return url }
         if let string = value as? String { return URL(string: string) }
         return nil
-    }
-
-    typealias ListEntry = ComposeListGrouping.Entry<NSTextList>
-
-    static func listBlock(_ entries: ArraySlice<ListEntry>, depth: Int) -> RichTextDocument.Block {
-        ComposeListGrouping.block(entries, depth: depth, isOrdered: isOrdered, startingNumber: { $0.startingItemNumber })
     }
 
     // A fresh list from 1, so the shown number never depends on how AppKit applies startingItemNumber
@@ -475,7 +702,15 @@ public struct AttributedBridge {
 // Holds the size the author chose, which is also the size sent. Like the reader's max-width, it is shown smaller when
 // the column is narrower, and the chosen size comes back when the column widens again.
 final class InlineImageAttachment: NSTextAttachment {
+    struct Declared {
+        var width: Int?
+        var height: Int?
+    }
+
     var size: CGSize = .zero
+    // Set when the picture's bytes were not at hand and a placeholder is shown: the size the draft gave, kept as it was
+    // (none stays none), so the placeholder's own size is never saved or sent. A resize makes a new attachment without it.
+    var declared: Declared?
     var natural: CGSize = .zero
     var maxFraction: CGFloat = 1
     var picture: NSImage?

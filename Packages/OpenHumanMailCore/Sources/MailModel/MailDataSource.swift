@@ -8,16 +8,24 @@ public protocol MailDataSource: Sendable {
     func counts(_ account: AccountID) -> AsyncThrowingStream<MailboxCountsInfo, Error>
     func threadWindow(_ location: MailLocation, account: AccountID, limit: Int) -> AsyncThrowingStream<ThreadListWindow, Error>
     func threadPage(_ location: MailLocation, account: AccountID, after: PageCursor?, limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?)
+    /// Every conversation now in `location`, up to `limit`: keys only, read in one pass for a check of the whole place.
+    func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey]
     func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error>
     func body(_ key: MessageKey) -> AsyncThrowingStream<BodyLoadState, Error>
     func storedBody(_ key: MessageKey) async throws -> MessageContent?
     func attachmentData(_ key: MessageKey, attachment: AttachmentInfo) async throws -> URL
     func search(_ query: String, accounts: [AccountID]?, limit: Int) -> AsyncThrowingStream<SearchResultsInfo, Error>
     func searchGmail(_ query: String, account: AccountID) async throws -> Int
+    /// Whether `search(query)` lists messages in Trash or Spam, read exactly as the search reads the query. An invalid
+    /// query opens nothing.
+    func searchPlaces(_ query: String) -> SearchPlaces
     func drafts(_ account: AccountID?, review: Bool) -> AsyncThrowingStream<[DraftSummary], Error>
     func draft(_ key: DraftKey) -> AsyncThrowingStream<DraftSummary?, Error>
     func draftSkeleton(_ input: DraftInput) async throws -> DraftFields?
     func sentConversation(_ draft: DraftKey) async throws -> ThreadKey?
+    /// What became of a draft that may have left the drafts list: its status, `.sent` or `.discarded`. Nil when
+    /// nothing is known of it.
+    func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus?
     func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error>
     func connectivity() -> AsyncStream<[AccountID: ConnectivityState]>
     func syncProgress() -> AsyncStream<[AccountID: String]>
@@ -64,6 +72,21 @@ extension MailDataSource {
                            limit: Int) async throws -> (rows: [ThreadRow], next: PageCursor?) {
         throw MailPortError.unsupported("threadPage")
     }
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        try await pagedThreadKeys(location, account: account, limit: limit)
+    }
+
+    /// The keys of `location` read page by page, for a source that has no keys-only read.
+    public func pagedThreadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        var keys: [ThreadKey] = []
+        var after: PageCursor?
+        repeat {
+            let page = try await threadPage(location, account: account, after: after, limit: 500)
+            keys += page.rows.map(\.id)
+            after = page.next
+        } while after != nil && keys.count < limit
+        return Array(keys.prefix(max(limit, 0)))
+    }
     public func attachmentData(_ key: MessageKey, attachment: AttachmentInfo) async throws -> URL {
         throw MailPortError.unsupported("attachmentData")
     }
@@ -73,6 +96,8 @@ extension MailDataSource {
     public func searchGmail(_ query: String, account: AccountID) async throws -> Int {
         throw MailPortError.unsupported("searchGmail")
     }
+    // Why: a source that cannot read queries must not let an action reach into Trash or Spam
+    public func searchPlaces(_ query: String) -> SearchPlaces { .none }
     public func drafts(_ account: AccountID?, review: Bool) -> AsyncThrowingStream<[DraftSummary], Error> {
         unsupportedStream("drafts")
     }
@@ -82,6 +107,9 @@ extension MailDataSource {
     }
     public func sentConversation(_ draft: DraftKey) async throws -> ThreadKey? {
         throw MailPortError.unsupported("sentConversation")
+    }
+    public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
+        throw MailPortError.unsupported("draftOutcome")
     }
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {
         unsupportedStream("reviewQueue")

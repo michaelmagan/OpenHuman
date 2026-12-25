@@ -511,7 +511,8 @@ extension AppSystemEvents {
     }
     let message = try #require(reader.messages.first)
     guard case .rendered(.html(let rendered)) = message.body else { return }
-    #expect(rendered.html.contains("ohcid:chart@fake"), "the inline image is served by the reader's cid handler")
+    let inlineURL = InlineParts.urlString(forContentID: "chart@fake", scope: InlineParts.scope(for: message.id))
+    #expect(rendered.html.contains(inlineURL), "the inline image is served by the reader's cid handler")
     let file = try #require(message.summary.attachments.first { !$0.isInline })
     let inline = try #require(message.summary.attachments.first { $0.isInline })
     #expect(file.filename == "report.pdf" && inline.contentID == "chart@fake")
@@ -718,6 +719,9 @@ final class GatedCommands: MailCommanding, @unchecked Sendable {
     func deleteSplit(_ account: AccountID, _ key: SplitKey) async throws { throw MailPortError.unsupported("") }
     func reorderSplits(_ account: AccountID, _ order: [SplitKey]) async throws { throw MailPortError.unsupported("") }
     func dismissFailedOperation(_ id: FailedOperationInfo.ID) async throws { throw MailPortError.unsupported("") }
+    func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        throw MailPortError.unsupported("")
+    }
 }
 
 @MainActor

@@ -179,7 +179,7 @@ struct ChipRow: View {
         case .vip: theme.textAI
         case .label: theme.labelColor(chip.color)
         case .returned: theme.textLink
-        case .gmailImportant, .category, .overflow: nil
+        case .gmailImportant, .category, .overflow, .ifNoReply: nil
         }
     }
 }

@@ -27,7 +27,6 @@ extension AccountSyncer {
                           generation: Int) async throws -> (fetched: Int, hadStuck: Bool) {
         let started = clock.now
         let (units0, calls0) = (pacer.units, pacer.calls)
-        let tombstone = try store.syncStatus(account: account).historyID ?? HistoryID(0)
         var stuck = Set<GmailMessageID>()
         var counts = Counts()
         var fetched = 0
@@ -68,9 +67,19 @@ extension AccountSyncer {
                 try await yieldToRuns(generation: generation)
                 try await pace(BackfillPacer.cost(.getMessage, count: chunk.count), calls: chunk.count)
                 let signpost = SyncSignposts.begin("bodies-page")
-                let results = try await api.getMessages(ids: chunk.map(\.rawValue), format: .full, metadataHeaders: [],
+                let response = try await api.getMessages(ids: chunk.map(\.rawValue), format: .full, metadataHeaders: [],
                                                         priority: .backfill)
                 SyncSignposts.end(signpost)
+                let parts = BodyPartFetcher.requestCount(response)
+                if parts > 0 { try await pace(BackfillPacer.cost(.getAttachment, count: parts), calls: parts) }
+                let results = try await BodyPartFetcher.fill(response, api: api, priority: .backfill, log: log,
+                                                             account: account)
+                // Why: a body part that failed to download leaves its message for a later pass; one Gmail keeps
+                // failing must not stop every pass at the same message
+                let partFailed = Set(zip(response, results).compactMap { sent, filled -> String? in
+                    guard case .success = sent.result, case .failure = filled.result else { return nil }
+                    return filled.id
+                })
                 let saved = try BodyFetcher.store(results, account: account, store: store, log: log)
                 fetched += saved
                 stored += saved
@@ -83,18 +92,32 @@ extension AccountSyncer {
                         gone.append(GmailMessageID(item.id))
                     } else if rateLimitPause(error) != nil {
                         pauseError = pauseError ?? error
-                    } else if Self.retriesLater(error) {
+                    } else if Self.retriesLater(error), !partFailed.contains(item.id) {
                         abortError = abortError ?? error
                     } else {
                         stuck.insert(GmailMessageID(item.id))
                     }
                 }
+                var deleted = 0
                 if !gone.isEmpty {
-                    counts.deleted += try store.deleteMessages(gone, account: account, historyID: tombstone).updated
+                    do {
+                        let checked = try await BodyFetcher.deleteIfProvenGone(
+                            gone, account: account, store: store, api: api, priority: .backfill, log: log,
+                            pace: { method, count in
+                                try await self.pace(BackfillPacer.cost(method, count: count), calls: count)
+                            })
+                        deleted = checked.deleted
+                        counts.deleted += checked.deleted
+                        // Why: not proven gone may be a replica behind; the next pass asks again
+                        stuck.formUnion(checked.kept)
+                    } catch let error where rateLimitPause(error) != nil {
+                        // Why: the rows are kept and asked again after the pause, like a rate-limited download
+                        pauseError = pauseError ?? error
+                    }
                 }
                 if deep {
                     tally.stored = stored
-                    tally.pending = max(tally.pending - saved - gone.count, 0)
+                    tally.pending = max(tally.pending - saved - deleted, 0)
                     let total = Self.bodyTotal(tally, cap: bodyPolicy().maxMessages)
                     broadcaster.update {
                         $0.bodiesFetched += saved

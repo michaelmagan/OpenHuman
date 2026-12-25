@@ -7,12 +7,15 @@ public struct FakeGmailAttachment: Sendable, Hashable {
     public var mimeType: String
     public var data: Data
     public var contentID: String?
+    // A part with a Content-ID that is still sent as `Content-Disposition: attachment`, outside multipart/related
+    public var isAttachment: Bool
 
-    public init(filename: String, mimeType: String, data: Data, contentID: String? = nil) {
+    public init(filename: String, mimeType: String, data: Data, contentID: String? = nil, isAttachment: Bool = false) {
         self.filename = filename
         self.mimeType = mimeType
         self.data = data
         self.contentID = contentID
+        self.isAttachment = isAttachment
     }
 
     public static let tinyPNG = Data(base64Encoded:
@@ -43,7 +46,9 @@ extension FakeGmail {
                 GmailHeader(name: "Content-Transfer-Encoding", value: "base64"),
             ]
             if let cid = attachment.contentID {
-                partHeaders.append(GmailHeader(name: "Content-Disposition", value: "inline; filename=\"\(attachment.filename)\""))
+                let disposition = attachment.isAttachment ? "attachment" : "inline"
+                partHeaders.append(GmailHeader(name: "Content-Disposition",
+                                               value: "\(disposition); filename=\"\(attachment.filename)\""))
                 partHeaders.append(GmailHeader(name: "Content-ID", value: "<\(cid)>"))
             } else {
                 partHeaders.append(GmailHeader(name: "Content-Disposition", value: "attachment; filename=\"\(attachment.filename)\""))
@@ -52,8 +57,8 @@ extension FakeGmail {
                                     headers: partHeaders,
                                     body: GmailMessagePartBody(attachmentId: attachmentID, size: attachment.data.count))
         }
-        let inline = attachments.filter { $0.contentID != nil }
-        let files = attachments.filter { $0.contentID == nil }
+        let inline = attachments.filter { $0.contentID != nil && !$0.isAttachment }
+        let files = attachments.filter { $0.contentID == nil || $0.isAttachment }
         var index = 0
         let first: GmailMessagePart
         if inline.isEmpty {
@@ -90,5 +95,57 @@ extension FakeGmail {
         let draftID = "r" + nextID()
         drafts[draftID] = messageID
         return (draftID, messageID)
+    }
+
+    // Sends a draft as Gmail's own clients (web, phone) do: the draft is removed and the sent copy stays in the draft's
+    // thread under a new message id, with a Message-ID header Gmail generates in place of the draft's. Returns the
+    // sent copy's id, or nil when there is no such draft.
+    @discardableResult
+    public func sendDraftFromGmailClient(id draftID: String, date: Date? = nil) -> String? {
+        guard let old = drafts.removeValue(forKey: draftID), var message = messages[old] else { return nil }
+        removeMessage(old)
+        message.id = nextID()
+        var headers = message.payload.headers ?? []
+        headers.removeAll { $0.name.lowercased() == "message-id" }
+        headers.append(GmailHeader(name: "Message-ID", value: "<client.\(message.id)@mail.fake.openhuman.invalid>"))
+        message.payload.headers = headers
+        message.labels = message.labels.subtracting(["DRAFT"]).union(["SENT"])
+        message.internalDate = nextDate(date)
+        insert(message)
+        recordDeliveries(messageID: message.id, raw: Self.rawRFC822(message.payload))
+        return message.id
+    }
+
+    // A sent copy's HTML part is then given by attachment ID alone, as Gmail does for large parts, and attachments.get
+    // serves `html` for it. Nil sends copies as they are.
+    public func setSentHTMLByAttachmentID(_ html: String?) { sentHTMLByAttachmentID = html }
+
+    func serveSentHTMLByAttachmentID(_ messageID: String) {
+        guard let html = sentHTMLByAttachmentID, var message = messages[messageID] else { return }
+        let attachmentID = "ATT-sent-html-\(messageID)"
+        func moved(_ part: GmailMessagePart) -> GmailMessagePart {
+            var out = part
+            if part.mimeType?.lowercased() == "text/html", part.body?.data != nil {
+                out.body = GmailMessagePartBody(attachmentId: attachmentID, size: html.utf8.count)
+            }
+            out.parts = part.parts?.map(moved)
+            return out
+        }
+        message.payload = moved(message.payload)
+        message.attachments[attachmentID] = Data(html.utf8)
+        messages[messageID] = message
+    }
+
+    // Replaces a draft's message with one of this payload, as an edit in another client does. `attachments` holds what
+    // attachments.get serves for each attachment ID the payload names. Returns the new message ID.
+    @discardableResult
+    public func replaceDraft(id draftID: String, payload: GmailMessagePart,
+                             attachments: [String: Data] = [:]) -> String? {
+        guard let old = drafts[draftID], let oldMessage = messages[old] else { return nil }
+        removeMessage(old)
+        let (messageID, _) = deliver(payload: payload, labels: Array(oldMessage.labels.union(["DRAFT"])),
+                                     threadID: oldMessage.threadID, attachments: attachments)
+        drafts[draftID] = messageID
+        return messageID
     }
 }

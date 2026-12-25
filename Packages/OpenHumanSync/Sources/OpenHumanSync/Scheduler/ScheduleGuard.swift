@@ -89,7 +89,7 @@ struct ScheduleGuard: Sendable {
         for message in thread.messages ?? [] {
             for id in message.labelIds ?? [] {
                 guard let name = nameByID[id] else { return .stop("unknown label on thread") }
-                guard case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .snoozed else { continue }
+                guard case let .schedule(label) = ScheduleLabel.parse(name), label.isReminder else { continue }
                 stamps[id] = label
                 carriers[id, default: []].append(message.id)
             }
@@ -105,35 +105,41 @@ struct ScheduleGuard: Sendable {
         return .confirmed(labels: chosen.sorted().map(\.name), messageIDs: messageIDs)
     }
 
-    enum ReminderCheck: Equatable { case pending, finishedElsewhere, unknown }
+    struct LiveMessage: Equatable, Sendable {
+        var id: String
+        var internalDate: Int64
+        var labels: Set<String>
+    }
 
-    /// Whether the reminder's label is still on the thread in Gmail. The label is the only record that the reminder
-    /// is pending: when another install fired or cleared it, the label is gone and this install must not fire it again.
-    /// Anything that cannot be decided (offline, label not created yet, API error) is `unknown`: the caller fires.
-    func confirmReminder(_ ref: ThreadRef, labelName: String) async -> ReminderCheck {
+    enum ReminderCheck: Equatable {
+        case confirmed([LiveMessage])
+        case stop(String)
+    }
+
+    /// Reads the thread from Gmail and confirms the reminder `expected` (exact label name) is still on it. A label
+    /// id this device does not know (a stamp another device just created) refreshes the label list once.
+    func confirmReminder(_ ref: ThreadRef, expected: String) async throws -> ReminderCheck {
+        let thread: GmailThread
         do {
-            let ids = Set(try context.store.labels(account: context.account).filter { $0.name == labelName }.map(\.key))
-            guard !ids.isEmpty else { return .unknown }
-            // A label operation of this install still on its way means Gmail may not carry the label yet.
-            let waiting = try context.store.operations(account: context.account, statuses: [.pending, .inFlight], limit: 500)
-            if waiting.contains(where: { op in
-                switch op.payload {
-                case let .modifyLabels(_, add, remove, names):
-                    return names.contains(labelName) || !ids.isDisjoint(with: (add + remove).map(\.rawValue))
-                case let .createLabel(name): return name == labelName
-                default: return false
-                }
-            }) { return .unknown }
-            let thread = try await context.api.getThread(id: ref.gmailThreadID.rawValue, format: .minimal,
-                                                         metadataHeaders: [], priority: .sync)
-            let carried = (thread.messages ?? []).contains { !ids.isDisjoint(with: $0.labelIds ?? []) }
-            return carried ? .pending : .finishedElsewhere
+            thread = try await context.api.getThread(id: ref.gmailThreadID.rawValue, format: .minimal,
+                                                     metadataHeaders: [], priority: .sync)
         } catch GmailError.notFound {
-            return .finishedElsewhere
-        } catch {
-            log.notice("account \(context.account.rawValue): reminder check failed (\(AccountSyncer.code(error)))")
-            return .unknown
+            return .stop("thread gone")
         }
+        let messages = thread.messages ?? []
+        let ids = Set(messages.flatMap { $0.labelIds ?? [] })
+        var nameByID = try Self.labelNamesByID(context)
+        if !ids.isSubset(of: nameByID.keys) {
+            try await context.syncer.refreshLabels()
+            nameByID = try Self.labelNamesByID(context)
+            guard ids.isSubset(of: nameByID.keys) else { return .stop("unknown label on thread") }
+        }
+        let live = messages.map { m in
+            LiveMessage(id: m.id, internalDate: m.internalDate.flatMap { Int64($0) } ?? 0,
+                        labels: Set((m.labelIds ?? []).compactMap { nameByID[$0] }))
+        }
+        guard live.contains(where: { $0.labels.contains(expected) }) else { return .stop("reminder changed elsewhere") }
+        return .confirmed(live)
     }
 
     enum SendCheck: Equatable { case proceed, stop(String), needsAttention(String) }

@@ -194,6 +194,86 @@ enum Fixture {
         #expect(latin.params["filename"] == "café.txt")
     }
 
+    @Test func contentTypeWithoutASemicolon() throws {
+        let parsedType = ContentType.parse("text/html charset=UTF-8")
+        #expect(parsedType.type == "text/html" && parsedType.params["charset"] == "UTF-8")
+        #expect(ContentType.parse("  text/plain  ").type == "text/plain")
+        let attachment = ContentType.parse("attachment filename=Report.PDF")
+        #expect(attachment.type == "attachment" && attachment.params["filename"] == "Report.PDF")
+
+        let m = try MIMEParser.parse(rfc822: crlf("Subject: s\nContent-Type: text/html charset=utf-8\n\n<p>caf\u{E9}</p>"))
+        #expect(m.htmlBody == "<p>caf\u{E9}</p>" && m.attachments.isEmpty)
+    }
+
+    @Test func mixedTextAndHTMLSiblingsShowOnce() throws {
+        let raw = """
+            Subject: Lunch
+            Content-Type: multipart/mixed; boundary="s"
+
+            --s
+            Content-Type: text/plain; charset=utf-8
+
+            Lunch is at noon in the atrium.
+            --s
+            Content-Type: text/html; charset=utf-8
+
+            <html><body><p>Lunch is at noon in the atrium.</p></body></html>
+            --s--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == "<html><body><p>Lunch is at noon in the atrium.</p></body></html>")
+        #expect(m.textBody == "Lunch is at noon in the atrium.")
+    }
+
+    @Test func namedSinglePartAndImageFirstRelatedHaveBodies() throws {
+        let named = try MIMEParser.parse(rfc822: crlf("Subject: s\nContent-Type: text/plain; name=body.txt\n\nThe body."))
+        #expect(named.textBody == "The body." && named.attachments.isEmpty)
+
+        let raw = """
+            Subject: Logo
+            Content-Type: multipart/related; boundary="r"
+
+            --r
+            Content-Type: image/png; name="logo.png"
+            Content-ID: <logo@x>
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --r
+            Content-Type: text/html; charset=utf-8
+
+            <p>Logo <img src="cid:logo@x"></p>
+            --r--
+            """
+        let related = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(related.htmlBody == "<p>Logo <img src=\"cid:logo@x\"></p>")
+        #expect(related.attachments.map(\.filename) == ["logo.png"] && related.attachments.first?.isInline == true)
+    }
+
+    @Test func gmailAMPAlternativeIsNotAnAttachment() throws {
+        let raw = """
+            Subject: Order
+            Content-Type: multipart/alternative; boundary="a"
+
+            --a
+            Content-Type: text/plain; charset=utf-8
+
+            Your order shipped.
+            --a
+            Content-Type: text/x-amp-html; charset=utf-8
+
+            <html amp4email><body>Your order shipped.</body></html>
+            --a
+            Content-Type: text/html; charset=utf-8
+
+            <p>Your order shipped.</p>
+            --a--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == "<p>Your order shipped.</p>" && m.textBody == "Your order shipped.")
+        #expect(m.attachments.isEmpty)
+    }
+
     @Test func deepNestingIsBounded() throws {
         var raw = "Subject: deep\r\nContent-Type: multipart/mixed; boundary=b0\r\n\r\n"
         let depth = 3000
@@ -234,6 +314,82 @@ enum Fixture {
         #expect(m.attachments.first?.size == big.count)
         let tooBig = Data(count: RFC822.maxInputBytes + 1)
         #expect(throws: MIMEError.tooLarge(bytes: RFC822.maxInputBytes + 1)) { try MIMEParser.parse(rfc822: tooBig) }
+    }
+
+    @Test func rawEightBitHeaderBytesReadAsWindows1252() throws {
+        var raw = Data("Subject: ".utf8)
+        raw.append(0x93)
+        raw.append(Data("Quoted".utf8))
+        raw.append(0x94)
+        raw.append(Data(" subject ".utf8))
+        raw.append(0x96)
+        raw.append(Data(" test\r\nFrom: Ann <ann@example.com>\r\n\r\nBody.".utf8))
+        let m = try MIMEParser.parse(rfc822: raw)
+        #expect(m.subject == "\u{201C}Quoted\u{201D} subject \u{2013} test")
+        let utf8 = try MIMEParser.parse(rfc822: Data("Subject: Caf\u{E9} \u{2013} ok\r\n\r\nBody.".utf8))
+        #expect(utf8.subject == "Caf\u{E9} \u{2013} ok", "UTF-8 header bytes stay UTF-8")
+    }
+
+    @Test func reportSectionsGetDefaultNames() throws {
+        let raw = """
+            Subject: Delivery Status Notification
+            Content-Type: multipart/report; report-type=delivery-status; boundary="r"
+
+            --r
+            Content-Type: text/plain; charset=us-ascii
+
+            Delivery failed.
+            --r
+            Content-Type: message/delivery-status
+
+            Reporting-MTA: dns; mx.example.net
+            --r
+            Content-Type: text/rfc822-headers
+            Content-Disposition: attachment
+
+            Subject: Original
+            --r--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.textBody == "Delivery failed.")
+        #expect(m.attachments.map(\.filename) == ["delivery-status.txt", "headers.txt"])
+    }
+
+    @Test func encryptedPartsAreListedAsFiles() throws {
+        let raw = """
+            Subject: Secret
+            Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="e"
+
+            --e
+            Content-Type: application/pgp-encrypted
+
+            Version: 1
+            --e
+            Content-Type: application/octet-stream
+
+            -----BEGIN PGP MESSAGE-----
+            c3ludGhldGlj
+            -----END PGP MESSAGE-----
+            --e--
+            """
+        let m = try MIMEParser.parse(rfc822: crlf(raw))
+        #expect(m.htmlBody == nil && m.textBody == nil && m.warnings.contains("encrypted message"))
+        #expect(m.attachments.map(\.filename) == ["encrypted.asc"], "the control part is not a file")
+        #expect(m.attachments.map(\.mimeType) == ["application/octet-stream"] && m.attachments.allSatisfy { !$0.isInline })
+        let data = m.attachments.first?.inlineData ?? Data()
+        #expect(String(decoding: data, as: UTF8.self).contains("BEGIN PGP MESSAGE"))
+    }
+
+    @Test func flowedTextJoinedIntoHTMLIsDecoded() throws {
+        let raw = [
+            "Subject: Flowed", "Content-Type: multipart/mixed; boundary=\"f\"", "", "--f",
+            "Content-Type: text/html; charset=utf-8", "", "<p>First part.</p>", "--f",
+            "Content-Type: text/plain; charset=utf-8; format=flowed", "", "This line was wrapped ", " by the sender.", "--f--",
+        ].joined(separator: "\r\n")
+        let m = try MIMEParser.parse(rfc822: Data(raw.utf8))
+        let html = m.htmlBody ?? ""
+        #expect(html.hasPrefix("<p>First part.</p><hr>"), "\(html)")
+        #expect(html.contains("This line was wrapped by the sender."), "soft break and space-stuffing removed: \(html)")
     }
 
     @Test func badCharsetsNeverCrash() throws {

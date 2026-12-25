@@ -33,8 +33,8 @@ public enum DefaultSplits {
 
     /// UUIDv5 over the lowercased account address and the kind
     public static func syncID(accountEmail: String, kind: Kind) -> String {
-        ReminderIdentity.uuidV5(namespace: namespace,
-                                name: ["default-split", accountEmail.lowercased(), kind.rawValue].joined(separator: "\u{1F}"))
+        UUIDv5.make(namespace: namespace,
+            name: ["default-split", accountEmail.lowercased(), kind.rawValue].joined(separator: "\u{1F}"))
     }
 
     /// The kind of default split a sync id names for this account, or nil for any other split

@@ -1,13 +1,32 @@
 import Foundation
 import GRDB
 import OpenHumanCore
+import Synchronization
 
 extension MailStore: AccountStoring {
     public func addAccount(email: String, displayName: String?, scopes: [String]) throws -> AccountID {
-        try write { db in
+        let found = try read { db in
+            try Row.fetchOne(db, sql: "SELECT account_id, status FROM accounts WHERE email = ?", arguments: [email])
+        }
+        if let found {
+            let id = AccountID(found["account_id"] as Int64)
+            // Why: the running removal would go on to delete whatever account holds this id when it finishes,
+            // including a fresh account given the same id once the old row is gone
+            if isRemovalRunning(id) { throw StoreError.accountRemovalInProgress(id) }
+            // Why: a removal cut short (quit, crash, full disk) leaves the row 'removing' with half its threads gone
+            // and sync state that says the mailbox is complete. Reviving that row would resume incremental sync over
+            // the gap, so the removal is finished first and the account starts again from a fresh row.
+            if (found["status"] as String) == "removing" {
+                try removeAccountData(id) { _ in }
+            }
+        }
+        return try write { db in
             let now = nowMillis()
             if let existing = try Int64.fetchOne(db, sql: "SELECT account_id FROM accounts WHERE email = ?",
                                                  arguments: [email]) {
+                if isRemovalRunning(AccountID(existing)) {
+                    throw StoreError.accountRemovalInProgress(AccountID(existing))
+                }
                 try db.execute(sql: """
                     UPDATE accounts SET granted_scopes = ?, status = 'active', updated_at = ?,
                            display_name = COALESCE(?, display_name) WHERE account_id = ?
@@ -38,6 +57,18 @@ extension MailStore: AccountStoring {
             try db.execute(sql: "INSERT INTO sync_state (account_id, updated_at) VALUES (?, ?)", arguments: [id, now])
             try Self.seedDefaultSplits(db, account: id, email: email, now: now)
             return AccountID(id)
+        }
+    }
+
+    // Records a changed grant. Unlike addAccount it leaves a disabled or removing account as it is.
+    public func updateGrantedScopes(_ id: AccountID, scopes: [String]) throws {
+        try write { db in
+            try db.execute(sql: """
+                UPDATE accounts SET granted_scopes = ?, updated_at = ?,
+                       status = CASE WHEN status IN ('disabled', 'removing') THEN status ELSE 'active' END
+                WHERE account_id = ?
+                """, arguments: [scopes.joined(separator: " "), nowMillis(), id.rawValue])
+            if db.changesCount == 0 { throw StoreError.notFound("account \(id.rawValue)") }
         }
     }
 
@@ -74,6 +105,10 @@ extension MailStore: AccountStoring {
     }
 
     func removeAccountData(_ id: AccountID, chunk: Int, progress: (Double) -> Void) throws {
+        let key = removalKey(id)
+        let claimed = Self.removalsRunning.withLock { $0.insert(key).inserted }
+        guard claimed else { throw StoreError.accountRemovalInProgress(id) }
+        defer { _ = Self.removalsRunning.withLock { $0.remove(key) } }
         let total = try read { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM threads WHERE account_id = ?", arguments: [id.rawValue]) ?? 0
         }
@@ -99,6 +134,13 @@ extension MailStore: AccountStoring {
             try Self.removeIfPresent(location.attachmentsDirectory.appendingPathComponent(String(id.rawValue), isDirectory: true))
         }
         for uuid in draftFolders { try deleteDraftDirectory(uuid) }
+        // Why: kept text not stored yet would otherwise stay on disk, and be stored at the next launch in whichever
+        // account is given this id next
+        if bumpsChangeFeed {
+            for name in DraftFiles.keptRecordFolders(of: id, in: location.draftsDirectory, fileManager: .default) {
+                try? deleteDraftDirectory(name)
+            }
+        }
         try write { db in
             try db.execute(sql: "DELETE FROM accounts WHERE account_id = ?", arguments: [id.rawValue])
             try db.execute(sql: "DELETE FROM settings WHERE scope = ?", arguments: ["account:\(id.rawValue)"])
@@ -107,6 +149,20 @@ extension MailStore: AccountStoring {
     }
 
     static let removalChunk = 1000
+
+    // Account removals running in this process, keyed by database file and account id, so that every store opened
+    // on the same file sees them
+    private static let removalsRunning = Mutex<Set<String>>([])
+
+    private func removalKey(_ id: AccountID) -> String {
+        let database = bumpsChangeFeed ? location.databaseURL.path : "memory:" + writerID
+        return database + "#" + String(id.rawValue)
+    }
+
+    func isRemovalRunning(_ id: AccountID) -> Bool {
+        let key = removalKey(id)
+        return Self.removalsRunning.withLock { $0.contains(key) }
+    }
 
     private static func seedDefaultSplits(_ db: Database, account: Int64, email: String, now: Int64) throws {
         _ = try seedSplit(db, account: account, email: email, DefaultSplits.seed(.important), role: "important", now: now)

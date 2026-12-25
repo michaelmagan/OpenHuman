@@ -1,0 +1,18 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Obfuscation test
+Date: Tue, 01 Dec 2026 09:37:00 +0000
+Message-ID: <corpus-37@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<p>Obfuscation test start.</p>
+<a href="java&#x09;script:alert(1)">tab link</a>
+<a href="&#106;avascript:alert(1)">entity link</a>
+<a href=" javascript:alert(1)">space link</a>
+<img src="jav&#x0A;ascript:alert(1)" alt="newline image">
+<a href="https://example.com/ok" onclick="alert(1)" onmouseover="alert(2)">safe link</a>
+<div style="background:url(&quot;javascript:alert(1)&quot;)">quoted url</div>
+<table background="javascript:alert(1)"><tr><td>cell</td></tr></table>
+<details open ontoggle="alert(1)"><summary>more</summary>details body</details>
+<p>Obfuscation test end.</p>

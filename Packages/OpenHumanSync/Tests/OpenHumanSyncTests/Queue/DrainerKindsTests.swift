@@ -7,25 +7,26 @@ import Testing
 @testable import OpenHumanSync
 
 @Suite struct DrainerKindsTests {
-    @Test func trashRunsPerMessageAtMostFourAtOnceAndMoveToInboxUndoesIt() async throws {
+    @Test func trashAndItsUndoEachRunAsOneBatchModify() async throws {
         let h = try await WriteHarness(threads: 1)
         let thread = h.threads[0]
         for n in 1...6 { await h.gmail.deliver(subject: "Reply \(n)", body: "Synthetic reply \(n).", threadID: thread) }
         try await h.syncer.sync(reason: "poll")
-        await h.gmail.latency(.trashMessage, .seconds(1))
         await h.gmail.resetAccounting()
         let drainer = h.drainer(api: h.gmail)
         let receipt = try h.store.apply(.trash([try h.ref(thread)]), origin: .app)
         let report = await drainer.drainOnce()
-        #expect(report.succeeded == 1 && report.gmailCalls == 7)
-        #expect(await h.gmail.callCount(.trashMessage) == 7)
-        #expect(await h.gmail.maxConcurrentCalls <= OperationDrainer.perMessageConcurrency)
-        #expect((await h.serverLabels(ofThread: thread)).contains("TRASH"))
+        #expect(report.succeeded == 1 && report.gmailCalls == 1)
+        #expect(await h.gmail.callCount(.batchModify) == 1)
+        #expect(await h.gmail.callCount(.trashMessage) == 0)
+        let trashed = await h.serverLabels(ofThread: thread)
+        #expect(trashed.contains("TRASH") && !trashed.contains("INBOX"))
         #expect(try h.store.operation(receipt.operationIDs[0])?.status == .succeeded)
 
         let undo = try #require(try h.store.undo(receipt, origin: .app))
         #expect(await drainer.drainOnce().succeeded == undo.operationIDs.count)
-        #expect(await h.gmail.callCount(.untrashMessage) == 7)
+        #expect(await h.gmail.callCount(.untrashMessage) == 0)
+        #expect(await h.gmail.callCount(.batchModify) == 3)
         let labels = await h.serverLabels(ofThread: thread)
         #expect(!labels.contains("TRASH") && labels.contains("INBOX"))
         try await h.syncer.sync(reason: "poll")
@@ -100,13 +101,14 @@ import Testing
         let h = try await WriteHarness()
         let drainer = h.drainer(api: try h.client)
         let until = ScheduleStamp.floorToMinute(testNow.addingTimeInterval(86_400))
-        let stamp = ScheduleLabel(kind: .snoozed, due: until).name
+        let stamp = ScheduleLabel(kind: .reminder, due: until).name
+        #expect(stamp.hasPrefix("OpenHuman/Reminder/"))
         _ = try h.store.apply(.snooze([try h.ref(h.threads[0])], until: until), origin: .app)
         await drainer.drainOnce()
         #expect(try h.ops([.pending, .inFlight, .failed]).isEmpty)
         let stampLabel = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: stamp)))
         #expect(stampLabel.labelListVisibility == "labelHide" && stampLabel.messageListVisibility == "hide")
-        let marker = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: OHGmailLabels.snoozed)))
+        let marker = try await h.gmail.getLabel(id: try #require(await h.gmail.labelID(named: OHGmailLabels.reminder)))
         #expect(marker.labelListVisibility == "labelShow" && marker.messageListVisibility == "hide")
         let labels = await h.serverLabels(ofThread: h.threads[0])
         #expect(!labels.contains("INBOX") && labels.contains(stampLabel.id) && labels.contains(marker.id))

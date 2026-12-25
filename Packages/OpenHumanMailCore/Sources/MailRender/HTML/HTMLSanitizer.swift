@@ -13,10 +13,21 @@ public struct SanitizerOptions: Sendable, Hashable {
     public var limits: RenderLimits
     public var mode: Mode
     public var trimBlankSpace: Bool
+    // The message is a forward, so the first reply-style header starts the forwarded mail instead of quoted history
+    public var isForward: Bool
+    // The Content-IDs of the message's parts; a cid: picture outside this set shows its alt text. nil when unknown
+    public var inlineContentIDs: Set<String>?
+    // The reader writes inline pictures as `ohcid:<scope>/<id>` for the message's scope (`InlineParts.scope(for:)`),
+    // so the shared WebKit cache never hands one message's picture to another. nil keeps the plain `ohcid:<id>` form
+    public var inlinePartScope: String?
 
     public init(allowRemoteImages: Bool = false, trackerHosts: Set<String> = TrackerList.hosts,
-                limits: RenderLimits = .default, mode: Mode = .reader, trimBlankSpace: Bool = true) {
+                limits: RenderLimits = .default, mode: Mode = .reader, trimBlankSpace: Bool = true,
+                isForward: Bool = false, inlineContentIDs: Set<String>? = nil, inlinePartScope: String? = nil) {
+        self.inlinePartScope = inlinePartScope
         self.trimBlankSpace = trimBlankSpace
+        self.isForward = isForward
+        self.inlineContentIDs = inlineContentIDs
         self.allowRemoteImages = allowRemoteImages
         self.trackerHosts = trackerHosts
         self.limits = limits
@@ -70,7 +81,7 @@ public struct SanitizedHTML: Sendable, Equatable {
 }
 
 public enum HTMLSanitizer {
-    public static let version = 5
+    public static let version = 6
 
     static let allowedTags: Set<String> = [
         "a", "abbr", "acronym", "address", "article", "aside", "b", "bdi", "bdo", "big", "blockquote", "br",
@@ -83,10 +94,12 @@ public enum HTMLSanitizer {
     static let droppedWithContent: Set<String> = [
         "script", "style", "iframe", "frame", "frameset", "object", "embed", "applet", "param", "form", "input",
         "button", "select", "option", "optgroup", "datalist", "textarea", "base", "link", "meta", "title", "svg",
-        "math", "template", "noembed", "noframes", "xmp", "plaintext", "portal", "canvas", "dialog", "slot", "map",
-        "area", "source", "track", "keygen", "isindex", "head", "fencedframe", "search", "menu", "output",
-        "selectedcontent", "frameset", "image", "listing",
+        "math", "template", "noembed", "noframes", "plaintext", "portal", "canvas", "slot", "map",
+        "area", "source", "track", "keygen", "isindex", "head", "fencedframe",
+        "selectedcontent", "frameset", "image",
     ]
+    // Why: these hold visible text, so they render as their modern equivalent instead of being dropped
+    static let renamedTags: [String: String] = ["xmp": "pre", "listing": "pre", "menu": "ul"]
     static let mediaTags: Set<String> = ["video", "audio", "picture"]
     static let voidTags: Set<String> = ["br", "col", "hr", "img", "wbr"]
     static let globalAttributes: Set<String> = [
@@ -237,6 +250,12 @@ public enum HTMLSanitizer {
         let insideKeptBlank: Bool
     }
 
+    struct OpenLink {
+        let element: Int
+        let href: String
+        var text = ""
+    }
+
     struct Walker {
         enum Purpose {
             case html
@@ -267,6 +286,12 @@ public enum HTMLSanitizer {
         var emittedElements = 0
         static let maxDepth = 512
         var seenVisible = false
+        var contentSeen = false
+        var forwardHeaderPassed = false
+        let knownInlineIDs: Set<String>?
+        var decoratedClasses = Set<String>()
+        var openLinks: [OpenLink] = []
+        var pendingLinkHref: String?
         var lastBlank = false
         var brRun = 0
         var cleanup: Bool { options.mode == .reader && options.trimBlankSpace }
@@ -274,6 +299,12 @@ public enum HTMLSanitizer {
         init(options: SanitizerOptions, purpose: Purpose = .html) {
             self.options = options
             self.purpose = purpose
+            knownInlineIDs = options.inlineContentIDs.map { Set($0.map { InlineParts.normalize($0).lowercased() }) }
+        }
+
+        func isUnknownInlinePart(_ url: String) -> Bool {
+            guard let known = knownInlineIDs, let id = InlineParts.unscopedContentID(fromString: url) else { return false }
+            return !known.contains(id.lowercased())
         }
 
         mutating func collectHead(_ head: Element) {
@@ -304,6 +335,7 @@ public enum HTMLSanitizer {
             merge(sanitizer.stats)
             if sanitizer.stats.hasDarkMediaQuery { classifier.noteDarkMediaQuery() }
             classifier.note(items)
+            noteDecoratedClasses(items)
             if !items.isEmpty { stylesheets.append(items) }
         }
 
@@ -311,6 +343,7 @@ public enum HTMLSanitizer {
             var s = CSSSanitizer(allowRemoteImages: options.allowRemoteImages || options.mode == .compose,
                                  scopeSelectors: scoped, trackerHosts: options.trackerHosts)
             s.composeURLs = options.mode == .compose
+            if options.mode == .reader { s.inlinePartScope = options.inlinePartScope }
             return s
         }
 
@@ -362,7 +395,10 @@ public enum HTMLSanitizer {
                 if stack[top].index >= stack[top].children.count || truncated {
                     let frame = stack.removeLast()
                     if frame.foldOpen { ops.append(.raw("</details>")) }
-                    if let tag = frame.closeTag { ops.append(.close(tag)) }
+                    if let tag = frame.closeTag {
+                        ops.append(.close(tag))
+                        if !openLinks.isEmpty { closeLinkText(tag, element: frame.element) }
+                    }
                     if frame.wrappedInDetails { ops.append(.raw("</details>")) }
                     continue
                 }
@@ -381,14 +417,18 @@ public enum HTMLSanitizer {
             if cleanup {
                 if Self.hasVisibleCharacter(text) {
                     seenVisible = true
+                    contentSeen = true
                     lastBlank = false
                     brRun = 0
                 } else if !seenVisible, element == nil, !text.unicodeScalars.allSatisfy({ $0.value < 128 }) {
                     return
                 }
+            } else if !contentSeen, options.mode == .reader, Self.hasVisibleCharacter(text) {
+                contentSeen = true
             }
             ops.append(.text(text))
             guard purpose == .html else { return }
+            if !openLinks.isEmpty { appendLinkText(text) }
             if let element, !elements[element].hasDirectText, text.utf8.contains(where: { $0 > 32 }) {
                 elements[element].hasDirectText = true
             }
@@ -398,7 +438,7 @@ public enum HTMLSanitizer {
         mutating func visit(_ element: Element, stack: inout [Frame]) {
             let top = stack.count - 1
             let frame = stack[top]
-            let tag = element.tagNameNormal()
+            var tag = element.tagNameNormal()
             if tag == "style" {
                 if purpose == .html { collectStylesheet(element) }
                 return
@@ -408,6 +448,8 @@ public enum HTMLSanitizer {
                 return
             }
             if HTMLSanitizer.droppedWithContent.contains(tag) { return }
+            if tag == "dialog", !element.hasAttr("open") { return }
+            if let renamed = HTMLSanitizer.renamedTags[tag] { tag = renamed }
             if HTMLSanitizer.mediaTags.contains(tag) {
                 if tag == "picture" {
                     stack.append(Frame(children: element.getChildNodes(), closeTag: nil, insideQuote: frame.insideQuote,
@@ -415,6 +457,7 @@ public enum HTMLSanitizer {
                                        parentTag: frame.parentTag, insideKeptBlank: frame.insideKeptBlank))
                 } else {
                     ops.append(.raw("<span class=\"oh-placeholder\">(media not shown)</span>"))
+                    contentSeen = true
                 }
                 return
             }
@@ -457,7 +500,12 @@ public enum HTMLSanitizer {
                     emitBlockedImageAlt(attrs["alt"])
                     return
                 }
+                if options.mode == .reader, case .allow(let url) = decision, isUnknownInlinePart(url) {
+                    emitBlockedImageAlt(attrs["alt"])
+                    return
+                }
                 if purpose == .html { source = ImageSource(decision: decision, isTracker: isTracker) }
+                contentSeen = true
             }
             emittedElements += 1
             if emittedElements > options.limits.maxElements { truncated = true; return }
@@ -468,9 +516,13 @@ public enum HTMLSanitizer {
                 if lastBlank, !wasBlank { keptBlank = true }
             }
 
+            // Why: a fold with nothing visible above it would hide the whole message, as in a forward with no comment.
+            // A forward's first header still uses up the hint then, so history nested in the forwarded mail folds
             var insideQuote = frame.insideQuote
-            if options.mode == .reader, !insideQuote, isRestFoldMarker(element, tag: tag, attrs: attrs),
-               frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true {
+            if options.mode == .reader, !insideQuote, contentSeen || options.isForward && !forwardHeaderPassed,
+               isRestFoldMarker(element, tag: tag, attrs: attrs),
+               frame.parentTag.map({ $0 == "body" || HTMLSanitizer.foldableParents.contains($0) }) ?? true,
+               !passForwardHeader(element) {
                 quoted = true
                 ops.append(.raw(Self.detailsOpen(signature: false)))
                 stack[top].foldOpen = true
@@ -479,14 +531,24 @@ public enum HTMLSanitizer {
             }
             var wrap = false
             if options.mode == .reader, !insideQuote {
-                if isQuotedHistory(tag: tag, attrs: attrs), !isForwarded(element, tag: tag) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: false)))
-                } else if isSignature(tag: tag, attrs: attrs) {
-                    wrap = true
-                    ops.append(.raw(Self.detailsOpen(signature: true)))
+                let history = isQuotedHistory(tag: tag, attrs: attrs)
+                let forwarded = history && (contentSeen || options.isForward) && isForwarded(element, tag: tag)
+                // Why: a Gmail or Apple Mail forward header is quoted history, so Outlook headers inside it are older mail,
+                // unless its subject says the quoted mail is itself a forward
+                if history {
+                    forwardHeaderPassed = !(options.isForward && forwarded
+                        && headerForwardsAForward(element, followingMarkers: false))
                 }
-                if wrap { quoted = true }
+                if contentSeen {
+                    if history, !forwarded {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: false)))
+                    } else if isSignature(tag: tag, attrs: attrs) {
+                        wrap = true
+                        ops.append(.raw(Self.detailsOpen(signature: true)))
+                    }
+                    if wrap { quoted = true }
+                }
             }
             let index = elements.count
             if purpose == .html {
@@ -495,6 +557,11 @@ public enum HTMLSanitizer {
                 elements.append(OpenElement(tag: tag, attributes: [], style: []))
             }
             ops.append(.open(index))
+            if !openLinks.isEmpty, Self.textBreakTags.contains(tag) { appendLinkText(" ") }
+            if let href = pendingLinkHref {
+                pendingLinkHref = nil
+                openLinks.append(OpenLink(element: index, href: href))
+            }
             if HTMLSanitizer.voidTags.contains(tag) {
                 if wrap { ops.append(.raw("</details>")) }
                 return
@@ -502,6 +569,46 @@ public enum HTMLSanitizer {
             stack.append(Frame(children: element.getChildNodes(), closeTag: tag, insideQuote: insideQuote || wrap,
                                wrappedInDetails: wrap, depth: frame.depth + 1, element: index, parentTag: tag,
                                insideKeptBlank: frame.insideKeptBlank || keptBlank))
+        }
+
+        // Why: in a forward the first header starts the forwarded mail. Header markers that follow it before any text
+        // (Outlook writes `appendonsend`, a rule and `divRplyFwdMsg` together) belong to the same header
+        mutating func passForwardHeader(_ element: Element) -> Bool {
+            guard options.isForward, !forwardHeaderPassed else { return false }
+            forwardHeaderPassed = !headerForwardsAForward(element, followingMarkers: true)
+            contentSeen = false
+            return true
+        }
+
+        // Why: when a forward header's subject is itself a forward ("FW: FW: x", "Fwd: FW: x"), the next header starts
+        // the inner forwarded mail and must not fold. Outlook splits one header over markers and a rule, so those count
+        func headerForwardsAForward(_ element: Element, followingMarkers: Bool) -> Bool {
+            var candidate = element
+            for _ in 0..<4 {
+                let text = Self.boundedText(of: candidate, limit: 2000, keepLines: true)
+                if let subject = Self.headerSubject(text) { return ForwardSubject.isForward(subject) }
+                guard followingMarkers, let next = try? candidate.nextElementSibling() else { return false }
+                let tag = next.tagNameNormal()
+                guard tag == "hr" || isRestFoldMarker(next, tag: tag, attrs: Attributes(next, purpose: purpose)) else {
+                    return false
+                }
+                candidate = next
+            }
+            return false
+        }
+
+        static let subjectLabels = ["subject:", "betreff:", "objet :", "objet:", "asunto:", "oggetto:", "assunto:"]
+
+        // The subject line among the first lines of a header, as in "Subject: FW: Venue"
+        static func headerSubject(_ text: String) -> String? {
+            for line in text.split(separator: "\n").prefix(12) {
+                let trimmed = line.drop(while: \.isWhitespace)
+                let lower = trimmed.prefix(9).lowercased()
+                if let label = subjectLabels.first(where: { lower.hasPrefix($0) }) {
+                    return String(trimmed.dropFirst(label.count))
+                }
+            }
+            return nil
         }
 
         mutating func emitBlockedImageAlt(_ alt: String) {
@@ -515,6 +622,7 @@ public enum HTMLSanitizer {
             ops.append(.raw("</span>"))
             if purpose == .html { textLength += text.utf16.count }
             seenVisible = true
+            contentSeen = true
             lastBlank = false
             brRun = 0
         }
@@ -565,7 +673,7 @@ public enum HTMLSanitizer {
                 return false
             }
             brRun = 0
-            guard Self.blankBlockTags.contains(tag), Self.isBlank(element) else {
+            guard Self.blankBlockTags.contains(tag), Self.isBlank(element, decorated: decoratedClasses) else {
                 lastBlank = false
                 return false
             }
@@ -608,7 +716,7 @@ public enum HTMLSanitizer {
             text.unicodeScalars.contains { !isInvisible($0) }
         }
 
-        static func isBlank(_ element: Element) -> Bool {
+        static func isBlank(_ element: Element, decorated: Set<String> = []) -> Bool {
             var stack: [Node] = [element]
             var visited = 0
             while let node = stack.popLast() {
@@ -627,6 +735,10 @@ public enum HTMLSanitizer {
                         case "style":
                             let lower = attribute.getValue().lowercased()
                             if lower.contains("background") || lower.contains("border") { return false }
+                        case "class":
+                            guard !decorated.isEmpty else { break }
+                            let classes = attribute.getValue().lowercased().split(whereSeparator: \.isWhitespace)
+                            if classes.contains(where: { decorated.contains(String($0)) }) { return false }
                         default: break
                         }
                     }
@@ -762,10 +874,7 @@ public enum HTMLSanitizer {
                     guard case .allow(let url) = URLPolicy.classify(value, context: .link) else { continue }
                     result.attributes.append(.plain("href", url))
                     hasHref = true
-                    if options.mode == .reader,
-                       let warning = LinkAnalyzer.check(href: url, displayText: String(((try? element.text()) ?? "").prefix(2048))) {
-                        links.append(warning)
-                    }
+                    if options.mode == .reader, tag == "a" { pendingLinkHref = url }
                 case "src", "background":
                     let known = key == "src" ? source : nil
                     if let url = imageURL(value, known: known) {
@@ -814,7 +923,12 @@ public enum HTMLSanitizer {
             let decision = known?.decision ?? URLPolicy.classify(value, context: options.mode == .compose ? .composeImage : .image)
             switch decision {
             case .allow(let url):
-                if let id = InlineParts.contentID(fromString: url), inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
+                if options.mode == .reader, isUnknownInlinePart(url) { return nil }
+                guard let id = InlineParts.unscopedContentID(fromString: url) else { return url }
+                if inlineIDSet.insert(id).inserted { inlineIDs.append(id) }
+                if options.mode == .reader, let scope = options.inlinePartScope {
+                    return InlineParts.urlString(forContentID: id, scope: scope)
+                }
                 return url
             case .remote(let url):
                 remote += 1
@@ -901,13 +1015,25 @@ public enum HTMLSanitizer {
             return false
         }
 
+        // Gmail, Apple Mail and Thunderbird write these in the sender's language
+        static let forwardMarkers = [
+            "forwarded message", "weitergeleitete nachricht", "weitergeleiteten nachricht", "message transféré",
+            "message réexpédié", "mensaje reenviado", "messaggio inoltrato", "mensagem encaminhada",
+            "mensagem reencaminhada", "doorgestuurd bericht", "vidarebefordrat", "videresendt", "välitetty viesti",
+            "przekazana dalej", "пересылаемое сообщение", "переадресованного сообщения", "пересланное сообщение",
+            "転送されたメッセージ", "转发的邮件", "轉寄的郵件", "전달된 메시지",
+        ]
+
+        static func hasForwardMarker(_ text: String) -> Bool {
+            let lower = text.lowercased()
+            return forwardMarkers.contains { lower.contains($0) }
+        }
+
         func isForwarded(_ element: Element, tag: String) -> Bool {
-            let markers = ["forwarded message", "begin forwarded message"]
-            let head = ((try? element.text()) ?? "").prefix(300).lowercased()
-            if markers.contains(where: head.contains) { return true }
-            if tag == "blockquote", let previous = try? element.previousElementSibling() {
-                let text = ((try? previous.text()) ?? "").suffix(200).lowercased()
-                if markers.contains(where: text.contains) { return true }
+            if Self.hasForwardMarker(Self.boundedText(of: element, limit: 300)) { return true }
+            if tag == "blockquote", let previous = try? element.previousElementSibling(),
+               Self.hasForwardMarker(Self.boundedText(of: previous, limit: 200, fromEnd: true)) {
+                return true
             }
             return false
         }
@@ -946,12 +1072,154 @@ public enum HTMLSanitizer {
                 let style = attrs["style"]
                 guard !style.isEmpty else { return false }
                 let compact = style.lowercased().filter { !$0.isWhitespace }
-                if compact.contains("border-top:solid"),
-                   ((try? element.text()) ?? "").trimmingCharacters(in: .whitespaces).hasPrefix("From:") {
-                    return true
+                if compact.contains("border-top:solid") {
+                    let head = Self.boundedText(of: element, limit: 300)
+                    return head.hasPrefix("From:") && Self.headerFields.contains { head.contains($0) }
                 }
             }
             return false
+        }
+
+        // Why: a section that only starts with "From:" is not a reply header unless another header line follows
+        static let headerFields = ["Sent:", "Date:", "Subject:"]
+
+        static let textBreakTags: Set<String> = [
+            "br", "p", "div", "li", "ul", "ol", "dl", "dt", "dd", "table", "tr", "td", "th", "tbody", "thead", "tfoot",
+            "caption", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "section", "article", "aside",
+            "header", "footer", "nav", "main", "center", "address", "figure", "figcaption", "details", "summary",
+        ]
+
+        // Why: reads at most `limit` characters instead of the element's whole text, which nested containers repeat
+        static func boundedText(of root: Element, limit: Int, fromEnd: Bool = false, keepLines: Bool = false) -> String {
+            var scalars: [Unicode.Scalar] = []
+            var pendingSpace = false
+            var pendingLine = false
+            var stack: [Node?] = []
+            func push(_ children: [Node]) {
+                if fromEnd {
+                    for child in children { stack.append(child) }
+                } else {
+                    for child in children.reversed() { stack.append(child) }
+                }
+            }
+            push(root.getChildNodes())
+            var visited = 0
+            func take(_ scalar: Unicode.Scalar) -> Bool {
+                if scalar.properties.isWhitespace {
+                    pendingSpace = true
+                    return true
+                }
+                if pendingLine, !scalars.isEmpty {
+                    scalars.append("\n")
+                } else if pendingSpace, !scalars.isEmpty {
+                    scalars.append(" ")
+                }
+                pendingSpace = false
+                pendingLine = false
+                scalars.append(scalar)
+                return scalars.count < limit
+            }
+            scan: while scalars.count < limit, visited < 4000, let item = stack.popLast() {
+                visited += 1
+                guard let node = item else {
+                    pendingSpace = true
+                    if keepLines { pendingLine = true }
+                    continue
+                }
+                if let text = node as? TextNode {
+                    let view = text.getWholeText().unicodeScalars
+                    if fromEnd {
+                        for scalar in view.reversed() {
+                            if !take(scalar) { break scan }
+                        }
+                    } else {
+                        for scalar in view {
+                            if !take(scalar) { break scan }
+                        }
+                    }
+                } else if let element = node as? Element {
+                    let breaks = textBreakTags.contains(element.tagNameNormal())
+                    if breaks {
+                        pendingSpace = true
+                        if keepLines { pendingLine = true }
+                        stack.append(nil)
+                    }
+                    push(element.getChildNodes())
+                }
+            }
+            if fromEnd { scalars.reverse() }
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: scalars)
+            return String(view)
+        }
+
+        static let maxLinkTextBytes = 8192
+
+        mutating func appendLinkText(_ text: String) {
+            for i in openLinks.indices where openLinks[i].text.utf8.count < Self.maxLinkTextBytes {
+                openLinks[i].text += text.utf8.count <= Self.maxLinkTextBytes ? text : String(text.prefix(2048))
+            }
+        }
+
+        // Why: link text comes from the walker's own text, so a link is checked once without a second subtree walk
+        mutating func closeLinkText(_ tag: String, element: Int?) {
+            if let element, openLinks.last?.element == element {
+                let link = openLinks.removeLast()
+                if let warning = LinkAnalyzer.check(href: link.href, displayText: String(link.text.prefix(2048))) {
+                    links.append(warning)
+                }
+            } else if Self.textBreakTags.contains(tag) {
+                appendLinkText(" ")
+            }
+        }
+
+        mutating func noteDecoratedClasses(_ items: [CSSItem]) {
+            for item in items {
+                switch item {
+                case .style(let selector, let declarations):
+                    guard declarations.contains(where: Self.paintsBox) else { continue }
+                    for name in Self.subjectClasses(selector) { decoratedClasses.insert(name) }
+                case .group(_, _, let inner):
+                    noteDecoratedClasses(inner)
+                case .keyframes:
+                    continue
+                }
+            }
+        }
+
+        // Why: an empty block coloured or sized by a class rule is a visible bar, not blank space
+        static func paintsBox(_ declaration: CSSDeclaration) -> Bool {
+            let name = declaration.lowerName
+            guard name.hasPrefix("background") || name == "height" || name == "min-height"
+                || (name.hasPrefix("border") && name != "border-collapse" && name != "border-spacing") else { return false }
+            let value = CSSSerializer.serialize(CSSWriter.flatten(declaration.value)).lowercased()
+                .replacingOccurrences(of: "!important", with: "").filter { !$0.isWhitespace }
+            return !["", "none", "transparent", "0", "0px", "auto", "initial", "inherit", "unset"].contains(value)
+        }
+
+        static func subjectClasses(_ selector: [CSSToken]) -> [String] {
+            var result: [String] = []
+            var compound: [String] = []
+            var i = 0
+            while i < selector.count {
+                switch selector[i] {
+                case .comma:
+                    result += compound
+                    compound = []
+                case .whitespace, .delim(">"), .delim("+"), .delim("~"):
+                    compound = []
+                case .delim("."):
+                    if i + 1 < selector.count, case .ident(let name) = selector[i + 1] {
+                        let lower = name.lowercased()
+                        if lower != "oh-body" { compound.append(lower) }
+                        i += 1
+                    }
+                default:
+                    break
+                }
+                i += 1
+            }
+            return result + compound
         }
     }
 

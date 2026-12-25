@@ -10,15 +10,33 @@ enum HeaderEncoding {
         s.utf8.allSatisfy { $0 >= 0x20 && $0 < 0x7F }
     }
 
-    static func unstructured(_ s: String) -> String {
+    static let encodedWordBytes = 45
+
+    // Why: a subject word longer than a header line cannot be folded; one over 998 bytes made the message (often a
+    // reply to such a subject) impossible to build. Encoded words split it into short pieces.
+    static let longestPlainSubjectWord = 76
+
+    static func unstructured(_ s: String, field: String? = nil) -> String {
         let plain = isPlainASCII(s) && !s.contains("=?") && s.first != " " && s.last != " "
-        return plain ? s : encodedWords(s)
+        let subject = field?.caseInsensitiveCompare("Subject") == .orderedSame
+        if plain, !subject || !s.split(separator: " ").contains(where: { $0.utf8.count > longestPlainSubjectWord }) {
+            return s
+        }
+        return encodedWords(s, firstWordBytes: field.map { firstWordBytes(after: $0.utf8.count + 2) } ?? encodedWordBytes)
     }
 
-    static func encodedWords(_ s: String) -> String {
+    // Why: a full-size first word does not fit after a long field name, so the fold would leave the first line empty
+    // ("Subject:" alone), which some filters score as suspicious; RFC 2047 limits such lines to 76 characters
+    static func firstWordBytes(after prefix: Int) -> Int {
+        let base64 = (76 - prefix - 12) / 4 * 4
+        let bytes = base64 / 4 * 3
+        return bytes >= 4 ? min(bytes, encodedWordBytes) : encodedWordBytes
+    }
+
+    static func encodedWords(_ s: String, firstWordBytes: Int = encodedWordBytes) -> String {
         var words: [String] = []
         var chunk = [UInt8]()
-        chunk.reserveCapacity(45)
+        chunk.reserveCapacity(encodedWordBytes)
         func flush() {
             guard !chunk.isEmpty else { return }
             words.append("=?UTF-8?B?" + Data(chunk).base64EncodedString() + "?=")
@@ -26,7 +44,7 @@ enum HeaderEncoding {
         }
         for scalar in s.unicodeScalars {
             let utf8 = scalar.utf8
-            if chunk.count + utf8.count > 45 { flush() }
+            if chunk.count + utf8.count > (words.isEmpty ? firstWordBytes : encodedWordBytes) { flush() }
             chunk.append(contentsOf: utf8)
         }
         flush()
@@ -154,7 +172,18 @@ enum HeaderEncoding {
         return out + line
     }
 
-    static func hasLineBreakOrControl(_ s: String) -> Bool {
-        s.unicodeScalars.contains { $0.value < 0x20 && $0 != "\t" || $0.value == 0x7F }
+    static func isControl(_ u: Unicode.Scalar) -> Bool {
+        u.value < 0x20 || u.value == 0x7F
+    }
+
+    static func containsControl(_ s: String) -> Bool {
+        s.unicodeScalars.contains(where: isControl)
+    }
+
+    static func replacingControls(_ s: String) -> String {
+        guard containsControl(s) else { return s }
+        var out = String.UnicodeScalarView()
+        for u in s.unicodeScalars { out.append(isControl(u) ? " " : u) }
+        return String(out)
     }
 }

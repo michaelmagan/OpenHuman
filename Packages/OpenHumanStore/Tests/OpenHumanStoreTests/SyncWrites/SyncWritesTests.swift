@@ -25,6 +25,28 @@ import Testing
         #expect(fresh.inserted == 1)
     }
 
+    @Test func aGuardedDeleteKeepsRowsWrittenAfterTheSnapshot() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([.fixture("m1", thread: "t1", history: 10), .fixture("m2", thread: "t1", minutes: 1, history: 11)],
+                                     account: account, generation: 1)
+        let versions = try store.messageVersions(account: account, gmailThreadIDs: [GmailThreadID("t1")])
+        let snapshot = try #require(versions[GmailThreadID("t1")])
+        #expect(Set(snapshot.map(\.gmailMessageID.rawValue)) == ["m1", "m2"] && snapshot.allSatisfy { $0.generation == 1 })
+        _ = try store.upsertMessages([.fixture("m2", thread: "t1", minutes: 1, history: 14),
+                                      .fixture("m3", thread: "t1", minutes: 2, history: 15)], account: account, generation: 1)
+
+        let r = try store.deleteMessagesIfUnchanged(snapshot, account: account, historyID: HistoryID(12))
+
+        #expect(r.updated == 1)
+        let t1 = try #require(try store.thread(account: account, gmailThreadID: GmailThreadID("t1")))
+        #expect(try store.threadDetail(t1.rowID)?.messages.map(\.gmailMessageID.rawValue) == ["m2", "m3"])
+        let again = try store.upsertMessages([.fixture("m2", thread: "t1", minutes: 1, history: 16)], account: account,
+                                             generation: 1)
+        #expect(again.skippedTombstoned == 0 && again.updated == 1)
+        let gone = try store.upsertMessages([.fixture("m1", thread: "t1", history: 11)], account: account, generation: 1)
+        #expect(gone.skippedTombstoned == 1)
+    }
+
     @Test func labelDeltasApplyAddRemoveFullSetAndHonorTheHistoryGuard() throws {
         let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
         _ = try store.upsertMessages([.fixture("m1", thread: "t1", labels: ["INBOX", "UNREAD"], history: 10)],
@@ -91,6 +113,64 @@ import Testing
         #expect(Set(try inbox(store, account)) == ["t1", "t2"])
         #expect(try store.sweepGeneration(account: account, olderThan: gen, newerThan: nil) == 1)
         #expect(try inbox(store, account) == ["t2"])
+    }
+
+    @Test func retainedMessagesAndThreadsSurviveTheSweep() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([.fixture("m1", thread: "t1", minutes: 0), .fixture("m2", thread: "t1", minutes: 1),
+                                      .fixture("m3", thread: "t2", minutes: 2), .fixture("m4", thread: "t3", minutes: 3)],
+                                     account: account, generation: 1)
+        let gen = try store.beginFullResync(account: account)
+        try store.retainGeneration(account: account, gmailMessageIDs: [GmailMessageID("m3"), GmailMessageID("unknown")],
+                                   gmailThreadIDs: [GmailThreadID("t1")], generation: gen)
+        #expect(try store.sweepGeneration(account: account, olderThan: gen, newerThan: nil) == 1)
+        #expect(Set(try inbox(store, account)) == ["t1", "t2"])
+        #expect(try store.message(account: account, gmailMessageID: GmailMessageID("m2")) != nil)
+    }
+
+    @Test func failedSyncItemsRoundTripAndClear() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        #expect(try store.syncFailedItems(account: account).isEmpty)
+        let at = Date(timeIntervalSince1970: 1_790_000_000)
+        let items = [SyncFailedItem(kind: .message, gmailID: "m1", attempts: 3, errorCode: "server_500", firstFailedAt: at,
+                                    lastFailedAt: at.addingTimeInterval(60), skipped: true),
+                     SyncFailedItem(kind: .thread, gmailID: "t1", attempts: 1, errorCode: "decoding", firstFailedAt: at,
+                                    lastFailedAt: at, skipped: false),
+                     SyncFailedItem(kind: .message, gmailID: "m2", attempts: 4, errorCode: "mapping", firstFailedAt: at,
+                                    lastFailedAt: at, skipped: true, skippedAt: at, threadID: "t2", historyID: HistoryID(42))]
+        try store.setSyncFailedItems(items, account: account)
+        #expect(try store.syncFailedItems(account: account) == items)
+        try store.setSyncFailedItems([], account: account)
+        #expect(try store.syncFailedItems(account: account).isEmpty)
+    }
+
+    @Test func failedAndRetiredItemsAreWrittenTogether() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        let at = Date(timeIntervalSince1970: 1_790_000_000)
+        let failing = SyncFailedItem(kind: .message, gmailID: "m1", attempts: 3, errorCode: "server_500", firstFailedAt: at,
+                                     lastFailedAt: at, skipped: true, skippedAt: at)
+        let retired = SyncFailedItem(kind: .thread, gmailID: "t1", attempts: 9, errorCode: "payload_too_large",
+                                     firstFailedAt: at, lastFailedAt: at, skipped: true, skippedAt: at,
+                                     retiredAt: at.addingTimeInterval(86_400))
+        try store.setSyncFailedItems([failing], retired: [retired], account: account)
+        #expect(try store.syncFailedItems(account: account) == [failing])
+        #expect(try store.syncRetiredItems(account: account) == [retired])
+
+        try store.setSyncFailedItems([failing, retired], retired: [], account: account)
+        #expect(try store.syncFailedItems(account: account) == [failing, retired])
+        #expect(try store.syncRetiredItems(account: account).isEmpty)
+    }
+
+    @Test func messageVersionsByMessageNameTheirThreads() throws {
+        let (store, account) = try OpenHumanStoreTesting.storeWithAccount()
+        _ = try store.upsertMessages([.fixture("m1", thread: "t1", history: 10), .fixture("m2", thread: "t1", minutes: 1, history: 11),
+                                      .fixture("m3", thread: "t2", minutes: 2, history: 12)], account: account, generation: 1)
+        let versions = try store.messageVersions(account: account,
+                                                 gmailMessageIDs: [GmailMessageID("m1"), GmailMessageID("m3"),
+                                                                   GmailMessageID("unknown")])
+        #expect(Set(versions.keys) == [GmailThreadID("t1"), GmailThreadID("t2")])
+        #expect(versions[GmailThreadID("t1")]?.map(\.gmailMessageID.rawValue) == ["m1"])
+        #expect(versions[GmailThreadID("t2")]?.map(\.historyID) == [HistoryID(12)])
     }
 
     @Test func syncLogRingBufferNewestFirst() throws {

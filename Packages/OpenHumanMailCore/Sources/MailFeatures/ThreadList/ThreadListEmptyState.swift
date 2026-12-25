@@ -54,11 +54,11 @@ public struct ThreadListEmptyState: Sendable, Equatable {
             let title = location == .splitOther ? String(localized: "Nothing in Other.")
                 : String(localized: "Nothing in \(locationTitle).")
             result = ThreadListEmptyState(style: .inboxClear, title: title, symbol: "tray")
-        case .system(.reminders):
+        case .system(.reminders), .system(.snoozed):
             let key = ActionCatalog.descriptor(.remind)?.shortcutHint ?? "H"
             result = ThreadListEmptyState(style: .message,
                                           title: String(localized: "No reminders. Press \(key) on a conversation to set one."),
-                                          detail: String(localized: "Reminders stay on \(DeviceWording.thisDevice)."))
+                                          detail: String(localized: "It leaves the Inbox until then. Reminders sync through Gmail."))
         case .system(.waiting):
             result = ThreadListEmptyState(style: .message, title: String(localized: "Nothing waiting for a reply."),
                                           subtitle: String(localized: "Conversations where you wrote last show here until someone answers."))
@@ -67,10 +67,6 @@ public struct ThreadListEmptyState: Sendable, Equatable {
                                           subtitle: String(localized: "Press ⇧⌘L in a draft to send it later."))
         case .system(.drafts):
             result = ThreadListEmptyState(style: .message, title: String(localized: "No drafts."))
-        case .system(.snoozed):
-            let key = ActionCatalog.descriptor(.snooze)?.shortcutHint ?? "⇧H"
-            result = ThreadListEmptyState(style: .message, title: String(localized: "Nothing snoozed."),
-                                          subtitle: String(localized: "Press \(key) on a conversation to bring it back later."))
         case .system(.starred):
             result = ThreadListEmptyState(style: .message, title: String(localized: "No starred conversations."))
         case .system(.trash):

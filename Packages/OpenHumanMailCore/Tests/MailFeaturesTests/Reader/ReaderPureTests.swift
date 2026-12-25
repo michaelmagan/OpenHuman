@@ -147,7 +147,9 @@ struct ReaderPureTests {
         guard case .inApp = ReaderLinkAction.resolve(URL(string: "openhuman://thread/robin@example.com/18c2a1f0b9")!) else {
             Issue.record("openhuman should route in the app"); return
         }
-        for raw in ["javascript:alert(1)", "file:///etc/passwd", "ftp://example.com/x", "data:text/html,hi", "https:///nohost"] {
+        #expect(ReaderLinkAction.resolve(URL(string: "tel:+1-555-0100")!) == .openInBrowser(URL(string: "tel:+1-555-0100")!))
+        for raw in ["javascript:alert(1)", "file:///etc/passwd", "ftp://example.com/x", "data:text/html,hi", "https:///nohost",
+                    "tel:", "tel:call-me", "tel:+1555?x=1", "about:blank#top"] {
             #expect(ReaderLinkAction.resolve(URL(string: raw)!) == .unsupported, "\(raw)")
         }
     }

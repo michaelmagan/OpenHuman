@@ -3,11 +3,10 @@ import OpenHumanCore
 import MailModel
 
 public enum TimePickerKind: String, Sendable, Hashable, CaseIterable {
-    case snooze, remind, sendLater
+    case remind, sendLater
 
     public var title: String {
         switch self {
-        case .snooze: "Snooze until…"
         case .remind: "Remind me…"
         case .sendLater: "Send later…"
         }
@@ -15,8 +14,7 @@ public enum TimePickerKind: String, Sendable, Hashable, CaseIterable {
 
     public var footer: String {
         switch self {
-        case .snooze: "Comes back to your inbox. Syncs to \(DeviceWording.yourOtherDevices)."
-        case .remind: "Reminders stay on \(DeviceWording.thisDevice)."
+        case .remind: "Leaves your Inbox until then. Syncs through Gmail to your other devices."
         case .sendLater:
             "Sends from whichever of \(DeviceWording.yourDevices) is open. If they're all asleep, it sends as soon as one wakes, up to 24 hours late; after that it asks you first."
         }
@@ -110,20 +108,13 @@ public struct TimePresets: Sendable {
         }
         var items: [(String, String, Date?)] = []
         switch kind {
-        case .snooze:
+        case .remind:
             if let later = laterSlot { items.append(later) }
             items.append(("tomorrowMorning", "Tomorrow morning", morningOf(day(1))))
             let weekday = cal.component(.weekday, from: today)
             if weekday != 7 && weekday != 1 {
                 items.append(("weekend", "This weekend", local(nextWeekday(7), hour: defaults.weekendHour, fallback: now)))
             }
-            items.append(("nextWeek", "Next week", morningOf(nextWeekday(2))))
-            let month = cal.date(byAdding: .month, value: 1, to: today) ?? day(30)
-            items.append(("inAMonth", "In a month", morningOf(month)))
-        case .remind:
-            if let later = laterSlot { items.append(later) }
-            items.append(("tomorrowMorning", "Tomorrow morning", morningOf(day(1))))
-            items.append(("inTwoDays", "In 2 days", morningOf(day(2))))
             items.append(("nextWeek", "Next week", morningOf(nextWeekday(2))))
         case .sendLater:
             items.append(("inAnHour", "In 1 hour", now.addingTimeInterval(3600)))

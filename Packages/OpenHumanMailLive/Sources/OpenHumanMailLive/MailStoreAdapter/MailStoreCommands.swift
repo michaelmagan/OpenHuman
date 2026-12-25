@@ -49,11 +49,28 @@ public final class MailStoreCommands: MailCommanding, Sendable {
     public func createDraft(_ input: DraftInput) async throws -> (key: DraftKey, version: Int) {
         let mode = MailStoreAdapter.composeMode(input.mode)
         let initial = input.content.map(MailStoreAdapter.content)
+        let replyTo = input.replyTo?.gmailMessageID ?? input.replyToGmailMessageID
         let made = try await Self.mapping("the draft") {
-            try await engine().newDraft(account: input.account, mode: mode, replyTo: input.replyTo?.gmailMessageID,
-                                        origin: .user, initial: initial)
+            try await engine().newDraft(account: input.account, mode: mode, replyTo: replyTo,
+                                        origin: .user, initial: initial, carriesQuote: input.carriesQuote)
         }
         return (made.id, made.version)
+    }
+
+    public func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        let parts = try await Self.mapping("the draft") { try await engine().draftRemoteAttachments(key) }
+        return parts.map(Self.remoteAttachment)
+    }
+
+    // Why: the compose window finds a part's bytes by the attachment it holds, which carries the Gmail part
+    static func remoteAttachment(_ part: RemoteDraftPart) -> RemoteDraftAttachment {
+        let a = part.attachment
+        return RemoteDraftAttachment(
+            attachment: DraftAttachmentInfo(localPath: a.localPath, sourceAttachmentID: a.sourceAttachmentID,
+                                            filename: a.filename, mimeType: a.mimeType, size: a.size,
+                                            contentID: a.contentID, isInline: a.isInline,
+                                            remotePartID: a.remotePartID, remoteMessageID: a.remoteMessageID),
+            data: part.data)
     }
 
     public func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {
@@ -184,6 +201,13 @@ public final class MailStoreCommands: MailCommanding, Sendable {
         try await Self.mapping("the notice") { try await engine().dismissFailedOperation(OperationID(rawValue: id)) }
     }
 
+    public func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        let receipt = try await Self.mapping("the change") {
+            try await engine().retryFailedOperation(OperationID(rawValue: id))
+        }
+        return try Self.token(receipt)
+    }
+
     static func action(_ command: MailCommand) -> MailAction {
         let refs = { (keys: [ThreadKey]) in keys.map(MailStoreAdapter.threadRef) }
         switch command {
@@ -266,7 +290,8 @@ public protocol MailEngineWriting: Sendable {
     func renameLabel(account: AccountID, labelID: GmailLabelID, to name: String) async throws -> LabelEditReceipt
     func deleteLabel(account: AccountID, labelID: GmailLabelID) async throws -> LabelEditReceipt
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
-                  initial: DraftContent?) async throws -> NewDraft
+                  initial: DraftContent?, carriesQuote: Bool) async throws -> NewDraft
+    func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart]
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int
     func flushDraft(_ id: DraftID) async throws
     func discardDraft(_ id: DraftID) async throws
@@ -292,6 +317,7 @@ public protocol MailEngineWriting: Sendable {
     func deleteSplit(_ id: SplitID) async throws
     func reorderSplits(account: AccountID, _ ids: [SplitID]) async throws
     func dismissFailedOperation(_ id: OperationID) async throws
+    func retryFailedOperation(_ id: OperationID) async throws -> ActionReceipt
 }
 
 extension MailEngine: MailEngineWriting {

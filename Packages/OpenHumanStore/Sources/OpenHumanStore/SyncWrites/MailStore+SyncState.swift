@@ -111,6 +111,89 @@ extension MailStore {
         }
     }
 
+    // Why: kept in the settings table so recording them needs no schema change; account removal drops the scope
+    static let syncFailedItemsKey = "sync.failed_items"
+    static let syncRetiredItemsKey = "sync.retired_items"
+
+    public func syncFailedItems(account: AccountID) throws -> [SyncFailedItem] {
+        try syncItems(account: account, key: Self.syncFailedItemsKey)
+    }
+
+    public func syncRetiredItems(account: AccountID) throws -> [SyncFailedItem] {
+        try syncItems(account: account, key: Self.syncRetiredItemsKey)
+    }
+
+    public func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws {
+        let json = try Self.syncItemsJSON(items, key: Self.syncFailedItemsKey)
+        try write { db in
+            try Self.storeSyncItems(json, account: account, key: Self.syncFailedItemsKey, in: db)
+        }
+    }
+
+    public func setSyncFailedItems(_ items: [SyncFailedItem], retired: [SyncFailedItem], account: AccountID) throws {
+        let failedJSON = try Self.syncItemsJSON(items, key: Self.syncFailedItemsKey)
+        let retiredJSON = try Self.syncItemsJSON(retired, key: Self.syncRetiredItemsKey)
+        try write { db in
+            try Self.storeSyncItems(failedJSON, account: account, key: Self.syncFailedItemsKey, in: db)
+            try Self.storeSyncItems(retiredJSON, account: account, key: Self.syncRetiredItemsKey, in: db)
+        }
+    }
+
+    private func syncItems(account: AccountID, key: String) throws -> [SyncFailedItem] {
+        let json: String? = try read { db in
+            try String.fetchOne(db, sql: "SELECT value_json FROM settings WHERE scope = ? AND key = ?",
+                                arguments: [Self.scopeString(.account(account)), key])
+        }
+        guard let json else { return [] }
+        do {
+            return try JSONDecoder().decode([SyncFailedItem].self, from: Data(json.utf8))
+        } catch {
+            throw StoreError.integrity("setting \(key) is unreadable")
+        }
+    }
+
+    // nil for an empty list, which removes the setting
+    private static func syncItemsJSON(_ items: [SyncFailedItem], key: String) throws -> String? {
+        guard !items.isEmpty else { return nil }
+        let data: Data
+        do { data = try JSONEncoder().encode(items) } catch {
+            throw StoreError.integrity("setting \(key) is not encodable")
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func storeSyncItems(_ json: String?, account: AccountID, key: String, in db: Database) throws {
+        if let json {
+            try upsertSetting(scope: .account(account), key: key, json: json, in: db)
+        } else {
+            try db.execute(sql: "DELETE FROM settings WHERE scope = ? AND key = ?",
+                           arguments: [scopeString(.account(account)), key])
+        }
+    }
+
+    public func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
+                                 generation: Int) throws {
+        guard !gmailMessageIDs.isEmpty || !gmailThreadIDs.isEmpty else { return }
+        try write { db in
+            for start in stride(from: 0, to: gmailMessageIDs.count, by: 500) {
+                let chunk = gmailMessageIDs[start..<min(start + 500, gmailMessageIDs.count)].map(\.rawValue)
+                try db.execute(sql: """
+                    UPDATE messages SET sync_generation = ?
+                    WHERE account_id = ? AND sync_generation < ? AND gmail_message_id IN (SELECT value FROM json_each(?))
+                    """, arguments: [generation, account.rawValue, generation, SQLJSON.stringArray(chunk)])
+            }
+            for start in stride(from: 0, to: gmailThreadIDs.count, by: 500) {
+                let chunk = gmailThreadIDs[start..<min(start + 500, gmailThreadIDs.count)].map(\.rawValue)
+                try db.execute(sql: """
+                    UPDATE messages SET sync_generation = ?
+                    WHERE account_id = ? AND sync_generation < ? AND tid IN (
+                        SELECT tid FROM threads WHERE account_id = ? AND gmail_thread_id IN (SELECT value FROM json_each(?)))
+                    """, arguments: [generation, account.rawValue, generation, account.rawValue,
+                                     SQLJSON.stringArray(chunk)])
+            }
+        }
+    }
+
     static func redactAddresses(_ text: String) -> String {
         guard text.contains("@") else { return text }
         var out = ""

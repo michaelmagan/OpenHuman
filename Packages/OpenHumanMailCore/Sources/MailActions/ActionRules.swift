@@ -5,6 +5,11 @@ public enum ActionRules {
         guard isInScope(descriptor, context.scope) else { return .hidden }
         let state = stateRule(descriptor.id, context)
         if state == .hidden { return .hidden }
+        // Why: while "Select all" loads, the checks cover part of the place; an action now would not match the header
+        if context.selectingEverything, descriptor.target != .none || descriptor.changesMail {
+            return .disabled(.stillSelecting)
+        }
+        if blocksDraftRows(descriptor.id, context.location) { return .disabled(.unavailable(descriptor.title)) }
         if descriptor.changesMail, !context.canWrite { return .disabled(.unavailable(descriptor.title)) }
         switch descriptor.target {
         case .none:
@@ -13,10 +18,26 @@ public enum ActionRules {
             if context.selection.isEmpty { return .disabled(.noSelection) }
         case .focusedThread:
             if context.focusedThread == nil { return .disabled(.noSelection) }
+            if actsOnOneConversation(descriptor), checksBesidesFocus(context) {
+                return .disabled(.needs(action: descriptor.title, context: "nothing else is checked"))
+            }
         case .focusedMessage:
             if context.focusedMessage == nil { return .disabled(.other("Open the conversation first")) }
         }
         return state ?? .enabled
+    }
+
+    /// Conversations are checked and the cursor row is not the only one. A one-conversation action would act on the
+    /// cursor row, not on what the checks show.
+    static func checksBesidesFocus(_ c: ActionContext) -> Bool {
+        c.checkedCount > 0 && c.selection != [c.focusedThread].compactMap { $0 }
+    }
+
+    /// One-conversation actions that change or send mail (`changesMail` covers both), or correct how a conversation
+    /// was sorted. The corrections stay usable when writing is off, so they are listed instead of marked `changesMail`.
+    static func actsOnOneConversation(_ descriptor: ActionDescriptor) -> Bool {
+        if descriptor.changesMail || descriptor.id.classificationSetLabelCategory != nil { return true }
+        return [.classificationNotImportant, .classificationMarkImportant, .autoLabelWrong].contains(descriptor.id)
     }
 
     public static func isInScope(_ descriptor: ActionDescriptor, _ scope: ActionScope) -> Bool {
@@ -41,6 +62,22 @@ public enum ActionRules {
         }
     }
 
+    /// Conversation actions that the Drafts and Scheduled lists refuse: a row there is a draft, and these would
+    /// archive, file or mark the Gmail conversation behind it instead.
+    public static let draftListBlocked: Set<ActionID> = [
+        .markDone, .moveToInbox, .spam, .notSpam, .toggleRead, .toggleMute, .label, .move, .createLabel,
+        .removeLabel, .removeLabelAndDone, .snooze, .unsnooze, .remind, .clearReminder,
+        .unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash,
+    ]
+
+    public static func isDraftList(_ location: MailLocation?) -> Bool {
+        location == .system(.drafts) || location == .system(.scheduled)
+    }
+
+    static func blocksDraftRows(_ id: ActionID, _ location: MailLocation?) -> Bool {
+        isDraftList(location) && draftListBlocked.contains(id)
+    }
+
     static func isSearch(_ location: MailLocation?) -> Bool {
         if case .search? = location { return true }
         return false
@@ -58,8 +95,8 @@ public enum ActionRules {
         case .toggleMute: return c.location == .system(.trash) || c.location == .system(.spam) ? .hidden : nil
         case .toggleWaiting: return c.location == .system(.waiting) || c.location == .system(.sent) ? nil : .hidden
         case .autoLabelWrong: return c.targets.autoLabel == nil ? .hidden : nil
-        case .unsnooze: return c.targets.anySnoozed || c.location == .system(.snoozed) ? nil : .hidden
-        case .clearReminder: return c.targets.anyReminder || c.location == .system(.reminders) ? nil : .hidden
+        case .unsnooze, .clearReminder:
+            return c.targets.anySnoozed || c.targets.anyReminder || c.location == .system(.reminders) ? nil : .hidden
         case .openDraft:
             return c.targets.anyDraft || c.targets.anyScheduled || c.location == .system(.drafts)
                 || c.location == .system(.scheduled) ? nil : .hidden

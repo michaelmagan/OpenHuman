@@ -11,10 +11,15 @@ public struct ThreadRowChip: Sendable, Hashable {
         case overflow
         case vip
         case returned
+        /// In Reminders: this reminder returns only if no one replies.
+        case ifNoReply
     }
 
-    public static let reminderReturnedTitle = String(localized: "Reminder returned")
+    /// On a conversation a reminder brought back to the Inbox.
+    public static let reminderReturnedTitle = String(localized: "Reminder")
     public static let reminderReturned = ThreadRowChip(kind: .returned, title: reminderReturnedTitle)
+    public static let ifNoReplyTitle = String(localized: "If no reply")
+    public static let ifNoReply = ThreadRowChip(kind: .ifNoReply, title: ifNoReplyTitle)
 
     public let kind: Kind
     public let title: String
@@ -48,14 +53,14 @@ public struct ThreadRowChipContext: Sendable {
 
 public enum ThreadRowIndicator: String, Sendable, Hashable, CaseIterable {
     case muted
-    case starred, reminder, snoozed, scheduled, draft, attachment, pending
+    /// `reminder`: a reminder is set and the conversation is out of the Inbox until it is due.
+    case starred, reminder, scheduled, draft, attachment, pending
 
     public var symbol: String {
         switch self {
         case .muted: "speaker.slash"
         case .starred: "star.fill"
-        case .reminder: "bell"
-        case .snoozed: "clock"
+        case .reminder: "bell.fill"
         case .scheduled: "calendar.badge.clock"
         case .draft: "pencil"
         case .attachment: "paperclip"
@@ -68,7 +73,6 @@ public enum ThreadRowIndicator: String, Sendable, Hashable, CaseIterable {
         case .muted: String(localized: "muted")
         case .starred: String(localized: "starred")
         case .reminder: String(localized: "reminder set")
-        case .snoozed: String(localized: "snoozed")
         case .scheduled: String(localized: "scheduled to send")
         case .draft: String(localized: "has draft")
         case .attachment: String(localized: "has attachment")
@@ -120,39 +124,45 @@ public struct ThreadRowFormatting: Sendable {
         }
     }
 
-    public func upcomingDate(_ date: Date, now: Date) -> String {
-        let text = spokenUpcomingDate(date, now: now)
+    public func upcomingDate(_ date: Date, now: Date, withTime: Bool = false) -> String {
+        let text = spokenUpcomingDate(date, now: now, withTime: withTime)
         guard !calendar.isDate(date, inSameDayAs: now), Self.isLatinScript(text) else { return text }
         return text.uppercased(with: locale)
     }
 
-    public func spokenUpcomingDate(_ date: Date, now: Date) -> String {
-        var style: Date.FormatStyle
-        if calendar.isDate(date, inSameDayAs: now) {
-            style = Date.FormatStyle(date: .omitted, time: .shortened)
-        } else if let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
-                                                     to: calendar.startOfDay(for: date)).day, days > 0, days < 7 {
-            style = Date.FormatStyle().weekday(.abbreviated).hour().minute()
-        } else if calendar.component(.year, from: date) == calendar.component(.year, from: now) {
-            style = Date.FormatStyle().month(.abbreviated).day()
-        } else {
-            style = Date.FormatStyle().month(.abbreviated).day().year()
+    /// `withTime` adds the time to every day, as a reminder's due time ("Tomorrow 8:00 AM", "Oct 14 8:00 AM").
+    public func spokenUpcomingDate(_ date: Date, now: Date, withTime: Bool = false) -> String {
+        func styled(_ style: Date.FormatStyle) -> String {
+            var style = style
+            style.calendar = calendar
+            style.locale = locale
+            style.timeZone = calendar.timeZone
+            return date.formatted(style)
         }
-        style.calendar = calendar
-        style.locale = locale
-        style.timeZone = calendar.timeZone
-        return date.formatted(style)
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: date)).day ?? 0
+        if calendar.isDate(date, inSameDayAs: now) { return styled(Date.FormatStyle(date: .omitted, time: .shortened)) }
+        if withTime, days == 1 {
+            return String(localized: "Tomorrow \(styled(Date.FormatStyle(date: .omitted, time: .shortened)))")
+        }
+        if days > 0, days < 7 { return styled(Date.FormatStyle().weekday(.abbreviated).hour().minute()) }
+        var style = Date.FormatStyle().month(.abbreviated).day()
+        if calendar.component(.year, from: date) != calendar.component(.year, from: now) { style = style.year() }
+        guard withTime else { return styled(style) }
+        return "\(styled(style)) \(styled(Date.FormatStyle(date: .omitted, time: .shortened)))"
     }
+
+    /// When a row's reminder is due: one held in Gmail labels, or one not yet moved off this device.
+    public static func reminderDue(_ row: ThreadRow) -> Date? { row.reminderAt ?? row.snoozedUntil }
 
     public func dateColumn(_ row: ThreadRow, location: MailLocation, now: Date) -> (text: String, isUpcoming: Bool) {
         let upcoming: Date? = switch location {
-        case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.snoozed), .system(.reminders): Self.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return ("Someday", true) }
-        if let upcoming { return (upcomingDate(upcoming, now: now), true) }
+        if let upcoming { return (upcomingDate(upcoming, now: now, withTime: location.isRemindersList), true) }
         return (listDate(row.lastMessageAt, now: now), false)
     }
 
@@ -271,9 +281,9 @@ public struct ThreadRowFormatting: Sendable {
         var result: [ThreadRowIndicator] = []
         if muted { result.append(.muted) }
         if row.isStarred { result.append(.starred) }
-        if row.reminderAt != nil, location != .system(.reminders) { result.append(.reminder) }
-        if let until = row.snoozedUntil, until > now, location != .system(.snoozed) { result.append(.snoozed) }
-        if row.snoozedUntil == nil, location == .system(.snoozed) { result.append(.snoozed) }
+        // Why: Reminders shows the due time in the date column already; elsewhere the bell says one is set
+        let inReminders = location == .system(.reminders) || location == .system(.snoozed)
+        if !inReminders, let due = reminderDue(row), due > now { result.append(.reminder) }
         if row.scheduledSendAt != nil, location != .system(.scheduled) { result.append(.scheduled) }
         if row.draftCount > 0 { result.append(.draft) }
         if row.attachmentCount > 0 { result.append(.attachment) }
@@ -309,7 +319,8 @@ public struct ThreadRowFormatting: Sendable {
             case .label: parts.append(String(localized: "label \(chip.title)"))
             case .overflow: parts.append(String(localized: "\(chip.title) more labels"))
             case .vip: parts.append(String(localized: "from a VIP"))
-            case .returned: parts.append(chip.title)
+            case .returned: parts.append(String(localized: "returned by a reminder"))
+            case .ifNoReply: parts.append(String(localized: "only if no one replies"))
             }
         }
         if includeSnippet {
@@ -322,13 +333,12 @@ public struct ThreadRowFormatting: Sendable {
 
     private func spokenDate(_ row: ThreadRow, location: MailLocation, now: Date, column: String) -> String {
         let upcoming: Date? = switch location {
-        case .system(.snoozed): row.snoozedUntil
-        case .system(.reminders): row.reminderAt
+        case .system(.snoozed), .system(.reminders): Self.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
         guard let upcoming, !ReminderItem.isSomeday(upcoming) else { return column }
-        return spokenUpcomingDate(upcoming, now: now)
+        return spokenUpcomingDate(upcoming, now: now, withTime: location.isRemindersList)
     }
 
     public func recipientsLine(_ message: MessageSummary, me: String) -> String {

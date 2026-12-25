@@ -1,7 +1,7 @@
 import AppKit
 import MailActions
 import MailFakes
-import MailFeatures
+@testable import MailFeatures
 import MailModel
 import MailTheme
 import Testing
@@ -40,6 +40,48 @@ extension RenderSweepTests {
                                         size: NSSize(width: 360, height: 90))
         defer { tip.close() }
         try await sweepShoot(tip, screen: "select-header-tip", theme: theme)
+    }
+
+    @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))
+    func selectAllWhenEverythingIsLoaded(_ theme: SweepTheme) async throws {
+        let w = try await SweepWindow.make(SweepWindow.environment(), theme: theme)
+        defer { w.close() }
+        let list = try #require(w.router.list)
+        list.checkAll()
+        #expect(!list.hasUnloadedConversations && CheckEverythingOffer.shows(router: w.router) == nil)
+        #expect(SelectAllCheckbox.checkedPhrase(list) == "\(list.rows.count) checked")
+        try await sweepShoot(w.window, screen: "select-all-all-loaded", theme: theme)
+    }
+
+    @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))
+    func selectAllSaysWhatItCovers(_ theme: SweepTheme) async throws {
+        let environment = AppEnvironment.fake(corpus: .rich(threadCount: 600, now: SweepClock.now),
+                                              options: .init(remoteAck: .immediate), featureFlags: FeatureFlags())
+        let w = try await SweepWindow.make(environment, theme: theme)
+        defer { w.close() }
+        w.router.go(to: .system(.allMail))
+        try await until { w.router.list?.location == .system(.allMail) && w.router.list?.state == .loaded }
+        let list = try #require(w.router.list)
+        try #require(list.hasUnloadedConversations)
+        let total = list.conversationTotal
+        _ = list.toggleCheck(list.rows[1].id)
+        #expect(SelectAllCheckbox.checkedPhrase(list) == "1 of \(total.formatted()) checked")
+        try await sweepShoot(w.window, screen: "select-all-partial", theme: theme)
+
+        list.checkAll()
+        #expect(CheckEverythingOffer.shows(router: w.router)?.count == total)
+        try await sweepShoot(w.window, screen: "select-all-more-available", theme: theme)
+
+        // The bar while the rest loads; the request is set by hand so the capture cannot race the load
+        list.checkEverythingRequest = CheckEverythingRequest(run: 0, count: total, revision: list.selection.revision)
+        #expect(list.checkingEverything && CheckEverythingOffer.shows(router: w.router)?.count == total)
+        try await sweepShoot(w.window, screen: "select-all-selecting", theme: theme)
+        list.checkEverythingRequest = nil
+
+        list.checkEverything()
+        try await until { list.checkedCount == total && !list.checkingEverything }
+        #expect(CheckEverythingOffer.shows(router: w.router) == nil)
+        try await sweepShoot(w.window, screen: "select-all-everything", theme: theme)
     }
 
     @Test(arguments: SweepTheme.selected(SweepTheme.allBuiltIns, slugs: "light,dark"))

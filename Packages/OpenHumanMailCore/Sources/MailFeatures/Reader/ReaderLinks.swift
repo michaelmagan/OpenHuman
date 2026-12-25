@@ -18,6 +18,10 @@ public enum ReaderLinkAction: Equatable, Sendable {
         case "mailto":
             if case .success(let prefill) = MailtoLink.parse(url) { return .compose(prefill) }
             return .unsupported
+        case "tel":
+            // Why: the system shows the number and asks before it calls
+            guard case .allow = URLPolicy.classify(url.absoluteString, context: .link) else { return .unsupported }
+            return .openInBrowser(url)
         case "openhuman":
             if case .success(let link) = MailLinkParser.parse(url) { return .inApp(link) }
             return .unsupported

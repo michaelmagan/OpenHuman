@@ -100,10 +100,10 @@ public final class ComposeSession: Identifiable {
     public let thread: ThreadKey?
     public private(set) var replyTo: MessageKey?
     public private(set) var replyToGmailMessageID: GmailMessageID?
-    public private(set) var draftKey: DraftKey?
+    public private(set) var draftKey: DraftKey? { didSet { if draftKey != oldValue { refreshOpenClaim() } } }
     public private(set) var version: Int?
     public var placement: Placement
-    public internal(set) var isOpen = true
+    public internal(set) var isOpen = true { didSet { if isOpen != oldValue { refreshOpenClaim() } } }
     public internal(set) var isPreparing = false
     public private(set) var focusRequest = 0
     @ObservationIgnored public var focusHandled = 0
@@ -144,7 +144,9 @@ public final class ComposeSession: Identifiable {
     public private(set) var quotedHTML = ""
     public private(set) var quotedText = ""
     public var isQuoteExpanded = false
-    public internal(set) var attachments: [DraftAttachmentInfo] = []
+    public internal(set) var attachments: [DraftAttachmentInfo] = [] {
+        didSet { if attachments != oldValue { protectAttachments() } }
+    }
     public private(set) var isPlainText = false
 
     public private(set) var saveState: SaveState = .idle
@@ -223,11 +225,45 @@ public final class ComposeSession: Identifiable {
     @ObservationIgnored private var snippetTask: Task<Void, Never>?
     @ObservationIgnored var preparation: Task<Void, Never>?
     @ObservationIgnored var fromResolution: Task<Void, Never>?
-    @ObservationIgnored var expectsDraftGone = false
+    @ObservationIgnored var expectsDraftGone = false { didSet { if expectsDraftGone != oldValue { refreshOpenClaim() } } }
+    // Why: closing pokes the send-later scheduler, so the claim stays until the close's last save is stored and a
+    // held scheduled send goes out with the final text rather than the copy before it
+    @ObservationIgnored var savingOnClose = false { didSet { if savingOnClose != oldValue { refreshOpenClaim() } } }
+    // The draft this window has marked open in `services.openDrafts`, so a scheduled send waits while it is edited here
+    @ObservationIgnored private var claimedDraft: DraftKey?
+    // The stored draft went away while a save was running; the save decides what happens next
+    @ObservationIgnored private var goneDuringSave = false
+    @ObservationIgnored private var lastRecoveryRecord: DraftRecoveryRecord?
     @ObservationIgnored var resumed = false
     @ObservationIgnored var draftThread: ThreadKey?
     @ObservationIgnored var onDraftGone: (@MainActor (ComposeSession, DraftStatus) -> Void)?
     @ObservationIgnored var quickQuote: String?
+    // Why: the store deletes a draft's folder as soon as that draft is sent or discarded, often before this window
+    // hears of it, and a Gmail-only part can only be read while the old draft's Gmail copy exists. While this window
+    // holds edits, its files and Gmail-only parts are copied into its own folder, so text kept as a new draft keeps
+    // every attachment. Copies not taken over by a kept draft are removed when the window goes away
+    @ObservationIgnored private var fileCopies: [String: String] = [:]
+    @ObservationIgnored private var remoteCopies: [DraftAttachmentInfo: [Int: String]] = [:]
+    @ObservationIgnored private var remoteRequested: Set<DraftAttachmentInfo> = []
+    @ObservationIgnored private var remoteFetch: Task<Void, Never>?
+    @ObservationIgnored private var adoptedCopies: Set<String> = []
+    // The draft whose Gmail-only parts the kept new draft still needs; read before its first save
+    @ObservationIgnored private var keptFrom: DraftKey?
+    // Files the kept draft lost, named in its notice
+    @ObservationIgnored private var keptMissing: [String] = []
+    // The body already holds the quote and forwarded files, so creating the draft must not add them again
+    @ObservationIgnored private var keptAsNewDraft = false
+    // How many times this window kept its text as a new draft; a send that sees it change stops, because the message
+    // on screen is no longer the one the user pressed Send on
+    @ObservationIgnored private(set) var keepCount = 0
+    // Files a kept draft lost that no send has stopped for yet, in order, and how many files of each name the draft
+    // still had right after the drop; a file of that name attached since counts as attached again
+    @ObservationIgnored private var unacknowledgedDrops: [String] = []
+    @ObservationIgnored private var dropBaseline: [String: Int] = [:]
+    // Why: text kept as a new draft has no draft row until that draft is first stored. Until then it is held in a
+    // record of its own under this window's id, with everything needed to store it without this window; the
+    // manager stores what a crash, a quit or a failed close left behind at the next launch
+    @ObservationIgnored private var keptTextPending = false
 
     init(account: Account, mode: DraftMode, thread: ThreadKey?, placement: Placement, from: (FromIdentity, FromReason),
          services: ComposeServices) {
@@ -253,9 +289,17 @@ public final class ComposeSession: Identifiable {
             field.onChange = { [weak self] _ in self?.recipientsChanged() }
         }
         if !services.canPersist { saveState = .localOnly(services.localOnlyReason) }
+        services.draftFolders.claim(id.uuidString)
+        // Why: claims are known only to this process; a fresh date also keeps another Mail process's sweep away
+        services.recovery.markInUse([id.uuidString])
     }
 
     isolated deinit {
+        if let claimedDraft { services.openDrafts.closed(claimedDraft) }
+        services.draftFolders.release(id.uuidString)
+        remoteFetch?.cancel()
+        let unused = Set(fileCopies.values).union(remoteCopies.values.flatMap(\.values)).subtracting(adoptedCopies)
+        Self.removeCopies(unused, staging: services.staging)
         bodySyncTask?.cancel()
         saveTask?.cancel()
         observeTask?.cancel()
@@ -308,7 +352,7 @@ public final class ComposeSession: Identifiable {
             let ownText = ComposeSerializer.plainText(document, signature: signature)
             return DraftFields(from: from.address, to: to.tokens, cc: cc.tokens, bcc: bcc.tokens, subject: subject,
                                bodyHTML: "", bodyText: QuoteSplit.joinText(own: ownText, quote: quotedText),
-                               attachments: attachments.filter { !$0.isInline || $0.sourceAttachmentID != nil })
+                               attachments: Self.plainTextParts(attachments))
         }
         let parts = Set(attachments.compactMap { $0.isInline ? $0.contentID : nil })
         let shown = document.keepingImages(parts)
@@ -316,15 +360,33 @@ public final class ComposeSession: Identifiable {
         let ownText = ComposeSerializer.plainText(shown, signature: signature)
         return DraftFields(from: from.address, to: to.tokens, cc: cc.tokens, bcc: bcc.tokens, subject: subject,
                            bodyHTML: own + quotedHTML, bodyText: QuoteSplit.joinText(own: ownText, quote: quotedText),
-                           attachments: outgoingAttachments)
+                           attachments: Self.shownParts(attachments,
+                                                        shown: InlineParts.referencedContentIDs(inHTML: own + quotedHTML)))
     }
 
+    // Why: an inline part the HTML does not show still travels in multipart/related, and mail apps show it as an
+    // attachment, so a picture deleted from the draft (a Gmail-side one included) would still reach the recipient
     public var outgoingAttachments: [DraftAttachmentInfo] {
-        let shown = Set(document.inlineImageIDs)
+        if isPlainText { return Self.plainTextParts(attachments) }
+        var shown = Set(document.inlineImageIDs.map { InlineParts.normalize($0).lowercased() })
+        shown.formUnion(InlineParts.referencedContentIDs(inHTML: quotedHTML))
+        if let signature { shown.formUnion(InlineParts.referencedContentIDs(inHTML: signature.html)) }
+        return Self.shownParts(attachments, shown: shown)
+    }
+
+    // What a plain-text message carries: the files, and the inline parts that came with a forwarded message (a
+    // picture added here has no place without HTML)
+    static func plainTextParts(_ attachments: [DraftAttachmentInfo]) -> [DraftAttachmentInfo] {
+        attachments.filter { !$0.isInline || $0.sourceAttachmentID != nil }
+    }
+
+    // Keeps each file and, per shown Content-ID, the first inline part, so every cid: resolves to exactly one part
+    static func shownParts(_ attachments: [DraftAttachmentInfo], shown: Set<String>) -> [DraftAttachmentInfo] {
+        var kept = Set<String>()
         return attachments.filter { attachment in
-            guard attachment.isInline, attachment.sourceAttachmentID == nil, attachment.localPath != nil,
-                  let contentID = attachment.contentID else { return true }
-            return shown.contains(contentID)
+            guard attachment.isInline, let contentID = attachment.contentID else { return true }
+            let id = InlineParts.normalize(contentID).lowercased()
+            return shown.contains(id) && kept.insert(id).inserted
         }
     }
 
@@ -390,6 +452,7 @@ public final class ComposeSession: Identifiable {
         pendingBodyEditor = editor
         refreshBodyEmptiness(from: editor)
         instantReply?.bodyDidChange()
+        protectAttachments()
         scheduleBodySync()
     }
 
@@ -669,6 +732,7 @@ public final class ComposeSession: Identifiable {
         userEdited = true
         dirty = true
         if notice?.kind == .warning { notice = nil }
+        protectAttachments()
         scheduleSave()
     }
 
@@ -704,69 +768,362 @@ public final class ComposeSession: Identifiable {
         await fromResolution?.value
         if let saveTask { await saveTask.value }
         _ = await saveChain?.value
+        await remoteFetch?.value
     }
 
-    private func performSave(force: Bool, afterConflict: Bool = false) async -> Bool {
+    // How many times a save that met a newer stored version is tried again before it waits for the next change
+    static let conflictRetries = 2
+
+    private func performSave(force: Bool, conflictRetry: Int = 0) async -> Bool {
         guard canPersist, let commands = services.commands else { return false }
         await preparation?.value
+        if let gone = keptFrom {
+            keptFrom = nil
+            await takeOverGmailParts(from: gone)
+        }
         syncBody()
         if draftKey != nil, !dirty { return true }
         if draftKey == nil, !userEdited, mode == .new, !force { return true }
         let fields = assembledFields()
+        // Why: the recovery record must hold what this save stores; typing during the save is not in it yet
+        let saved = (document: document, quotedText: quotedText, includesSignature: includesSignature)
+        let target = draftKey
         dirty = false
         saveState = .saving
         isSaving = true
         defer { isSaving = false }
         do {
-            if let key = draftKey {
+            if let key = target {
                 version = try await commands.updateDraft(key, fields, expectedVersion: version)
                 savedFields = fields
             } else {
                 let created = try await commands.createDraft(DraftInput(account: account.id, mode: mode, replyTo: replyTo,
-                                                                         content: fields))
+                                                                         content: fields,
+                                                                         carriesQuote: keptAsNewDraft,
+                                                                         replyToGmailMessageID: replyToGmailMessageID))
                 draftKey = created.key
                 version = created.version
                 savedFields = fields
+                // The kept text is in a draft row now, so its own record can go
+                if keptTextPending {
+                    keptTextPending = false
+                    services.recovery.remove(keptTextKey)
+                }
                 services.draftOpened(created.key)
                 startObserving(created.key)
             }
             if let key = draftKey, let version {
-                services.recovery.save(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: document,
-                                                           quotedText: quotedText, includeSignature: includesSignature))
+                writeRecovery(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: saved.document,
+                                                  quotedText: saved.quotedText, includeSignature: saved.includesSignature))
             }
             // Typing during the save counts as unsaved
             syncBody()
+            if goneDuringSave, let key = draftKey {
+                goneDuringSave = false
+                // The stored draft was sent or deleted right after this save
+                if isOpen, !expectsDraftGone {
+                    if dirty {
+                        keepEditsAsNewDraft(leaving: key, sent: draftStatus == .sending || draftStatus == .sent)
+                        return await performSave(force: force)
+                    }
+                    onDraftGone?(self, draftStatus)
+                    return true
+                }
+            }
             saveState = dirty ? .saving : .saved
             if dirty { scheduleSave() }
             return !dirty
         } catch MailPortError.conflict {
-            guard let key = draftKey, let row = await services.draftRow(key) else {
-                saveState = .saved
-                return false
-            }
-            // Why: the stored draft moved on while this window had unsaved changes; what is written here is never dropped
-            if !afterConflict, row.version != version, [.editing, .scheduled, .failed].contains(row.status) {
-                version = row.version
-                apply(row: row)
-                dirty = true
-                // A version that moved without new content (a schedule, a review state) leaves nothing to choose
-                if row.fields != savedFields {
-                    otherVersion = row
-                    refreshConflictChoice()
-                }
-                return await performSave(force: force, afterConflict: true)
-            }
-            saveState = .saved
-            otherVersion = nil
-            refreshConflictChoice()
-            load(from: row, recovered: nil)
-            notice = Notice(.warning, String(localized: "This draft changed somewhere else. Mail reloaded it."))
-            return false
+            return await saveAfterConflict(force: force, retry: conflictRetry)
+        } catch MailPortError.notFound where target != nil {
+            return await saveAfterConflict(force: force, retry: conflictRetry)
         } catch {
             dirty = true
+            keepKeptTextRecoverable()
             saveState = .failed(String(localized: "Couldn't save the draft"))
             return false
         }
+    }
+
+    /// A kept draft that is not stored yet: its text goes into a record of its own, so closing the window, quitting
+    /// or a crash never loses it. The next launch stores it as a draft.
+    private func keepKeptTextRecoverable() {
+        guard draftKey == nil, keptTextPending else { return }
+        let kept = KeptDraftText(account: account.id, accountEmail: account.email, mode: mode, replyTo: replyTo,
+                                 replyToGmailMessageID: replyToGmailMessageID, fields: assembledFields())
+        writeRecovery(DraftRecoveryRecord(draftID: keptTextKey.rawValue, version: 0, document: document,
+                                          quotedText: quotedText, includeSignature: includesSignature, kept: kept))
+    }
+
+    // Where this window's kept text waits for its draft: its own id, which no draft row has
+    var keptTextKey: DraftKey { DraftKey(id.uuidString) }
+
+    /// Discarded before the kept text was stored: its record goes too, so discarded text is not stored later.
+    func dropKeptText() {
+        guard keptTextPending else { return }
+        keptTextPending = false
+        lastRecoveryRecord = nil
+        services.recovery.remove(keptTextKey)
+    }
+
+    // Why: the stored draft moved on while this window had unsaved changes. What is typed here is never replaced by the
+    // stored copy: it is saved over a newer version, or kept as a new draft if the stored one was sent or deleted
+    private func saveAfterConflict(force: Bool, retry: Int) async -> Bool {
+        dirty = true
+        guard let key = draftKey else {
+            keepKeptTextRecoverable()
+            saveState = .failed(String(localized: "Couldn't save the draft"))
+            return false
+        }
+        let row = await services.draftRow(key)
+        // A newer stored state already moved this window to another draft
+        guard draftKey == key else { return false }
+        guard let row, [.editing, .scheduled, .failed].contains(row.status) else {
+            goneDuringSave = false
+            guard !expectsDraftGone else {
+                // This window sent or discarded the draft itself; nothing is written over it
+                saveState = .saved
+                return false
+            }
+            keepEditsAsNewDraft(leaving: key, sent: row?.status == .sending || row?.status == .sent)
+            return await performSave(force: force)
+        }
+        if row.version != version {
+            version = row.version
+            apply(row: row)
+            // A version that moved without new content (a schedule, a review state) leaves nothing to choose
+            if row.fields != savedFields {
+                otherVersion = row
+                refreshConflictChoice()
+            }
+            if retry < Self.conflictRetries { return await performSave(force: force, conflictRetry: retry + 1) }
+        }
+        // Still refused: the text stays here, unsaved, and the next change tries again
+        if let version {
+            writeRecovery(DraftRecoveryRecord(draftID: key.rawValue, version: version, document: document,
+                                              quotedText: quotedText, includeSignature: includesSignature))
+        }
+        saveState = .failed(String(localized: "Couldn't save the draft"))
+        notice = Notice(.warning, String(localized: "This draft keeps changing somewhere else. Your text is kept here and saves with your next change."))
+        return false
+    }
+
+    /// The stored draft was sent or deleted while this window held changes it had not stored. The changes stay here as
+    /// a new draft, so nothing typed is lost and a half-edited message is never reported as the one that went out.
+    private func keepEditsAsNewDraft(leaving gone: DraftKey, sent: Bool) {
+        guard draftKey == gone else { return }
+        goneDuringSave = false
+        observeTask?.cancel()
+        observeTask = nil
+        // The kept text's own record is removed once the kept draft is stored, not before
+        keptTextPending = true
+        lastRecoveryRecord = nil
+        draftKey = nil
+        version = nil
+        savedFields = nil
+        otherVersion = nil
+        storedConflict = false
+        refreshConflictChoice()
+        sendAt = nil
+        sendCondition = .always
+        draftStatus = .editing
+        draftError = nil
+        source = .user
+        review = .none
+        userEdited = true
+        dirty = true
+        keptAsNewDraft = true
+        keepCount += 1
+        keptMissing = takeOverFiles()
+        noteDrops(keptMissing)
+        keptFrom = attachments.contains(where: Self.isGmailOnly) ? gone : nil
+        notice = Notice(.info, sent
+            ? String(localized: "This message went out before your latest changes. They're kept here as a new draft.")
+            : String(localized: "This draft was sent or deleted somewhere else. Your changes are kept here as a new draft."))
+        if !keptMissing.isEmpty { notice = Self.missingFilesNotice(keptMissing) }
+        // Written before the gone draft's record goes, on the same queue, so the text is always in one of them
+        keepKeptTextRecoverable()
+        services.recovery.remove(gone)
+    }
+
+    /// Names the attachments a kept draft lost that no send has stopped for yet, once: the send that gets this notice
+    /// stops, and the next one goes ahead without them. Files attached again since are left out.
+    func takeDroppedAttachmentsNotice(scheduling: Bool) -> Notice? {
+        var names: [String] = []
+        var seen = Set<String>()
+        for name in unacknowledgedDrops where seen.insert(name).inserted {
+            let dropped = unacknowledgedDrops.filter { $0 == name }.count
+            let attachedAgain = max(0, attachments.filter { $0.filename == name }.count - (dropBaseline[name] ?? 0))
+            names += Array(repeating: name, count: max(0, dropped - attachedAgain))
+        }
+        unacknowledgedDrops = []
+        dropBaseline = [:]
+        guard !names.isEmpty else { return nil }
+        let list = names.joined(separator: ", ")
+        return Notice(.error, scheduling
+            ? String(localized: "Not scheduled. These attachments couldn't be kept: \(list). Attach them again, or schedule again to send without them.")
+            : String(localized: "Not sent. These attachments couldn't be kept: \(list). Attach them again, or press ⌘↵ again to send without them."))
+    }
+
+    private func noteDrops(_ names: [String]) {
+        unacknowledgedDrops += names
+        for name in Set(names) { dropBaseline[name] = attachments.filter { $0.filename == name }.count }
+    }
+
+    static func missingFilesNotice(_ names: [String]) -> Notice {
+        let list = names.joined(separator: ", ")
+        return Notice(.error, String(localized: "Your changes are kept here as a new draft, but these attachments couldn't be kept: \(list). Attach them again before sending."))
+    }
+
+    static func isGmailOnly(_ attachment: DraftAttachmentInfo) -> Bool {
+        attachment.localPath == nil && attachment.sourceAttachmentID == nil
+    }
+
+    private func isInOwnFolder(_ file: URL) -> Bool {
+        file.deletingLastPathComponent().lastPathComponent == id.uuidString
+    }
+
+    /// Copies the stored draft's files and Gmail-only parts into this window's folder while it holds edits.
+    private func protectAttachments() {
+        guard canPersist, draftKey != nil, userEdited || dirty || pendingBodyEditor != nil else { return }
+        for attachment in attachments {
+            guard let path = attachment.localPath, fileCopies[path] == nil,
+                  let file = services.staging.fileURL(forLocalPath: path), !isInOwnFolder(file),
+                  let copy = try? services.staging.stage(file, draft: id.uuidString).localPath else { continue }
+            fileCopies[path] = copy
+        }
+        let wanted = attachments.filter { Self.isGmailOnly($0) && !remoteRequested.contains($0) }
+        guard !wanted.isEmpty, remoteFetch == nil, let key = draftKey, let commands = services.commands else { return }
+        remoteRequested.formUnion(wanted)
+        remoteFetch = Task { [weak self] in
+            let parts = (try? await commands.draftRemoteAttachments(key)) ?? []
+            guard let self else { return }
+            self.remoteFetch = nil
+            self.storeRemoteCopies(parts)
+        }
+    }
+
+    private func storeRemoteCopies(_ parts: [RemoteDraftAttachment]) {
+        var ordinals: [DraftAttachmentInfo: Int] = [:]
+        for part in parts {
+            let ordinal = ordinals[part.attachment, default: 0]
+            ordinals[part.attachment] = ordinal + 1
+            guard remoteCopies[part.attachment]?[ordinal] == nil, let data = part.data,
+                  let copy = stageBytes(data, filename: part.attachment.filename) else { continue }
+            remoteCopies[part.attachment, default: [:]][ordinal] = copy
+        }
+    }
+
+    private func stageBytes(_ data: Data, filename: String) -> String? {
+        let fm = FileManager.default
+        let temp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? fm.removeItem(at: temp) }
+        let name = DirectoryAttachmentStaging.safeName(filename)
+        do {
+            try fm.createDirectory(at: temp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let file = temp.appendingPathComponent(name)
+            try data.write(to: file)
+            return try services.staging.stage(file, draft: id.uuidString).localPath
+        } catch {
+            return nil
+        }
+    }
+
+    // The first copy of this Gmail-only part that no kept draft has taken yet
+    private func takeRemoteCopy(_ attachment: DraftAttachmentInfo) -> String? {
+        guard let copies = remoteCopies[attachment] else { return nil }
+        let copy = copies.sorted { $0.key < $1.key }.map(\.value).first { !adoptedCopies.contains($0) }
+        if let copy { adoptedCopies.insert(copy) }
+        return copy
+    }
+
+    /// Points every file at a copy in this window's folder, which the old draft's send or discard does not delete.
+    /// Returns the names of files that are gone with no copy; they are dropped rather than kept as chips that can't be
+    /// sent.
+    private func takeOverFiles() -> [String] {
+        var missing: [String] = []
+        var kept: [DraftAttachmentInfo] = []
+        for attachment in attachments {
+            var moved = attachment
+            if let path = attachment.localPath {
+                guard let file = services.staging.fileURL(forLocalPath: path), !isInOwnFolder(file) else {
+                    kept.append(attachment)
+                    continue
+                }
+                let copy = fileCopies[path] ?? (try? services.staging.stage(file, draft: id.uuidString).localPath)
+                guard let copy else {
+                    // Why: kept while the window closes, nobody would see the notice; the stale reference makes any
+                    // later send of the kept draft fail and name the file instead of going out without it
+                    if savingOnClose {
+                        kept.append(attachment)
+                    } else {
+                        missing.append(attachment.filename)
+                    }
+                    continue
+                }
+                adoptedCopies.insert(copy)
+                moved.localPath = copy
+            } else if Self.isGmailOnly(attachment), let copy = takeRemoteCopy(attachment) {
+                moved.localPath = copy
+            }
+            kept.append(moved)
+        }
+        attachments = kept
+        return missing
+    }
+
+    /// Gives the kept draft the Gmail-only parts it has no copy of yet, read from the old draft while Gmail may still
+    /// hold them. A part that can't be read is dropped and named, so nothing is sent silently without it.
+    private func takeOverGmailParts(from gone: DraftKey) async {
+        await remoteFetch?.value
+        if attachments.contains(where: Self.isGmailOnly), let commands = services.commands,
+           let parts = try? await commands.draftRemoteAttachments(gone) {
+            storeRemoteCopies(parts)
+        }
+        var missing = keptMissing
+        let kept = attachments.compactMap { attachment -> DraftAttachmentInfo? in
+            guard Self.isGmailOnly(attachment) else { return attachment }
+            guard let copy = takeRemoteCopy(attachment) else {
+                // As in `takeOverFiles`: closing, the part stays and a later send fails naming it
+                if savingOnClose { return attachment }
+                missing.append(attachment.filename)
+                return nil
+            }
+            var moved = attachment
+            moved.localPath = copy
+            return moved
+        }
+        if kept != attachments { attachments = kept }
+        if missing.count > keptMissing.count {
+            noteDrops(Array(missing.dropFirst(keptMissing.count)))
+            notice = Self.missingFilesNotice(missing)
+        }
+        keptMissing = []
+    }
+
+    private static func removeCopies(_ paths: Set<String>, staging: any AttachmentStaging) {
+        var folders = Set<URL>()
+        for path in paths {
+            guard let file = staging.fileURL(forLocalPath: path) else { continue }
+            try? FileManager.default.removeItem(at: file)
+            folders.insert(file.deletingLastPathComponent())
+        }
+        // rmdir only removes an empty folder, so files staged for a new message stay
+        for folder in folders { _ = rmdir(folder.path) }
+    }
+
+    private func writeRecovery(_ record: DraftRecoveryRecord) {
+        guard record != lastRecoveryRecord else { return }
+        lastRecoveryRecord = record
+        services.recovery.save(record)
+    }
+
+    private func refreshOpenClaim() {
+        let wanted = (isOpen || savingOnClose) && !expectsDraftGone ? draftKey : nil
+        guard wanted != claimedDraft else { return }
+        if let claimedDraft { services.openDrafts.closed(claimedDraft) }
+        claimedDraft = wanted
+        if let wanted { services.openDrafts.opened(wanted) }
     }
 
     func load(from row: DraftSummary, recovered: DraftRecoveryRecord?) {
@@ -803,7 +1160,8 @@ public final class ComposeSession: Identifiable {
             }
             documentRevision += 1
             apply(row: row)
-            dirty = false
+            dirty = recovered != nil && recoveredTextDiffers(from: row)
+            protectAttachments()
             saveState = canPersist ? .saved : saveState
             return
         }
@@ -825,8 +1183,16 @@ public final class ComposeSession: Identifiable {
         }
         documentRevision += 1
         apply(row: row)
-        dirty = false
+        dirty = recovered != nil && recoveredTextDiffers(from: row)
+        protectAttachments()
         saveState = canPersist ? .saved : saveState
+    }
+
+    // Why: a recovery record can hold typing the stored row never got. Shown but not saved, it would be left out of
+    // the next send; a body that differs from the row counts as unsaved so the send writes it first
+    private func recoveredTextDiffers(from row: DraftSummary) -> Bool {
+        func words(_ text: String?) -> [Substring] { (text ?? "").split(whereSeparator: \.isWhitespace) }
+        return words(assembledFields().bodyText) != words(row.fields.bodyText)
     }
 
     func apply(row: DraftSummary) {
@@ -857,7 +1223,22 @@ public final class ComposeSession: Identifiable {
         syncBody()
         guard let row else {
             guard isOpen, !expectsDraftGone else { return }
+            if isSaving {
+                goneDuringSave = true
+                return
+            }
+            if dirty, let key = draftKey {
+                keepEditsAsNewDraft(leaving: key, sent: draftStatus == .sending || draftStatus == .sent)
+                scheduleSave()
+                return
+            }
             onDraftGone?(self, draftStatus)
+            return
+        }
+        // Why: the draft is going out (a scheduled send) while this window holds changes it has not stored
+        if row.status == .sending || row.status == .sent, isOpen, !expectsDraftGone, dirty, !isSaving {
+            keepEditsAsNewDraft(leaving: row.id, sent: true)
+            scheduleSave()
             return
         }
         apply(row: row)
@@ -886,16 +1267,20 @@ public final class ComposeSession: Identifiable {
         otherVersion = nil
         storedConflict = false
         refreshConflictChoice()
-        guard stored, let key = draftKey, let commands = services.commands else { return }
-        resolvingConflict = true
-        defer { resolvingConflict = false }
-        do {
-            try await commands.resolveDraftConflict(key, .keepLocal)
-        } catch {
-            storedConflict = true
-            refreshConflictChoice()
-            notice = Notice(.error, String(localized: "Couldn't keep this version. Try again."))
+        if stored, let key = draftKey, let commands = services.commands {
+            resolvingConflict = true
+            defer { resolvingConflict = false }
+            do {
+                try await commands.resolveDraftConflict(key, .keepLocal)
+            } catch {
+                storedConflict = true
+                refreshConflictChoice()
+                notice = Notice(.error, String(localized: "Couldn't keep this version. Try again."))
+                return
+            }
         }
+        // Text a refused save left unsaved is written now that it is chosen
+        if dirty { await save() }
     }
 
     /// Replaces this window's text with the other version and saves it.
@@ -1102,6 +1487,9 @@ struct ComposeServices {
     let rememberFrom: @MainActor (String, ThreadKey) -> Void
     let recordSnippetUse: @MainActor (String) -> Void
     let draftOpened: @MainActor (DraftKey) -> Void
+    var openDrafts: OpenDraftRegistry = .shared
+    // Where composers mark their own folder in use, so the sweep of unused draft folders leaves it alone
+    var draftFolders: DraftFolderClaims = .shared
 
     var canPersist: Bool { commands != nil }
 

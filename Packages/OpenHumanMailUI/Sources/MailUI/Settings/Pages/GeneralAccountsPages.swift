@@ -14,7 +14,7 @@ struct GeneralSettingsPage: View {
     let extras: () -> AnyView
     let environment: AppEnvironment
 
-    static let schedulingNote = "These switches apply to this Mac only."
+    static let schedulingNote = "This switch applies to this Mac only."
     static let welcomeTourNote = "The short guide from your first sign-in: look, keys and AI replies. It opens over the "
         + "mail window and changes no mail."
 
@@ -105,20 +105,13 @@ struct GeneralSettingsPage: View {
                 UpdateCheckSettingsSection(center: updates)
             }
             InboxAutomationSection(environment: environment)
-            SettingsSection("Scheduling on this Mac", footnote: Self.schedulingNote) {
-                if modules.contains(.snooze) {
-                    switchRow("Snoozing", model.snooze, detail: GeneralSettingsModel.snoozeNote)
-                    switchRow("Mark snoozed threads unread when they wake", model.snoozeMarkUnread)
-                }
-                if modules.contains(.sendLater) {
+            if modules.contains(.sendLater) {
+                SettingsSection("Scheduling on this Mac", footnote: Self.schedulingNote) {
                     switchRow("Send later", model.sendLater, detail: GeneralSettingsModel.sendLaterNote)
                 }
-                if modules.contains(.reminders) {
-                    switchRow("Reminders", model.reminders, detail: GeneralSettingsModel.remindersNote)
-                }
             }
-            if modules.contains(.snooze) || modules.contains(.reminders) {
-                SettingsSection("Reminders and snooze") {
+            if modules.contains(.reminders) {
+                SettingsSection("Remind me", footnote: GeneralSettingsModel.remindMeNote) {
                     SettingsRow("Default time", detail: GeneralSettingsModel.defaultReminderTimeNote,
                                 selection: binding(model.defaultReminderTime)) {
                         ForEach(model.defaultReminderTimeChoices, id: \.self) {
@@ -127,6 +120,8 @@ struct GeneralSettingsPage: View {
                     }
                     .disabled(!model.availability.canEditSettings)
                     switchRow("Weekdays only", model.reminderWeekdaysOnly, detail: GeneralSettingsModel.reminderWeekdaysOnlyNote)
+                    switchRow(GeneralSettingsModel.returnedUnreadTitle, model.snoozeMarkUnread,
+                              detail: GeneralSettingsModel.returnedUnreadNote)
                 }
             }
             SettingsSection("Login, Dock and menu bar") {

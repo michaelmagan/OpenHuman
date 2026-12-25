@@ -125,7 +125,7 @@ func shownParagraphs(_ text: NSTextView) -> [NSAttributedString] {
         let document = text.document
         #expect(document == Doc(blocks: [.list(ordered: true, items: [item("three"), item("four")], start: 3)]))
         #expect(text.string.contains(marker(ordered: true, 4) + "four"))
-        #expect(ComposeSerializer.html(document, signature: nil).contains("<ol start=\"3\"><li>three</li><li>four</li></ol>"))
+        #expect(ComposeSerializer.html(document, signature: nil).contains("<ol start=\"3\"><li dir=\"auto\">three</li><li dir=\"auto\">four</li></ol>"))
         #expect(ComposeSerializer.plainText(document, signature: nil) == "3. three\n4. four")
     }
 
@@ -136,7 +136,7 @@ func shownParagraphs(_ text: NSTextView) -> [NSAttributedString] {
                                               .paragraph([.text("after", [])])]))
         #expect(text.formatState.list == nil)
         let html = ComposeSerializer.html(text.document, signature: nil)
-        #expect(html.contains("<ul><li>one</li><li>two</li></ul><p style=\"margin:0\">after</p>"), "\(html)")
+        #expect(html.contains("<ul><li dir=\"auto\">one</li><li dir=\"auto\">two</li></ul><p dir=\"auto\" style=\"margin:0\">after</p>"), "\(html)")
     }
 
     @Test func backspaceAtTheStartOfAnItemRemovesItsMarker() async {
@@ -364,4 +364,199 @@ func shownParagraphs(_ text: NSTextView) -> [NSAttributedString] {
         await event { text.toggleList(ordered: false) }
         #expect(text.document == Doc(blocks: [.paragraph([.text("word", [])])]))
     }
+
+    func snapshot(_ text: ComposerTextView) -> NSAttributedString {
+        NSAttributedString(attributedString: text.attributedString())
+    }
+
+    func expectRestored(_ text: ComposerTextView, to before: NSAttributedString,
+                        sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(text.string == before.string, "the text, markers included", sourceLocation: sourceLocation)
+        #expect(text.attributedString().isEqual(to: before), "and every attribute", sourceLocation: sourceLocation)
+    }
+
+    func caret(_ text: ComposerTextView, before words: String) {
+        text.setSelectedRange(NSRange(location: (text.string as NSString).range(of: words).location, length: 0))
+    }
+
+    func caret(_ text: ComposerTextView, after words: String) {
+        text.setSelectedRange(NSRange(location: NSMaxRange((text.string as NSString).range(of: words)), length: 0))
+    }
+
+    @Test func undoingAFormatBarListPutsBackTheExactText() async {
+        let text = editor()
+        await typeKeys(text, "one\ntwo\nthree")
+        let before = snapshot(text)
+        text.setSelectedRange(NSRange(location: 0, length: text.string.utf16.count))
+        await event { text.toggleList(ordered: false) }
+        #expect(text.document == Doc(blocks: [.list(ordered: false, items: [item("one"), item("two"), item("three")])]))
+        #expect((text.string as NSString).substring(with: text.selectedRange()).hasSuffix("three"), "the lines stay selected")
+        await undoOnce()
+        expectRestored(text, to: before)
+        await redoOnce()
+        #expect(text.document == Doc(blocks: [.list(ordered: false, items: [item("one"), item("two"), item("three")])]))
+
+        let bulleted = snapshot(text)
+        text.setSelectedRange(NSRange(location: 0, length: text.string.utf16.count))
+        await event { text.toggleList(ordered: true) }
+        #expect(text.string == marker(ordered: true, 1) + "one\n" + marker(ordered: true, 2) + "two\n"
+                + marker(ordered: true, 3) + "three", "each marker is replaced by one of another length")
+        await undoOnce()
+        expectRestored(text, to: bulleted)
+        text.setSelectedRange(NSRange(location: 0, length: text.string.utf16.count))
+        await event { text.toggleList(ordered: false) }
+        #expect(text.string == "one\ntwo\nthree")
+        await undoOnce()
+        expectRestored(text, to: bulleted)
+    }
+
+    @Test func undoingTabAndShiftTabPutsBackTheExactText() async {
+        let text = editor()
+        await typeKeys(text, "1. a\n")
+        let before = snapshot(text)
+        await typeKeys(text, "\t")
+        #expect(text.string.hasSuffix("a\n" + AttributedBridge.marker(NSTextList(markerFormat: AttributedBridge.markerFormat(
+            ordered: true, depth: 1), options: 0), number: 1)))
+        await undoOnce()
+        expectRestored(text, to: before)
+
+        await typeKeys(text, "\tb")
+        let nested = snapshot(text)
+        await typeKeys(text, "\u{19}")
+        #expect(text.document == Doc(blocks: [.list(ordered: true, items: [item("a"), item("b")])]))
+        await undoOnce()
+        expectRestored(text, to: nested)
+
+        text.setSelectedRange(NSRange(location: 0, length: text.string.utf16.count))
+        await event { text.changeListLevel(outdent: true) }
+        await undoOnce()
+        expectRestored(text, to: nested)
+    }
+
+    func twoQuotesDeep(_ blocks: [Doc.Block]) -> Doc { Doc(blocks: [.quote([.quote(blocks)])]) }
+
+    @Test func listCommandsTwoQuotesDeepStayAtThatDepth() async {
+        let text = editor()
+        let list = Doc.Block.list(ordered: false, items: [item("alpha"), item("beta")])
+        text.load(twoQuotesDeep([list]))
+        caret(text, before: "beta")
+        await typeKeys(text, "\t")
+        #expect(text.document == twoQuotesDeep([.list(ordered: false, items: [
+            item("alpha") + [.list(ordered: false, items: [item("beta")])],
+        ])]), "Tab nests the item inside both quotes")
+        await typeKeys(text, "\u{19}")
+        #expect(text.document == twoQuotesDeep([list]))
+
+        caret(text, after: "beta")
+        await typeKeys(text, "\ngamma")
+        #expect(text.document == twoQuotesDeep([.list(ordered: false, items: [item("alpha"), item("beta"), item("gamma")])]))
+        #expect(text.textStorage?.attribute(AttributedBridge.quoteKey, at: (text.string as NSString).range(of: "gamma").location,
+                                            effectiveRange: nil) as? Int == 2)
+
+        caret(text, after: "gamma")
+        await event { text.toggleList(ordered: false) }
+        #expect(text.document == twoQuotesDeep([.list(ordered: false, items: [item("alpha"), item("beta")]),
+                                                .paragraph([.text("gamma", [])])]))
+        await event { text.toggleList(ordered: true) }
+        #expect(text.document == twoQuotesDeep([.list(ordered: false, items: [item("alpha"), item("beta")]),
+                                                .list(ordered: true, items: [item("gamma")])]))
+    }
+
+    @Test func unquotingALineInAnItemDropsItsListDepthsAndUndoBringsThemBack() async {
+        let text = editor()
+        let original = Doc(blocks: [.list(ordered: false, items: [item("item") + [.quote(item("quoted"))]])])
+        text.load(original)
+        let quoted = (text.string as NSString).range(of: "quoted")
+        #expect(text.textStorage?.attribute(AttributedBridge.quoteListDepthsKey, at: quoted.location,
+                                            effectiveRange: nil) as? [Int] == [1])
+        caret(text, after: "quoted")
+        await event { text.toggleQuote() }
+        #expect(text.textStorage?.attribute(AttributedBridge.quoteKey, at: quoted.location, effectiveRange: nil) == nil)
+        #expect(text.textStorage?.attribute(AttributedBridge.quoteListDepthsKey, at: quoted.location,
+                                            effectiveRange: nil) == nil)
+        #expect(text.document == Doc(blocks: [.list(ordered: false, items: [item("item") + item("quoted")])]),
+                "the line stays in its item")
+        await undoOnce()
+        #expect(text.document == original)
+    }
+
+    @Test func aWholeLineMarkKeepsAQuoteInsideItsItem() async {
+        let text = editor()
+        text.load(Doc(blocks: [.list(ordered: false, items: [item("item") + [.quote(item("quoted"))]])]))
+        text.setSelectedRange((text.string as NSString).range(of: "quoted"))
+        await event { text.toggle(.bold) }
+        #expect(text.document == Doc(blocks: [.list(ordered: false, items: [
+            item("item") + [.quote([.paragraph([.text("quoted", [.bold])])])],
+        ])]))
+    }
+
+    @Test func returnInALaterParagraphOfAnItemStartsTheNextItem() async throws {
+        let text = editor()
+        text.load(Doc(blocks: [.list(ordered: true, items: [item("first") + item("more"), item("second")])]))
+        let before = snapshot(text)
+        caret(text, after: "more")
+        await typeKeys(text, "\nnew")
+        #expect(text.document == Doc(blocks: [.list(ordered: true, items: [
+            item("first") + item("more"), item("new"), item("second"),
+        ])]))
+        #expect(text.string.contains("more\n" + marker(ordered: true, 2) + "new\n" + marker(ordered: true, 3) + "second"))
+        let new = (text.string as NSString).range(of: "new")
+        let style = try #require(text.textStorage?.attribute(.paragraphStyle, at: new.location - 1, effectiveRange: nil)
+            as? NSParagraphStyle)
+        #expect(style.firstLineHeadIndent < style.headIndent, "the new item hangs its marker")
+        let more = try #require(text.textStorage?.attribute(.paragraphStyle,
+                                                            at: (text.string as NSString).range(of: "more").location,
+                                                            effectiveRange: nil) as? NSParagraphStyle)
+        #expect(more.firstLineHeadIndent == more.headIndent, "the paragraph it split still continues the first item")
+        await undoOnce()
+        await undoOnce()
+        expectRestored(text, to: before)
+    }
+
+    @Test func insertedTextKeepsTheQuoteListAndMarksAroundIt() async {
+        let text = editor()
+        text.load(Doc(blocks: [.quote([p("x")])]))
+        await event { #expect(text.replaceText(in: NSRange(location: 0, length: 0), with: "Dana ")) }
+        #expect(text.document == Doc(blocks: [.quote([p("Dana x")])]), "a mention at the start of a quoted line")
+        await undoOnce()
+        #expect(text.document == Doc(blocks: [.quote([p("x")])]))
+
+        text.load(twoQuotesDeep([p("x")]))
+        await event { #expect(text.replaceText(in: NSRange(location: 1, length: 0), with: " and y")) }
+        #expect(text.document == twoQuotesDeep([p("x and y")]))
+        #expect(text.typingAttributes[AttributedBridge.quoteKey] as? Int == 2, "typing after it stays in both quotes")
+
+        text.load(Doc(blocks: [.paragraph([.text("ab", [.bold])])]))
+        await event { #expect(text.replaceText(in: NSRange(location: 1, length: 0), with: "X")) }
+        #expect(text.document == Doc(blocks: [.paragraph([.text("aXb", [.bold])])]))
+
+        text.load(Doc(blocks: [.paragraph([.text("Hi ", []), .text("Dana", [.bold])])]))
+        await event { #expect(text.replaceText(in: NSRange(location: 0, length: 7), with: "Hello")) }
+        #expect(text.document == Doc(blocks: [p("Hello")]), "a range takes only the marks all of it shares")
+
+        text.load(Doc(blocks: [.list(ordered: false, items: [item("one")])]))
+        caret(text, after: "one")
+        await event { #expect(text.replaceText(in: text.selectedRange(), with: " more\nnext")) }
+        #expect(text.document == Doc(blocks: [.list(ordered: false, items: [item("one more") + item("next")])]))
+
+        text.load(Doc(blocks: [.list(ordered: false, items: [item("one")])]))
+        await event { #expect(text.replaceText(in: NSRange(location: 0, length: 0), with: "Intro\n")) }
+        #expect(text.document == Doc(blocks: [p("Intro"), .list(ordered: false, items: [item("one")])]),
+                "text put before a marker stays out of the list")
+    }
+
+    @Test func plainPasteKeepsTheQuoteDepth() async {
+        let text = editor()
+        text.load(twoQuotesDeep([p("x")]))
+        let board = NSPasteboard.withUniqueName()
+        board.clearContents()
+        board.setString(" y\nz", forType: .string)
+        defer { board.releaseGlobally() }
+        text.pasteboard = { board }
+        text.setSelectedRange(NSRange(location: 1, length: 0))
+        await event { text.pasteAsPlainText(nil) }
+        #expect(text.document == twoQuotesDeep([p("x y"), p("z")]))
+    }
+
+    func p(_ words: String) -> Doc.Block { .paragraph([.text(words, [])]) }
 }

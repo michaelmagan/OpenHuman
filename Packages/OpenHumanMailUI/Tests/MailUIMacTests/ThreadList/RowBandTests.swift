@@ -65,8 +65,8 @@ import Testing
         }
     }
 
-    @Test func theHoverGroupIsDoneSnoozeAndRemindMe() {
-        #expect(ThreadListViewController(theme: .light).hoverActions == [.markDone, ThreadListActionIDs.snooze, .remind])
+    @Test func theHoverGroupIsDoneAndRemindMe() {
+        #expect(ThreadListViewController(theme: .light).hoverActions == [.markDone, .remind])
     }
 
     @Test func aButtonAtRestTakesTheGlyphTintAndNoFill() {

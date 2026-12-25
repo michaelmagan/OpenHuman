@@ -4,6 +4,8 @@ import OpenHumanCore
 
 enum ThreadAggregator {
     private static let log = Log(.store)
+    /// How far ahead of its due time a reminder that disappears still counts as woken, for clock skew between devices.
+    static let wakeGraceMillis: Int64 = 5 * 60_000
 
     struct Message {
         var mid: Int64
@@ -250,25 +252,8 @@ enum ThreadAggregator {
             log.error("send-later derivation failed for thread \(tid) (\(storeLogCode(error))); its drafts are left unchanged")
         }
 
-        var remindersChanged = false
-        do {
-            let labelInput = messages.filter { !$0.isDraft }.map {
-                ScheduleDerivation.MessageLabels(visible: true, names: context.names(of: $0.labels) + (pending[$0.mid] ?? []))
-            }
-            let derived = ScheduleDerivation.deriveReminder(labelInput)
-            // Why: with no reminder label and no active row (the batch read them), there is nothing to bring in line
-            if derived != nil || batch == nil || batch?.reminders[tid] != nil {
-                remindersChanged = try ReminderCache.apply(derived, tid: tid, account: context.account,
-                                                           gmailThreadID: gmailThreadID, messages: messages, in: db)
-            }
-        } catch {
-            log.error("reminder derivation failed for thread \(tid) (\(storeLogCode(error))); its reminder cache is left unchanged")
-        }
-
-        // Why: a batch read the reminders before this thread's label-derived row was brought in line, so a thread
-        // whose row may have changed is read again
         let reminderAt: Int64?
-        if let batch, !remindersChanged {
+        if let batch {
             reminderAt = batch.reminders[tid]
         } else {
             reminderAt = try Int64.fetchOne(db.cached("""
@@ -298,7 +283,10 @@ enum ThreadAggregator {
         var boost: Int64? = existing["sort_boost_at"]
         let wasInInbox: Bool = existing["in_inbox"]
         let previousLast: Int64 = existing["last_message_at"]
-        if snoozeDerived, previousSnooze != nil, snooze == nil, inInbox, !wasInInbox, lastMessageAt <= previousLast {
+        // Why: only a reminder that was due wakes; one removed before it was due (an undo or a cancel, here or on
+        // another device) leaves the thread where it was
+        if snoozeDerived, let wakeAt = previousSnooze?.wakeAt, wakeAt <= now + Self.wakeGraceMillis, snooze == nil,
+           inInbox, !wasInInbox, lastMessageAt <= previousLast {
             boost = boost ?? now
         }
         if inInbox, let back = reminderRule.returnAt(reminderCandidates, hidden: hiddenReminders, gmailThreadID: gmailThreadID),
@@ -423,9 +411,13 @@ enum ThreadAggregator {
         }
         if !allHidden {
             if !visible.isEmpty { put("oh:allmail", lastMessageAt, visibleUnread) }
-            if let snooze { put("oh:snoozed", snooze.wakeAt ?? 0, visibleUnread) }
+            // Why: snoozes and reminders are one feature; both lists show every reminder, label or local
+            let reminderSort = [snooze.map { $0.wakeAt ?? 0 }, reminderAt].compactMap { $0 }.min()
+            if let reminderSort {
+                put("oh:snoozed", reminderSort, visibleUnread)
+                put("oh:reminders", reminderSort, visibleUnread)
+            }
             if let scheduledSendAt { put("oh:scheduled", scheduledSendAt, visibleUnread) }
-            if let reminderAt { put("oh:reminders", reminderAt, visibleUnread) }
             if let waitingSince = WaitingRule.waitingSince(tid: tid, visible: visible, context: context, decoder: decoder) {
                 put("oh:waiting", waitingSince, false)
             }

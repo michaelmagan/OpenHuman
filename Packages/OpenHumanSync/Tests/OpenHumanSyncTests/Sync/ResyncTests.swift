@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import OpenHumanStoreTesting
 import Testing
 @testable import OpenHumanSync
 
@@ -112,6 +113,191 @@ import Testing
         let serverMessages = try await serverMessageIDs(h.gmail)
         #expect(try h.localMessages(among: serverMessages) == serverMessages)
         #expect(Set(try h.fullInbox().map(\.ref.gmailThreadID.rawValue)) == Set(try await serverThreads(h.gmail, label: "INBOX")))
+    }
+
+    @Test func aReplyStoredWhileTheResyncWalkWaitsOnGmailSurvivesTheSweep() async throws {
+        let h = try SyncHarness(settings: backfillSettings(pageSize: 100), recording: true)
+        let recorder = try #require(h.recorder)
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        // Why: an archived thread is fetched only by the walk, which sweeps after a resync
+        let target = seeded.threads[5]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        let original = Set(await h.gmail.messageIDs(inThread: target))
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+
+        let syncer = h.syncer, gmail = h.gmail
+        let arrived = Box<String>()
+        recorder.setAfterThreadsHook { call, _ in
+            guard call.priority == .backfill, arrived.value == nil,
+                  call.query?.split(separator: ",").contains(Substring(target)) == true else { return }
+            // The walk's answer for the thread is already read; the reply lands and is synced before it is processed
+            let (reply, _) = await gmail.deliver(from: "Bo Example <bo@example.com>", subject: "Re: Seeded 5",
+                                                 body: "Arrived during the resync.", threadID: target)
+            _ = try? await syncer.sync(reason: "poll")
+            arrived.value = reply
+        }
+        #expect(await h.syncer.runBackfill() == .complete)
+        recorder.setAfterThreadsHook(nil)
+
+        let reply = try #require(arrived.value)
+        #expect(try h.message(reply) != nil)
+        #expect(Set(try #require(try h.thread(target)).messages.map(\.gmailMessageID.rawValue)) == original.union([reply]))
+        try await h.syncer.sync(reason: "poll")
+        #expect(try h.message(reply) != nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.status().generation == 2 && h.status().backfillComplete)
+    }
+
+    @Test func aRowStoredInTheResyncThatTheWalkAnswerHasNotSeenSurvivesTheSweep() async throws {
+        let h = try SyncHarness(settings: backfillSettings(pageSize: 100))
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        let target = seeded.threads[5]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        let generation = try h.status().generation
+        let newest = (await h.gmail.currentHistoryID).rawValue
+
+        // A sent copy the drainer stored in this generation just before the walk asked for the thread, which Gmail's
+        // answer does not list yet (its history is newer than the thread's), and a row the answer has seen go. The
+        // drainer stores a sent copy with its body, so the body pass does not ask Gmail for it again
+        _ = try h.store.upsertMessages([.fixture("sent-copy", thread: target, labels: ["SENT"], history: newest + 50,
+                                                 body: .fixture()),
+                                        .fixture("seen-and-gone", thread: target, labels: ["CATEGORY_UPDATES"], history: 1)],
+                                       account: h.account, generation: generation)
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        #expect(try h.message("sent-copy") != nil)
+        #expect(try h.message("seen-and-gone") == nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.status().generation == generation && h.status().backfillComplete)
+    }
+
+    @Test func aSentCopyWithUnknownHistoryStoredInTheResyncSurvivesALaggingWalkAnswer() async throws {
+        let h = try SyncHarness(settings: backfillSettings(pageSize: 100))
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        let target = seeded.threads[5]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        let generation = try h.status().generation
+
+        // The drainer could not read the sent copy back, so it stored its own with history id 0; the walk's answer
+        // comes from a replica that has not seen the send
+        _ = try h.store.upsertMessages([.fixture("sent-copy", thread: target, labels: ["SENT"], history: 0,
+                                                 body: .fixture())],
+                                       account: h.account, generation: generation)
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        #expect(try h.message("sent-copy") != nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.status().generation == generation && h.status().backfillComplete)
+    }
+
+    @Test func aGoneAnswerKeepsARowRewrittenDuringTheWaitUntilTheResyncSweep() async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.fetchChunk = 5
+        let h = try SyncHarness(settings: settings, recording: true)
+        let recorder = try #require(h.recorder)
+        let seeded = await h.gmail.seedMailbox(count: 30, end: testNow.addingTimeInterval(-3_600))
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        // Why: an archived thread is fetched only by the walk; one of the newest is in its first chunk
+        let target = seeded.threads[25]
+        #expect(seeded.archived.contains(target) && !seeded.starred.contains(target))
+        let members = await h.gmail.messageIDs(inThread: target)
+        let touched = try #require(members.first)
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+
+        let syncer = h.syncer, gmail = h.gmail, store = h.store, account = h.account
+        let deleted = Box<Bool>(), keptDuringWalk = Box<Bool>()
+        recorder.setBeforeThreadsHook { call, _ in
+            guard call.priority == .backfill else { return }
+            if deleted.value == true {
+                if keptDuringWalk.value == nil {
+                    keptDuringWalk.value = (try? store.message(account: account, gmailMessageID: GmailMessageID(touched))) != nil
+                }
+                return
+            }
+            guard call.query?.split(separator: ",").contains(Substring(target)) == true else { return }
+            // The walk has read the thread's rows: a label change lands and is synced, then Gmail deletes the thread
+            await gmail.modifyLabels(messageID: touched, add: ["STARRED"])
+            _ = try? await syncer.sync(reason: "poll")
+            for id in members { await gmail.deleteMessagePermanently(id) }
+            deleted.value = true
+        }
+        #expect(await h.syncer.runBackfill() == .complete)
+        recorder.setBeforeThreadsHook(nil)
+
+        // The gone answer left the rewritten row alone; the end-of-walk sweep removed it as a row of the old generation
+        #expect(deleted.value == true && keptDuringWalk.value == true)
+        for id in members { #expect(try h.message(id) == nil) }
+        try await h.syncer.sync(reason: "poll")
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
+        #expect(try h.store.sweepGeneration(account: h.account, olderThan: 2, newerThan: nil) == 0)
+    }
+
+    // Gmail moved an older message of an archived thread to another thread, writing no history. The walk reads the
+    // old thread first (its newest message is newer), and the old thread may also answer 404 from a lagging replica
+    @Test(arguments: [false, true])
+    func aMessageMovedToAnotherThreadIsKeptByTheResync(oldThreadAnswersNotFound: Bool) async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.fetchChunk = 1
+        let h = try SyncHarness(settings: settings)
+        let (moved, thread) = await h.gmail.deliver(subject: "Plans", labels: [])
+        let (stays, _) = await h.gmail.deliver(subject: "Re: Plans", labels: [], threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+        #expect(try h.message(moved) != nil)
+        #expect(try h.message(stays) != nil)
+
+        await h.gmail.moveMessage(moved, toThread: "rethreaded")
+        if oldThreadAnswersNotFound { await h.gmail.failThread(thread, with: .notFound("threads/\(thread)")) }
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        #expect(await h.syncer.runBackfill() == .complete)
+        await h.gmail.failThread(thread, with: nil)
+
+        #expect(try h.message(moved) != nil, "stored again from its new thread")
+        let generation = try h.status().generation
+        for id in [moved, stays] {
+            let copy = try await h.gmail.getMessage(id: id, format: .metadata, metadataHeaders: [], priority: .sync)
+            let result = try h.store.upsertMessages([try GmailMapper.messageUpsert(copy, includeBody: false)],
+                                                    account: h.account, generation: generation)
+            #expect(result.skippedTombstoned == 0, "no deletion marker for a message Gmail still has")
+        }
+    }
+
+    @Test func aMessageGoneFromItsThreadAndFromGmailIsStillDeletedByTheResync() async throws {
+        var settings = backfillSettings(pageSize: 100)
+        settings.fetchChunk = 1
+        let h = try SyncHarness(settings: settings)
+        let (gone, thread) = await h.gmail.deliver(subject: "Plans", labels: [])
+        let (stays, _) = await h.gmail.deliver(subject: "Re: Plans", labels: [], threadID: thread)
+        try await h.syncer.sync(reason: "launch")
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        await h.gmail.deleteMessagePermanently(gone)
+        await h.gmail.expireAllHistory()
+        #expect(try await h.syncer.sync(reason: "launch").kind == "full_resync")
+        #expect(await h.syncer.runBackfill() == .complete)
+
+        #expect(try h.message(gone) == nil)
+        #expect(try h.message(stays) != nil)
+        let serverMessages = try await serverMessageIDs(h.gmail)
+        #expect(try h.localMessages(among: serverMessages) == serverMessages)
     }
 
     @Test func messagesUpsertedByTheResyncCarryTheNewGeneration() async throws {

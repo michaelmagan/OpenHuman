@@ -195,6 +195,9 @@ public struct RemoteDraftUpsert: Sendable {
     public var gmailDraftID: GmailDraftID; public var gmailMessageID: GmailMessageID
     public var gmailThreadID: GmailThreadID; public var content: DraftContent
     public var extraHeaders: [String: String]
+    // The local copy, under this same message id, was stored without a body part Gmail sent by attachment ID; the
+    // content replaces it although the message id did not change
+    public var repairsDegradedBody: Bool = false
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -202,13 +205,15 @@ public struct RemoteDraftUpsert: Sendable {
         gmailMessageID: GmailMessageID,
         gmailThreadID: GmailThreadID,
         content: DraftContent,
-        extraHeaders: [String: String]
+        extraHeaders: [String: String],
+        repairsDegradedBody: Bool = false
     ) {
         self.gmailDraftID = gmailDraftID
         self.gmailMessageID = gmailMessageID
         self.gmailThreadID = gmailThreadID
         self.content = content
         self.extraHeaders = extraHeaders
+        self.repairsDegradedBody = repairsDegradedBody
     }
     // end generated-init
 }
@@ -233,6 +238,33 @@ public struct UpsertResult: Sendable {
         self.skippedTombstoned = skippedTombstoned
         self.touchedThreads = touchedThreads
         self.unknownLabelIDs = unknownLabelIDs
+    }
+    // end generated-init
+}
+
+// A stored message as a sync fetch saw it before asking Gmail; a guarded delete removes the row only if it is unchanged
+public struct StoredMessageVersion: Sendable, Hashable {
+    public var gmailMessageID: GmailMessageID
+    public var rowID: Int64
+    public var historyID: HistoryID
+    // The store's write time for the row; any later write moves it
+    public var writtenAt: Int64
+    // The sync generation that last stored or kept the row
+    public var generation: Int = 0
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        gmailMessageID: GmailMessageID,
+        rowID: Int64,
+        historyID: HistoryID,
+        writtenAt: Int64,
+        generation: Int = 0
+    ) {
+        self.gmailMessageID = gmailMessageID
+        self.rowID = rowID
+        self.historyID = historyID
+        self.writtenAt = writtenAt
+        self.generation = generation
     }
     // end generated-init
 }
@@ -353,21 +385,72 @@ public struct BodyCounts: Hashable, Sendable {
     }
 }
 
-// One step of the one-time pass over messages stored before UTF-8 under a Western single-byte charset label was
-// decoded as UTF-8. It only names messages to download again; their text comes from decoding the server's bytes.
-public struct CharsetRecheckBatch: Hashable, Sendable {
+// One step of the one-time pass over messages an earlier parser read wrong (charset or body parts). It only names
+// messages to download again; their text comes from parsing the server's bytes anew. A batch with attempts > 0
+// retries only the messages whose download failed that many times before.
+public struct BodyRepairBatch: Hashable, Sendable {
     public var candidates: [GmailMessageID]
     public var withStoredBody: Set<GmailMessageID>
     public var cursor: String
     public var reachedEnd: Bool
+    public var attempts: Int
 
     public init(candidates: [GmailMessageID] = [], withStoredBody: Set<GmailMessageID> = [], cursor: String,
-                reachedEnd: Bool) {
+                reachedEnd: Bool, attempts: Int = 0) {
         self.candidates = candidates
         self.withStoredBody = withStoredBody
         self.cursor = cursor
         self.reachedEnd = reachedEnd
+        self.attempts = attempts
     }
+}
+
+// A message or thread Gmail keeps failing to return. After a few attempts sync stops waiting for it
+// (skipped = true) and moves on; the item stays recorded so a later run fetches it again.
+public struct SyncFailedItem: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Hashable, Sendable { case message, thread }
+    public var kind: Kind
+    public var gmailID: String
+    public var attempts: Int
+    public var errorCode: String
+    public var firstFailedAt: Date
+    public var lastFailedAt: Date
+    public var skipped: Bool
+    // When sync stopped waiting for the item; recent skips count toward the outage brake
+    public var skippedAt: Date?
+    // Context from the history page or thread that listed the message, for a retry Gmail answers without it
+    public var threadID: String?
+    public var historyID: HistoryID?
+    // When sync gave up on the item; set only in the retired list
+    public var retiredAt: Date?
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        kind: Kind,
+        gmailID: String,
+        attempts: Int,
+        errorCode: String,
+        firstFailedAt: Date,
+        lastFailedAt: Date,
+        skipped: Bool,
+        skippedAt: Date? = nil,
+        threadID: String? = nil,
+        historyID: HistoryID? = nil,
+        retiredAt: Date? = nil
+    ) {
+        self.kind = kind
+        self.gmailID = gmailID
+        self.attempts = attempts
+        self.errorCode = errorCode
+        self.firstFailedAt = firstFailedAt
+        self.lastFailedAt = lastFailedAt
+        self.skipped = skipped
+        self.skippedAt = skippedAt
+        self.threadID = threadID
+        self.historyID = historyID
+        self.retiredAt = retiredAt
+    }
+    // end generated-init
 }
 
 public protocol SyncWriting: Sendable {
@@ -375,18 +458,33 @@ public protocol SyncWriting: Sendable {
     func upsertMessages(_ messages: [MessageUpsert], account: AccountID, generation: Int) throws -> UpsertResult
     func applyLabelDeltas(_ deltas: [LabelDelta], account: AccountID) throws -> UpsertResult
     func deleteMessages(_ ids: [GmailMessageID], account: AccountID, historyID: HistoryID) throws -> UpsertResult
+    // The stored messages of these threads, read before a fetch whose answer may lead to deleting them
+    func messageVersions(account: AccountID, gmailThreadIDs: [GmailThreadID]) throws -> [GmailThreadID: [StoredMessageVersion]]
+    // The stored rows of these messages, keyed by their thread
+    func messageVersions(account: AccountID, gmailMessageIDs: [GmailMessageID]) throws -> [GmailThreadID: [StoredMessageVersion]]
+    // Deletes only rows still exactly as `versions` saw them: a row written since then holds newer news than the fetch
+    func deleteMessagesIfUnchanged(_ versions: [StoredMessageVersion], account: AccountID,
+                                   historyID: HistoryID) throws -> UpsertResult
     func storeBodies(_ bodies: [(GmailMessageID, MessageBodyUpsert, [AttachmentUpsert])], account: AccountID) throws
     func markBodyFailed(_ id: GmailMessageID, account: AccountID, reason: String) throws
     func messagesNeedingBodies(account: AccountID, newerThan: Date, limit: Int) throws -> [GmailMessageID]
     func messagesNeedingInviteCheck(account: AccountID, limit: Int) throws -> [GmailMessageID]
     // nil once the account's pass is done
-    func charsetRecheckBatch(account: AccountID, scanLimit: Int, candidateLimit: Int) throws -> CharsetRecheckBatch?
-    func completeCharsetRecheckBatch(_ batch: CharsetRecheckBatch, account: AccountID) throws
+    func bodyRepairBatch(account: AccountID, scanLimit: Int, candidateLimit: Int) throws -> BodyRepairBatch?
+    func completeBodyRepairBatch(_ batch: BodyRepairBatch, account: AccountID) throws
+    // Moves past the batch but keeps the failed messages to retry alone on the next run, one attempt more
+    func retryBodyRepairBatch(_ batch: BodyRepairBatch, failed: [GmailMessageID], account: AccountID) throws
+    // Stores fresh downloads of named messages where they read differently; returns how many did
+    @discardableResult
+    func applyBodyRepair(_ messages: [MessageUpsert], account: AccountID) throws -> Int
     func bodyCounts(account: AccountID) throws -> BodyCounts
     func knownMessageIDs(account: AccountID, among: [GmailMessageID]) throws -> Set<GmailMessageID>
     func threadsNeedingFetch(account: AccountID, stubs: [(GmailThreadID, HistoryID)]) throws -> [GmailThreadID]
     func inboxThreads(account: AccountID, labelled label: GmailLabelID) throws -> [ThreadRef]
-    func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+    // Returns the drafts whose scheduled send it stopped because their Gmail copy was gone
+    @discardableResult
+    func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool, listedAt: Date?) throws
+        -> [StoppedDraftSend]
     func setAttachmentDownloaded(aid: Int64, relativePath: String) throws
     func updateSyncState(account: AccountID, _ update: (inout SyncStateUpdate) -> Void) throws
     func beginFullResync(account: AccountID) throws -> Int
@@ -394,4 +492,19 @@ public protocol SyncWriting: Sendable {
     func updateSendAs(account: AccountID, identities: [SendAsIdentity]) throws
     func appendSyncLog(_ entry: SyncLogEntry) throws
     func pruneTombstones(account: AccountID, olderThan: Date) throws
+    func setSyncFailedItems(_ items: [SyncFailedItem], account: AccountID) throws
+    // Writes the failed list and the retired list together, so an item is never in both or in neither
+    func setSyncFailedItems(_ items: [SyncFailedItem], retired: [SyncFailedItem], account: AccountID) throws
+    // Moves these messages, and every message of these threads, into `generation` so a resync sweep keeps them
+    func retainGeneration(account: AccountID, gmailMessageIDs: [GmailMessageID], gmailThreadIDs: [GmailThreadID],
+                          generation: Int) throws
+}
+
+extension SyncWriting {
+    // A reconcile with no listing time: drafts are recorded as seen now
+    @discardableResult
+    public func reconcileRemoteDrafts(_ drafts: [RemoteDraftUpsert], account: AccountID, complete: Bool) throws
+        -> [StoppedDraftSend] {
+        try reconcileRemoteDrafts(drafts, account: account, complete: complete, listedAt: nil)
+    }
 }

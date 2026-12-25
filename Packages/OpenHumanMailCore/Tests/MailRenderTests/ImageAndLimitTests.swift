@@ -63,6 +63,60 @@ import Testing
     #expect(InlineParts.contentID(fromString: url) == "odd id/with?chars@x")
 }
 
+@Test func scopedInlinePartURLsNameTheirMessage() throws {
+    let key = MessageKey(account: AccountID(3), rowID: 41, gmailMessageID: GmailMessageID("m41"))
+    let scope = InlineParts.scope(for: key)
+    #expect(scope == "a3m41")
+    let url = InlineParts.urlString(forContentID: "<odd id/with?chars@x>", scope: scope)
+    #expect(url == "ohcid:a3m41/odd%20id%2Fwith%3Fchars@x")
+    let part = try #require(InlineParts.scopedPart(fromString: url))
+    #expect(part.scope == scope && part.contentID == "odd id/with?chars@x")
+    #expect(InlineParts.contentID(fromString: url) == "odd id/with?chars@x", "a copied reader URL still names its part")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:chart@x") == nil, "an unscoped URL has no scope")
+    #expect(InlineParts.scopedPart(fromString: "cid:a3m41/chart@x") == nil, "a cid: URL never carries a scope")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:folder/chart@x") == nil, "only the exact scope shape counts")
+    #expect(InlineParts.scopedPart(fromString: "ohcid:a3m41/") == nil)
+    #expect(InlineParts.unscopedContentID(fromString: "ohcid:a3m41/chart@x") == "a3m41/chart@x")
+    #expect(InlineParts.isScope("a1m-5"[...]) && !InlineParts.isScope("a1m"[...]) && !InlineParts.isScope("am1"[...]))
+    let html = "<p>x</p><img src=\"ohcid:a1m7/chart@x\"><img src=\"cid:chart@x\">"
+    #expect(InlineParts.referencedContentIDs(inHTML: html) == ["chart@x"])
+}
+
+@Test func theReaderScopesEveryInlinePictureToItsOwnMessage() {
+    let key = MessageKey(account: AccountID(1), rowID: 6, gmailMessageID: GmailMessageID("m6"))
+    let html = """
+    <html><head><style>.a{background:url("cid:sheet@x")}</style></head><body background="cid:bg@x">\
+    <p class="a" style="background-image:url(cid:inline@x)">x</p>\
+    <img src="cid:image001.png@01D0"><img src="ohcid:a1m5/stolen@x"><img src="cid:part/one@x">\
+    <img src="data:image/png;base64,iVBORw0KGgo="></body></html>
+    """
+    guard case .html(let rendered) = MessageRenderer().render(MessageContent(html: html, text: nil), for: key,
+                                                               context: RenderContext()) else {
+        Issue.record("expected html"); return
+    }
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/image001.png@01D0\""))
+    #expect(rendered.html.contains("ohcid:a1m6/bg@x"), "the body background is scoped")
+    #expect(rendered.html.contains("ohcid:a1m6/sheet@x"), "a stylesheet picture is scoped")
+    #expect(rendered.html.contains("ohcid:a1m6/inline@x"), "an inline style picture is scoped")
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/a1m5%2Fstolen@x\""), "an email cannot pick another message's scope")
+    #expect(rendered.html.contains("src=\"ohcid:a1m6/part%2Fone@x\""), "a Content-ID holding / stays one ID")
+    #expect(!rendered.html.contains("ohcid:a1m5/"))
+    #expect(rendered.html.contains("src=\"data:image/png;base64,"), "data: pictures are left alone")
+    #expect(rendered.inlineContentIDs.contains("image001.png@01D0"), "the IDs the reader collects stay unscoped")
+    #expect(rendered.inlineContentIDs.contains("a1m5/stolen@x"))
+
+    let other = MessageKey(account: AccountID(1), rowID: 7, gmailMessageID: GmailMessageID("m7"))
+    guard case .html(let second) = MessageRenderer().render(MessageContent(html: html, text: nil), for: other,
+                                                             context: RenderContext()) else {
+        Issue.record("expected html"); return
+    }
+    #expect(second.html.contains("src=\"ohcid:a1m7/image001.png@01D0\""), "the same Content-ID gets another URL")
+    guard case .html(let plain) = MessageRenderer().render(MessageContent(html: html, text: nil)) else {
+        Issue.record("expected html"); return
+    }
+    #expect(plain.html.contains("src=\"ohcid:image001.png@01D0\""), "a render for no message keeps the plain form")
+}
+
 @Test func nestingLimiterLeavesOrdinaryMailAlone() {
     for fixture in EmailFixture.all {
         let (out, changed) = NestingLimiter.limit(fixture.html, maxDepth: 200, maxTableDepth: 24)
@@ -81,7 +135,53 @@ import Testing
     #expect(cut.components(separatedBy: "<table>").count - 1 == 24)
     let script = "<script>" + String(repeating: "<div>", count: 500) + "</script><!--" + String(repeating: "<div>", count: 500) + "--><p>x</p>"
     #expect(!NestingLimiter.limit(script, maxDepth: 200, maxTableDepth: 24).changed)
-    #expect(!NestingLimiter.limit("<div title=\"a>b\"><p>x</p></div>", maxDepth: 1, maxTableDepth: 1).changed)
+    #expect(!NestingLimiter.limit("<div title=\"a>b\"><p>x</p></div>", maxDepth: 2, maxTableDepth: 1).changed)
+}
+
+@Test func impliedClosesDoNotUseUpTheNestingLimit() {
+    let report = "<table>" + String(repeating: "<tr><td><font face=Arial>value</td></tr>", count: 250)
+        + "</table><a href=\"https://x.example\">Open</a>"
+    #expect(!NestingLimiter.limit(report, maxDepth: 200, maxTableDepth: 24).changed)
+    #expect(HTMLSanitizer.sanitize(report).bodyHTML.contains("<a href=\"https://x.example\""))
+
+    let cells = "<table><tr>" + String(repeating: "<td><span><b>cell", count: 300) + "</table><p>end</p>"
+    #expect(!NestingLimiter.limit(cells, maxDepth: 200, maxTableDepth: 24).changed)
+    let items = "<ul>" + String(repeating: "<li><span>item", count: 300) + "</ul><div>after</div>"
+    #expect(!NestingLimiter.limit(items, maxDepth: 200, maxTableDepth: 24).changed)
+    let paragraphs = String(repeating: "<p><font face=Arial>line</p>", count: 300) + "<div><b>x</b></div>"
+    #expect(!NestingLimiter.limit(paragraphs, maxDepth: 200, maxTableDepth: 24).changed)
+    let blocks = String(repeating: "<div><span style=\"color:red\">line</div>", count: 300) + "<div>end</div>"
+    #expect(!NestingLimiter.limit(blocks, maxDepth: 200, maxTableDepth: 24).changed)
+}
+
+@Test func linksSurviveAnInlineTagFlood() {
+    let flood = "<p>Status</p>" + String(repeating: "<span style=\"color:#333\">line<br>", count: 220)
+        + "<p>Read the <a href=\"https://docs.example/spec\">spec</a> now.</p>"
+    let (limited, changed) = NestingLimiter.limit(flood, maxDepth: 200, maxTableDepth: 24)
+    #expect(changed, "the spans themselves are still cut")
+    #expect(limited.components(separatedBy: "<span").count - 1 == 200)
+    #expect(limited.contains("<a href=\"https://docs.example/spec\">spec</a>"))
+    #expect(HTMLSanitizer.sanitize(flood).bodyHTML.contains("href=\"https://docs.example/spec\""))
+
+    let links = String(repeating: "<span>", count: 250) + String(repeating: "<a href=\"https://x.example\">x", count: 1_000)
+    let (cut, _) = NestingLimiter.limit(links, maxDepth: 200, maxTableDepth: 24)
+    #expect(cut.components(separatedBy: "<a ").count - 1 == 1_000, "each link closes the one before it")
+    let reopened = (0..<1_000).map { "<a href=\"https://x.example/\($0)\"><li>x" }.joined()
+    let (bounded, _) = NestingLimiter.limit(reopened, maxDepth: 200, maxTableDepth: 24)
+    #expect(bounded.components(separatedBy: "<a ").count - 1 == 1_000, "each list item closes the link the parser reopened")
+}
+
+@Test func misnestedMarkupStillCountsTowardTheLimit() {
+    func kept(_ html: String, _ tag: String) -> Int {
+        NestingLimiter.limit(html, maxDepth: 200, maxTableDepth: 24).html.components(separatedBy: "<\(tag)").count - 1
+    }
+    #expect(kept(String(repeating: "<span><div>x</span>", count: 300), "div") <= 200, "an inline end cannot close a block")
+    let reopened = (0..<300).map { "<div><font face=\"f\($0)\">x</div>" }.joined()
+    #expect(NestingLimiter.limit(reopened, maxDepth: 200, maxTableDepth: 24).changed, "the parser reopens distinct fonts")
+    #expect(kept(String(repeating: "<li><blockquote>x", count: 300), "blockquote") <= 200, "a list item stops at a block")
+    #expect(kept(String(repeating: "<p><button>x", count: 300), "button") <= 200, "a paragraph stops at a button")
+    #expect(kept(String(repeating: "<td><div>x", count: 300), "div") <= 200, "cells outside a table are ignored")
+    #expect(kept(String(repeating: "<form><div>x</form>", count: 300), "div") <= 200, "a form end tag closes only the form")
 }
 
 @Test func deepMarkupKeepsItsTextAndStaysWithinLimits() throws {

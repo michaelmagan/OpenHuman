@@ -1,0 +1,23 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Re: Thursday
+Date: Tue, 01 Dec 2026 09:39:00 +0000
+Message-ID: <corpus-39@example.com>
+MIME-Version: 1.0
+In-Reply-To: <orig-39@example.net>
+References: <orig-39@example.net>
+Content-Type: multipart/alternative; boundary="alt39"
+
+--alt39
+Content-Type: text/plain; charset="UTF-8"
+
+Sounds good, see you then.
+
+On Mon, Nov 30, 2026 at 9:00 AM Carol Example <carol@example.net> wrote:
+> Can we meet Thursday at ten?
+
+--alt39
+Content-Type: text/html; charset="UTF-8"
+
+<div dir="ltr">Sounds good, see you then.</div><br><div class="gmail_quote"><div dir="ltr" class="gmail_attr">On Mon, Nov 30, 2026 at 9:00 AM Carol Example &lt;<a href="mailto:carol@example.net">carol@example.net</a>&gt; wrote:<br></div><blockquote class="gmail_quote" style="margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex"><div dir="ltr">Can we meet Thursday at ten?</div></blockquote></div>
+--alt39--

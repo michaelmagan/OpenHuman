@@ -8,10 +8,13 @@ import OpenHumanCore
 public enum BatchSendSkipReason: Sendable, Hashable {
     case noDraft
     case scheduled(Date)
+    /// A scheduled reply held because its conversation is in Trash or Spam, or was deleted: the stored reason.
+    case held(String)
     case alreadySending
     case needsReview
     case changedElsewhere
     case openInComposer
+    case beingDiscarded
     case noRecipients
     case invalidAddress(String)
     case attachmentNotReady(String)
@@ -45,23 +48,30 @@ public struct BatchSendPlan: Sendable, Equatable {
         self.skipped = skipped
     }
 
-    /// One draft per checked row, in the list's order: the row's newest draft that isn't scheduled, preferring one
-    /// that doesn't wait for review. A row whose drafts are all scheduled keeps its schedule.
-    public static func make(rows: [ThreadKey], drafts: [DraftSummary], openInComposer: Set<DraftKey> = []) -> BatchSendPlan {
+    /// One draft per checked row, in the list's order: the row's newest draft that isn't scheduled or held, preferring
+    /// one that doesn't wait for review. A row whose drafts are all scheduled or held keeps them as they are.
+    public static func make(rows: [ThreadKey], drafts: [DraftSummary], openInComposer: Set<DraftKey> = [],
+                            beingDiscarded: Set<DraftKey> = []) -> BatchSendPlan {
         var plan = BatchSendPlan()
         var seen = Set<DraftKey>()
         for row in rows {
             let candidates = drafts.filter { $0.thread == row }
-            let unscheduled = candidates.filter { $0.status != .scheduled }.sorted { $0.updatedAt > $1.updatedAt }
+            let unscheduled = candidates.filter { $0.status != .scheduled && !isHeld($0) }
+                .sorted { $0.updatedAt > $1.updatedAt }
             guard let draft = unscheduled.first(where: { $0.review != .pending }) ?? unscheduled.first else {
                 let soonest = candidates.filter { $0.status == .scheduled && $0.sendAt != nil }
                     .min { ($0.sendAt ?? .distantFuture) < ($1.sendAt ?? .distantFuture) }
-                plan.skipped.append(Skipped(thread: row, draft: soonest,
-                                            reason: soonest?.sendAt.map(BatchSendSkipReason.scheduled) ?? .noDraft))
+                if let soonest, let at = soonest.sendAt {
+                    plan.skipped.append(Skipped(thread: row, draft: soonest, reason: .scheduled(at)))
+                } else if let held = candidates.first(where: isHeld), let reason = held.lastError {
+                    plan.skipped.append(Skipped(thread: row, draft: held, reason: .held(reason)))
+                } else {
+                    plan.skipped.append(Skipped(thread: row, draft: nil, reason: .noDraft))
+                }
                 continue
             }
             guard seen.insert(draft.id).inserted else { continue }
-            if let reason = skipReason(draft, openInComposer: openInComposer) {
+            if let reason = skipReason(draft, openInComposer: openInComposer, beingDiscarded: beingDiscarded) {
                 plan.skipped.append(Skipped(thread: row, draft: draft, reason: reason))
             } else {
                 plan.ready.append(Item(draft: draft, thread: row, noSubject: PreSendCheck.isBlank(draft.fields.subject)))
@@ -70,18 +80,28 @@ public struct BatchSendPlan: Sendable, Equatable {
         return plan
     }
 
-    public static func skipReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = []) -> BatchSendSkipReason? {
+    public static func skipReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = [],
+                                  beingDiscarded: Set<DraftKey> = []) -> BatchSendSkipReason? {
         switch draft.status {
         case .scheduled: return draft.sendAt.map(BatchSendSkipReason.scheduled) ?? .noDraft
         case .sending: return .alreadySending
         case .sent, .discarded: return .noDraft
-        case .editing, .failed: break
+        case .failed:
+            // Why: a held reply is still scheduled; sending it with the batch would send what Trash or Spam stopped
+            if isHeld(draft), let reason = draft.lastError { return .held(reason) }
+        case .editing: break
         }
-        return contentReason(draft, openInComposer: openInComposer)
+        return contentReason(draft, openInComposer: openInComposer, beingDiscarded: beingDiscarded)
+    }
+
+    static func isHeld(_ draft: DraftSummary) -> Bool {
+        draft.status == .failed && ScheduledSendHold.isHold(draft.lastError)
     }
 
     /// Why the draft itself can't go yet, whatever its send status.
-    static func contentReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = []) -> BatchSendSkipReason? {
+    static func contentReason(_ draft: DraftSummary, openInComposer: Set<DraftKey> = [],
+                              beingDiscarded: Set<DraftKey> = []) -> BatchSendSkipReason? {
+        if beingDiscarded.contains(draft.id) { return .beingDiscarded }
         if !draft.canBeScheduled { return .needsReview }
         if draft.hasRemoteConflict { return .changedElsewhere }
         if openInComposer.contains(draft.id) { return .openInComposer }
@@ -238,10 +258,12 @@ public final class BatchSendModel {
         switch reason {
         case .noDraft: String(localized: "No draft here any more")
         case .scheduled(let date): String(localized: "Stays scheduled for \(formatDate(date))")
+        case .held(let reason): String(localized: "Held: \(reason)")
         case .alreadySending: String(localized: "Already sending")
         case .needsReview: String(localized: "An agent wrote it: review it first")
         case .changedElsewhere: String(localized: "Changed on another device: open it to pick a version")
         case .openInComposer: String(localized: "Open in a composer: send it from there")
+        case .beingDiscarded: String(localized: "Being discarded: undo that to send it")
         case .noRecipients: String(localized: "No recipients")
         case .invalidAddress(let address): String(localized: "“\(address)” is not a valid address")
         case .attachmentNotReady(let name): String(localized: "“\(name)” hasn't finished attaching")

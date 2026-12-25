@@ -380,7 +380,7 @@ public struct SignInView: View {
         + "own, import its client file, or pick one you imported before. Each account signs in with the client you pick "
         + "here; accounts already added keep theirs."
 
-    static let accessText = "Mail asks Gmail for permission to read and change your mail: archive, star, label, snooze, "
+    static let accessText = "Mail asks Gmail for permission to read and change your mail: archive, star, label, set reminders, "
         + "trash, save drafts and send. It never asks to delete mail permanently or to change Gmail settings or filters."
 }
 

@@ -122,6 +122,14 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
         return (page.items.map { Self.row($0, hiddenCategory: primary) }, page.nextCursor.map(Self.pageCursor))
     }
 
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        if case .search = location { return try await pagedThreadKeys(location, account: account, limit: limit) }
+        guard let view = Self.mailboxView(location, account: account) else {
+            throw MailPortError.unsupported(Self.unsupportedView)
+        }
+        return try store.threadRefs(view: view, limit: limit).map(Self.threadKey)
+    }
+
     public func localThread(_ account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadRow? {
         guard let ref = try store.thread(account: account, gmailThreadID: gmailThreadID),
               let item = try store.thread(ref) else { return nil }
@@ -217,6 +225,19 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
 
     public func draft(_ key: DraftKey) -> AsyncThrowingStream<DraftSummary?, Error> {
         Self.map(store.observeDraft(key).values()) { $0.flatMap(Self.draft) }
+    }
+
+    public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
+        guard let item = try store.draft(draft) else { return nil }
+        let status: DraftStatus = switch item.state {
+        case .editing: .editing
+        case .scheduled: .scheduled
+        case .sending: .sending
+        case .failed: .failed
+        case .sent: .sent
+        case .discarded: .discarded
+        }
+        return status
     }
 
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {
@@ -376,7 +397,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
     }
 
     static func content(_ body: MessageBody) -> MessageContent {
-        MessageContent(html: body.html, text: body.text, textFormat: textFormat(body.textFormat))
+        MessageContent(html: body.html, text: body.text, textFormat: textFormat(body.textFormat),
+                       inlineContentIDs: Set(body.inlineParts.keys))
     }
 
     static func textFormat(_ format: BodyTextFormat) -> MessageTextFormat {
@@ -404,13 +426,40 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                     AttachmentInfo(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
                                    contentID: $0.contentID, isInline: $0.isInline)
                 },
-                hasCalendarInvite: item.hasCalendarInvite)
+                hasCalendarInvite: item.hasCalendarInvite, subject: item.subject)
         }
         // Why: a draft's Gmail message is left out above; the reader shows the draft itself from its row
         return ConversationDetail(id: threadKey, subject: detail.thread.subject, messages: messages,
                                   drafts: detail.drafts.compactMap(Self.draft),
                                   userLabelIDs: detail.thread.userLabelIDs.map(\.rawValue),
+                                  snooze: snooze(detail.snooze, reminder: detail.reminder),
+                                  reminder: reminder(detail, key: threadKey),
                                   isStarred: detail.thread.isStarred, returnedByReminder: detail.thread.returnedByReminder)
+    }
+
+    /// The conversation's reminder as the picker shows it: a local reminder first, else a reminder stamp, with its
+    /// "only if no one replies" condition and Someday read from the label.
+    static func reminder(_ detail: ThreadDetail, key: ThreadKey) -> ReminderItem? {
+        if let local = detail.reminder {
+            return ReminderItem(id: local.id, thread: key, subject: detail.thread.subject, dueAt: local.dueAt,
+                                kind: local.condition == .ifNoReply ? .ifNoReply : .always)
+        }
+        guard let snooze = detail.snooze, snooze.wakeAt != nil, let name = snooze.labelName,
+              case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .reminder else { return nil }
+        return ReminderItem(id: "label.\(key.account.rawValue).\(key.gmailThreadID.rawValue).\(name)", thread: key,
+                            subject: detail.thread.subject, dueAt: label.isSomeday ? ReminderItem.someday : label.due,
+                            kind: label.condition == .ifNoReply ? .ifNoReply : .always)
+    }
+
+    /// A snooze stamp from an older build, or a stamp whose time can't be read. A reminder stamp is mapped by
+    /// `reminder(_:key:)` instead.
+    static func snooze(_ info: SnoozeInfo?, reminder: ReminderInfo?) -> SnoozeState? {
+        guard reminder == nil, let info else { return nil }
+        guard let wake = info.wakeAt else { return .wakeTimeUnknown }
+        if let name = info.labelName, case let .schedule(label) = ScheduleLabel.parse(name), label.kind == .reminder {
+            return nil
+        }
+        return .until(wake, stampCount: info.stampLabelCount)
     }
 
     static func threadKey(_ ref: ThreadRef) -> ThreadKey {
@@ -480,7 +529,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                     attachments: content.attachments.map {
                         DraftAttachmentInfo(localPath: $0.localPath, sourceAttachmentID: $0.sourceAttachmentID,
                                             filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
-                                            contentID: $0.contentID, isInline: $0.isInline)
+                                            contentID: $0.contentID, isInline: $0.isInline,
+                                            remotePartID: $0.remotePartID, remoteMessageID: $0.remoteMessageID)
                     })
     }
 
@@ -490,7 +540,8 @@ public final class MailStoreAdapter: MailDataSource, Sendable {
                      attachments: fields.attachments.map {
                          DraftAttachment(localPath: $0.localPath, sourceAttachmentID: $0.sourceAttachmentID,
                                          filename: $0.filename, mimeType: $0.mimeType, size: $0.size,
-                                         contentID: $0.contentID, isInline: $0.isInline)
+                                         contentID: $0.contentID, isInline: $0.isInline,
+                                         remotePartID: $0.remotePartID, remoteMessageID: $0.remoteMessageID)
                      })
     }
 

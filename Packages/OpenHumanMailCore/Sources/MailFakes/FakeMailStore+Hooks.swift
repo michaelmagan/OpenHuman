@@ -45,6 +45,17 @@ extension FakeMailStore {
         }
     }
 
+    /// Files one message elsewhere, as Gmail on the web can: the rest of its conversation stays where it is
+    public func setServerLabels(of message: MessageKey, add: Set<GmailLabelID> = [], remove: Set<GmailLabelID> = []) {
+        mutate { s in
+            guard let key = s.messageIndex[message],
+                  let index = s.threads[key]?.messages.firstIndex(where: { $0.summary.id == message }) else { return }
+            s.threads[key]?.messages[index].labels.subtract(remove)
+            s.threads[key]?.messages[index].labels.formUnion(add)
+            s.invalidate([key])
+        }
+    }
+
     public func labelNames(of thread: ThreadKey) -> Set<String> {
         state.withLock { s in
             guard let t = s.threads[thread], let account = s.accounts[thread.account] else { return [] }
@@ -174,6 +185,11 @@ extension FakeMailStore {
             if !keepExisting { remove.formUnion(s.snoozeLabels(key).stamps.keys) }
             s.editServerLabels(key, add: [marker, stamp], remove: remove.subtracting([stamp]))
         }
+    }
+
+    /// What `draftRemoteAttachments` returns for the draft, as if its Gmail copy held these parts.
+    public func setRemoteDraftAttachments(_ draft: DraftKey, _ parts: [RemoteDraftAttachment]) {
+        state.withLock { $0.remoteDraftAttachments[draft] = parts }
     }
 
     public func setDraftSendStamp(_ draft: DraftKey, stamp: String?) {
@@ -338,23 +354,13 @@ extension FakeMailStore {
     }
 
     public func insertAtTop(_ thread: FakeCorpus.Thread) {
+        insertAtTop([thread])
+    }
+
+    /// Adds every thread in one change, each placed by its own date.
+    public func insertAtTop(_ threads: [FakeCorpus.Thread]) {
         mutate { s in
-            let key = thread.row.id
-            var messages: [FakeMessage] = []
-            for summary in thread.allMessages {
-                messages.append(FakeMessage(summary: summary, labels: Set(thread.labels[summary.id] ?? []),
-                                            bodySpec: thread.bodySpecs[summary.id],
-                                            unsubscribe: thread.unsubscribe[summary.id],
-                                            listID: thread.listIDs[summary.id],
-                                            isFromMe: thread.fromMe.contains(summary.id)))
-                s.messageIndex[summary.id] = key
-                s.nextMessageRow = max(s.nextMessageRow, summary.id.rowID + 1)
-            }
-            s.threads[key] = FakeThread(key: key, subject: thread.detail.subject, messages: messages)
-            s.threadOrder[key.account, default: []].removeAll { $0 == key }
-            s.threadOrder[key.account, default: []].insert(key, at: 0)
-            s.nextThreadRow = max(s.nextThreadRow, key.rowID + 1)
-            s.derived.removeValue(forKey: key)
+            for thread in threads { s.insert(thread) }
         }
     }
 
@@ -362,6 +368,25 @@ extension FakeMailStore {
 }
 
 extension State {
+    mutating func insert(_ thread: FakeCorpus.Thread) {
+        let key = thread.row.id
+        var messages: [FakeMessage] = []
+        for summary in thread.allMessages {
+            messages.append(FakeMessage(summary: summary, labels: Set(thread.labels[summary.id] ?? []),
+                                        bodySpec: thread.bodySpecs[summary.id],
+                                        unsubscribe: thread.unsubscribe[summary.id],
+                                        listID: thread.listIDs[summary.id],
+                                        isFromMe: thread.fromMe.contains(summary.id)))
+            messageIndex[summary.id] = key
+            nextMessageRow = max(nextMessageRow, summary.id.rowID + 1)
+        }
+        threads[key] = FakeThread(key: key, subject: thread.detail.subject, messages: messages)
+        threadOrder[key.account, default: []].removeAll { $0 == key }
+        threadOrder[key.account, default: []].insert(key, at: 0)
+        nextThreadRow = max(nextThreadRow, key.rowID + 1)
+        derived.removeValue(forKey: key)
+    }
+
     mutating func editServerLabels(_ key: ThreadKey, add: Set<GmailLabelID>, remove: Set<GmailLabelID>) {
         guard let thread = threads[key] else { return }
         let edit = FakeOperation.Edit(add: add, remove: remove)

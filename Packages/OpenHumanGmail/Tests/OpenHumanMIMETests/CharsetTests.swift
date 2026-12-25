@@ -68,6 +68,37 @@ import Testing
         #expect(CharsetDecoder.decode(withMark, declaredCharset: "windows-1252").text == "it\u{2019}s")
     }
 
+    @Test func utf8UnderANonWesternSingleByteLabelDecodesAsUTF8() throws {
+        let polish = "Za\u{17C}\u{F3}\u{142}\u{107} g\u{119}\u{15B}l\u{105} ja\u{17A}\u{144}"
+        for label in ["iso-8859-2", "ISO-8859-2", "windows-1250", "windows-1251", "koi8-r"] {
+            let r = CharsetDecoder.decode(Data(polish.utf8), declaredCharset: label)
+            #expect(r.text == polish, "\(label): \(r)")
+            #expect(r.warning?.hasSuffix("with utf-8 bytes; used utf-8") == true, "\(label): \(r)")
+        }
+        let latin2Bytes = try #require(polish.data(using: .isoLatin2))
+        let latin2 = CharsetDecoder.decode(latin2Bytes, declaredCharset: "iso-8859-2")
+        #expect(latin2.text == polish && latin2.warning == nil, "genuine iso-8859-2 bytes keep their label: \(latin2)")
+        let russian = "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43C}\u{438}\u{440}"
+        let cp1251Bytes = try #require(russian.data(using: .windowsCP1251))
+        let cp1251 = CharsetDecoder.decode(cp1251Bytes, declaredCharset: "windows-1251")
+        #expect(cp1251.text == russian && cp1251.warning == nil, "\(cp1251)")
+        let sjis = CharsetDecoder.decode(Data("\u{65E5}\u{672C}".utf8), declaredCharset: "shift_jis")
+        #expect(sjis.warning?.contains("with utf-8 bytes") != true, "a multi-byte label is not second-guessed")
+    }
+
+    @Test func latin2CapitalsThatHappenToBeUTF8KeepTheirLabel() throws {
+        for sample in ["P\u{D3}\u{141} CENY", "G\u{118}\u{15A}", "Wyprzeda\u{17C}: P\u{D3}\u{141} CENY"] {
+            let bytes = try #require(sample.data(using: .isoLatin2))
+            let r = CharsetDecoder.decode(bytes, declaredCharset: "iso-8859-2")
+            #expect(r.text == sample && r.warning == nil, "\(sample): \(r)")
+        }
+        let russian = "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}, \u{43C}\u{438}\u{440}"
+        let r = CharsetDecoder.decode(Data(russian.utf8), declaredCharset: "iso-8859-2")
+        #expect(r.text == russian, "Cyrillic UTF-8 away from Latin letters is still read as UTF-8: \(r)")
+        let caps = "MO\u{17B}E P\u{D3}\u{141}NOC"
+        #expect(CharsetDecoder.decode(Data(caps.utf8), declaredCharset: "iso-8859-2").text == caps, "U+017B is not counted")
+    }
+
     @Test func genuineWesternBytesKeepTheirLabel() throws {
         let samples = ["It\u{2019}s \u{201C}done\u{201D} \u{2013} caf\u{E9}", "Gr\u{FC}\u{DF}e aus Z\u{FC}rich",
                        "se\u{F1}or \u{BF}qu\u{E9}?", "\u{A3}20 or \u{20AC}5", "\u{A9}2026 \u{BD} price",
@@ -96,6 +127,53 @@ import Testing
             let r = CharsetDecoder.decode(Data(bytes), declaredCharset: "windows-1252")
             #expect(r.text == expected && r.warning == nil, "cut-off, overlong, surrogate, C1 or mixed \(bytes): \(r)")
         }
+    }
+
+    @Test func latin1AndASCIILabelsDecodeAsWindows1252() {
+        let bytes: [UInt8] = [0x64, 0x6F, 0x6E, 0x92, 0x74, 0x20, 0x96, 0x20, 0x80, 0x35, 0x20, 0x93, 0x6F, 0x6B, 0x94]
+        let expected = "don\u{2019}t \u{2013} \u{20AC}5 \u{201C}ok\u{201D}"
+        for label in ["iso-8859-1", "ISO-8859-1", "latin1", "l1", "iso_8859-1:1987", "iso88591", "cp819", "csisolatin1"] {
+            let r = CharsetDecoder.decode(Data(bytes), declaredCharset: label)
+            #expect(r.text == expected && r.warning == nil, "\(label): \(r)")
+        }
+        for label in ["us-ascii", "ascii", "ANSI_X3.4-1968"] {
+            let r = CharsetDecoder.decode(Data(bytes), declaredCharset: label)
+            #expect(r.text == expected && r.warning?.hasSuffix("used windows-1252") == true, "\(label): \(r)")
+        }
+        let undefined = CharsetDecoder.decode(Data([0x81, 0x8D, 0x8F, 0x90, 0x9D]), declaredCharset: "iso-8859-1")
+        #expect(undefined.text == "\u{81}\u{8D}\u{8F}\u{90}\u{9D}" && undefined.warning == nil)
+        #expect(CharsetDecoder.normalize("Latin1") == "windows-1252")
+        #expect(CharsetDecoder.normalize("iso-8859-15") == "iso-8859-15")
+    }
+
+    @Test func otherLabelsFollowTheirWHATWGEncoding() {
+        #expect(CharsetDecoder.normalize("ISO-8859-9") == "windows-1254")
+        let turkish = CharsetDecoder.decode(Data([0xFD, 0x92, 0xF0]), declaredCharset: "iso-8859-9")
+        #expect(turkish.text == "\u{131}\u{2019}\u{11F}" && turkish.warning == nil, "\(turkish)")
+        #expect(CharsetDecoder.normalize("ks_c_5601-1987") == "euc-kr")
+        #expect(CharsetDecoder.normalize("GBK") == "gb18030")
+        #if canImport(Darwin)
+        #expect(CharsetDecoder.decode(Data([0xFD, 0x81]), declaredCharset: "iso-8859-9").text == "\u{131}\u{81}")
+        for label in ["ks_c_5601-1987", "euc-kr"] {
+            #expect(CharsetDecoder.decode(Data([0x8C, 0x63]), declaredCharset: label) == ("\u{B620}", nil), "\(label)")
+        }
+        #expect(CharsetDecoder.decode(Data([0xA1, 0x85]), declaredCharset: "tis-620").text == "\u{E01}\u{2026}")
+        #endif
+    }
+
+    @Test func aStrayByteInUTF8CostsOnlyThatByte() {
+        let stray = Data("It\u{2019}s ready".utf8) + Data([0xA0]) + Data(" \u{2014} caf\u{E9}".utf8)
+        for label: String? in ["utf-8", "UTF8", nil, "us-ascii", "x-made-up"] {
+            let r = CharsetDecoder.decode(stray, declaredCharset: label)
+            #expect(r.text == "It\u{2019}s ready\u{FFFD} \u{2014} caf\u{E9}", "\(String(describing: label)): \(r)")
+            #expect(r.warning?.hasSuffix("invalid utf-8 bytes replaced") == true, "\(String(describing: label)): \(r)")
+        }
+        let withMark = Data([0xEF, 0xBB, 0xBF, 0xC3, 0xA9, 0xFF])
+        #expect(CharsetDecoder.decode(withMark, declaredCharset: "utf-8").text == "\u{E9}\u{FFFD}")
+        let cutOff = CharsetDecoder.decode(Data([0xC3, 0xA9, 0x61, 0xE2, 0x82]), declaredCharset: "utf-8")
+        #expect(cutOff.text == "\u{E9}a\u{FFFD}")
+        let western = CharsetDecoder.decode(Data([0x64, 0xE9, 0x6A, 0xE0, 0x20, 0x92]), declaredCharset: "utf-8")
+        #expect(western.text == "d\u{E9}j\u{E0} \u{2019}" && western.warning?.hasSuffix("used windows-1252") == true)
     }
 
     @Test func encodedWordsUnderAWesternLabelOrSplitAcrossWords() {

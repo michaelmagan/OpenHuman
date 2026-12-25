@@ -10,8 +10,7 @@ import Testing
 @Suite struct SidebarSettingsTests {
     private static let account = Account(id: AccountID(1), email: "me@work.example", displayName: nil, alias: nil,
                                          health: .active)
-    private static let everyFolder: [MailLocation] = [.system(.inbox), .system(.starred), .system(.snoozed),
-                                                      .system(.reminders), .system(.waiting), .system(.scheduled),
+    private static let everyFolder: [MailLocation] = [.system(.inbox), .system(.starred), .system(.reminders), .system(.waiting), .system(.scheduled),
                                                       .system(.drafts), .system(.sent), .system(.done),
                                                       .system(.allMail), .system(.spam), .system(.trash)]
 
@@ -47,7 +46,16 @@ import Testing
         #expect(state.sidebarItems.map(\.location) == Self.everyFolder.filter { $0 != .system(.allMail) })
         #expect(state.sidebarItems.first?.title == "Inbox")
         #expect(SidebarFolder.visibleFolders(hidden: ["allMail"], current: nil).map(\.token)
-            == ["starred", "snoozed", "reminders", "waiting", "scheduled", "muted", "drafts", "sent", "done", "spam", "trash"])
+            == ["starred", "reminders", "waiting", "scheduled", "muted", "drafts", "sent", "done", "spam", "trash"])
+    }
+
+    @Test func remindersStaysHiddenOnlyIfSnoozedAndRemindersBothWere() {
+        #expect(SidebarFolder.hiddenTokens(["snoozed"]).isEmpty, "Snoozed is part of Reminders now")
+        #expect(SidebarFolder.hiddenTokens(["reminders"]).isEmpty, "the snoozes in it stay in sight")
+        #expect(SidebarFolder.hiddenTokens(["reminders", "snoozed", "spam"]) == ["reminders", "spam"])
+        #expect(SidebarFolder.hiddenList([], setting: "reminders", hidden: true) == ["reminders", "snoozed"])
+        #expect(SidebarFolder.hiddenList(["reminders", "snoozed", "spam"], setting: "reminders", hidden: false) == ["spam"])
+        #expect(SidebarFolder.folder(for: .system(.snoozed), mutedLabel: nil)?.token == "reminders")
     }
 
     @Test func aHiddenFolderStaysWhileItIsTheCurrentPlace() {
@@ -174,16 +182,15 @@ import Testing
     @Test func theSidebarPageListsEveryHideableFolderInSidebarOrder() {
         let rows = SidebarSettingsModel.folderRows(descriptor: ActionCatalog.descriptor)
         #expect(rows.map(\.folder) == SidebarFolder.all)
-        #expect(rows.map(\.id) == ["starred", "snoozed", "reminders", "waiting", "scheduled", "muted", "drafts", "sent",
-                                   "done", "allMail", "spam", "trash"])
-        #expect(rows.map(\.folder.title) == ["Starred", "Snoozed", "Reminders", "Waiting", "Scheduled", "Muted", "Drafts",
-                                             "Sent", "Done", "All mail", "Spam", "Trash"])
-        #expect(rows.map(\.route) == ["G S", "G Z", "G H", "G W", "G Y", "G M", "G D", "G T", "G E", "G A", "in:spam",
-                                      "in:trash"])
-        let allMail = rows[9]
-        #expect(allMail.keycaps == ["G", "A"] && rows[10].keycaps.isEmpty)
+        #expect(rows.map(\.id) == ["starred", "reminders", "waiting", "scheduled", "muted", "drafts", "sent", "done",
+                                   "allMail", "spam", "trash"])
+        #expect(rows.map(\.folder.title) == ["Starred", "Reminders", "Waiting", "Scheduled", "Muted", "Drafts", "Sent",
+                                             "Done", "All mail", "Spam", "Trash"])
+        #expect(rows.map(\.route) == ["G S", "G H", "G W", "G Y", "G M", "G D", "G T", "G E", "G A", "in:spam", "in:trash"])
+        let allMail = rows[8]
+        #expect(allMail.keycaps == ["G", "A"] && rows[9].keycaps.isEmpty)
         #expect(allMail.spokenHint == "Off hides All mail from the sidebar. G A still opens it.")
-        #expect(rows[10].spokenHint == "Off hides Spam from the sidebar. Searching in:spam still finds it.")
+        #expect(rows[9].spokenHint == "Off hides Spam from the sidebar. Searching in:spam still finds it.")
         let page = SettingsShellModel(environment: SettingsFixture().env).pages.first { $0.id == "sidebar" }
         #expect(page?.title == "Sidebar" && page?.symbol == "sidebar.left" && page?.builtIn == .sidebar)
     }

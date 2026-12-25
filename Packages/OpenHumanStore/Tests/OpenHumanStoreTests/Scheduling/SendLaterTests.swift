@@ -114,6 +114,32 @@ import Testing
         #expect(throws: StoreError.self) { try f.store.send(other, undoWindow: .zero, origin: .scheduler) }
     }
 
+    @Test func theSchedulersCheckedSendNeedsTheDraftStillDueAtTheTimeItRead() throws {
+        let f = try MutationFixture()
+        let id = try scheduled(f)
+        #expect(throws: StoreError.self, "not due yet by the scheduler's clock") {
+            try f.store.sendScheduled(id, dueAt: nine, now: nine.addingTimeInterval(-1))
+        }
+        try schedule(f, id, at: ten)
+        try f.drain()
+        #expect(try f.draftRow(id)["state"] as String == "scheduled")
+        #expect(throws: StoreError.self, "rescheduled since the read: the old time never sends") {
+            try f.store.sendScheduled(id, dueAt: nine, now: ten)
+        }
+        #expect(try f.draftRow(id)["state"] as String == "scheduled")
+
+        try f.store.cancelScheduledSend(id)
+        try f.drain()
+        #expect(throws: StoreError.self, "cancelled since the read") {
+            try f.store.sendScheduled(id, dueAt: ten, now: ten)
+        }
+        try schedule(f, id, at: ten)
+        try f.drain()
+        let receipt = try f.store.sendScheduled(id, dueAt: ten, now: ten)
+        #expect(try f.op(receipt.sendOperationID).origin == .scheduler)
+        #expect(try f.draftRow(id)["state"] as String == "sending")
+    }
+
     @Test func aScheduledAgentDraftThatLostItsReviewIsRefusedByTheStoreToo() throws {
         let f = try MutationFixture()
         let id = try scheduled(f, origin: .agent, review: .approved)
@@ -177,5 +203,69 @@ import Testing
         #expect(try f.store.cancelSend(receipt))
         #expect(try f.draftRow(id)["state"] as String == "editing" && header(f, id) == nil)
         #expect(try f.ops([.pending]).map(\.kind) == [.upsertDraft])
+    }
+
+    // The send leaves the schedule alone, so its checks for a Gmail draft gone or changed elsewhere still run; the
+    // cancel (Undo) takes it off, so the draft does not go back to `scheduled` and send on its old time
+    @Test func anUndoneAppSendOfAScheduledDraftIsAPlainDraft() throws {
+        let f = try MutationFixture()
+        let id = try scheduled(f)
+        let version = try f.draftRow(id)["local_version"] as Int
+        let receipt = try f.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil, "a clean scheduled draft is sent as Gmail has it")
+        let sending = try f.draftRow(id)
+        #expect(sending["state"] as String == "sending" && sending["send_at"] as Int64? == epochMillis(nine))
+        #expect(sending["local_version"] as Int == version)
+        #expect(try header(f, id) != nil)
+
+        #expect(try f.store.cancelSend(receipt))
+        let undone = try f.draftRow(id)
+        #expect(undone["state"] as String == "editing" && undone["send_at"] as Int64? == nil)
+        #expect(undone["last_error"] as String? == nil)
+        #expect(try header(f, id) == nil)
+        #expect(try f.store.dueItems(account: f.account, now: ten).scheduledSendsDue.isEmpty,
+                "the time it had is past, and nothing schedules it again")
+        #expect(try f.threadRow("t1")["scheduled_send_at"] as Int64? == nil)
+        #expect(try f.ops([.pending]).map(\.kind) == [.upsertDraft], "the upload clears the send time in Gmail")
+    }
+
+    @Test func anInterruptedAppSendOfAScheduledDraftIsAPlainDraftThatSaysSo() throws {
+        let f = try MutationFixture()
+        let id = try scheduled(f)
+        let receipt = try f.store.send(id, undoWindow: .seconds(10), origin: .app)
+        try f.store.write { db in
+            try db.execute(sql: "UPDATE pending_operations SET not_before = not_before - 7200000 WHERE op_id = ?",
+                           arguments: [receipt.sendOperationID.rawValue])
+        }
+        #expect(try f.store.cancelSend(receipt))
+        let row = try f.draftRow(id)
+        #expect(row["state"] as String == "editing" && row["send_at"] as Int64? == nil)
+        #expect(row["last_error"] as String? == "send was interrupted")
+        #expect(try header(f, id) == nil)
+        #expect(try f.store.dueItems(account: f.account, now: ten).scheduledSendsDue.isEmpty)
+        #expect(try f.ops([.pending]).map(\.kind) == [.upsertDraft])
+    }
+
+    @Test func anUndoneAppSendOfAFlaggedScheduledDraftAlsoDropsTheSchedule() throws {
+        let f = try MutationFixture()
+        let id = try scheduled(f)
+        try f.store.markScheduledSendNeedsAttention(id, reason: "missed")
+        let receipt = try f.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(try f.store.cancelSend(receipt))
+        let row = try f.draftRow(id)
+        #expect(row["state"] as String == "editing" && row["send_at"] as Int64? == nil)
+        #expect(row["last_error"] as String? == nil)
+        #expect(try header(f, id) == nil)
+        #expect(try f.store.dueItems(account: f.account, now: ten).scheduledSendsDue.isEmpty)
+    }
+
+    @Test func theAppsSendOfAPlainDraftChangesNothingButItsState() throws {
+        let f = try MutationFixture()
+        _ = try f.seed(1)
+        let id = try f.syncedDraft(replyTo: "m1")
+        let version = try f.draftRow(id)["local_version"] as Int
+        let receipt = try f.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil)
+        #expect(try f.draftRow(id)["local_version"] as Int == version)
     }
 }

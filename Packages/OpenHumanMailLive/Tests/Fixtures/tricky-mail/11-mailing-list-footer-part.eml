@@ -1,0 +1,34 @@
+From: Alice Example <alice@example.com>
+To: dev@lists.example.org
+Subject: [dev] Meeting notes
+Date: Tue, 01 Dec 2026 09:11:00 +0000
+Message-ID: <corpus-11@example.com>
+MIME-Version: 1.0
+List-Id: <dev.lists.example.org>
+List-Unsubscribe: <https://lists.example.org/unsubscribe/dev>
+Content-Type: multipart/mixed; boundary="===============0000000000000000011=="
+
+--===============0000000000000000011==
+Content-Type: multipart/alternative; boundary="inner11"
+
+--inner11
+Content-Type: text/plain; charset=us-ascii
+
+Meeting notes are posted in the wiki.
+--inner11
+Content-Type: text/html; charset=us-ascii
+
+<p>Meeting notes are posted in the <a href="https://wiki.example.org/notes">wiki</a>.</p>
+--inner11--
+
+--===============0000000000000000011==
+Content-Type: text/plain; charset="us-ascii"
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+Content-Disposition: inline
+
+_______________________________________________
+dev mailing list -- dev@lists.example.org
+To unsubscribe send an email to dev-leave@lists.example.org
+
+--===============0000000000000000011==--

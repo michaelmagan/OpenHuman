@@ -28,6 +28,8 @@ public struct ParsedMessage: Sendable, Hashable {
     public var calendarParts: [String]
     public var warnings: [String]
     public var textFormat: TextPartFormat = .fixed
+    // Text or HTML parts Gmail sent by attachment ID alone; each is listed in `attachments` until its bytes are read
+    public var pendingBodyParts: [PendingBodyPart] = []
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -50,7 +52,8 @@ public struct ParsedMessage: Sendable, Hashable {
         attachments: [ParsedAttachment],
         calendarParts: [String],
         warnings: [String],
-        textFormat: TextPartFormat = .fixed
+        textFormat: TextPartFormat = .fixed,
+        pendingBodyParts: [PendingBodyPart] = []
     ) {
         self.headers = headers
         self.subject = subject
@@ -72,6 +75,32 @@ public struct ParsedMessage: Sendable, Hashable {
         self.calendarParts = calendarParts
         self.warnings = warnings
         self.textFormat = textFormat
+        self.pendingBodyParts = pendingBodyParts
+    }
+    // end generated-init
+}
+
+// A text or HTML body part whose content Gmail left out of the message, giving only an ID for attachments.get
+public struct PendingBodyPart: Sendable, Hashable {
+    public var partID: String
+    public var attachmentID: String
+    public var mimeType: String
+    public var size: Int?
+    public var charset: String?
+
+    // generated-init: Tools/ci/gen-public-inits.py
+    public init(
+        partID: String,
+        attachmentID: String,
+        mimeType: String,
+        size: Int? = nil,
+        charset: String? = nil
+    ) {
+        self.partID = partID
+        self.attachmentID = attachmentID
+        self.mimeType = mimeType
+        self.size = size
+        self.charset = charset
     }
     // end generated-init
 }
@@ -264,6 +293,9 @@ public struct ReplyContext: Sendable, Hashable {
     public var subject: String; public var from: EmailAddress?; public var to: [EmailAddress]; public var cc: [EmailAddress]
     public var replyTo: [EmailAddress]; public var date: Date; public var htmlBody: String?; public var textBody: String?
     public var gmailThreadID: String
+    // The Content-IDs of the parts a forward carries. A forward quotes a cid: picture with no such part as its alt
+    // text; nil keeps every cid: reference
+    public var inlineContentIDs: Set<String>?
 
     // generated-init: Tools/ci/gen-public-inits.py
     public init(
@@ -278,7 +310,8 @@ public struct ReplyContext: Sendable, Hashable {
         date: Date,
         htmlBody: String? = nil,
         textBody: String? = nil,
-        gmailThreadID: String
+        gmailThreadID: String,
+        inlineContentIDs: Set<String>? = nil
     ) {
         self.messageID = messageID
         self.references = references
@@ -292,6 +325,7 @@ public struct ReplyContext: Sendable, Hashable {
         self.htmlBody = htmlBody
         self.textBody = textBody
         self.gmailThreadID = gmailThreadID
+        self.inlineContentIDs = inlineContentIDs
     }
     // end generated-init
 }

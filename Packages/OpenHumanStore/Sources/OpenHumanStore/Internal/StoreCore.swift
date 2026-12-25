@@ -242,11 +242,32 @@ public final class MailStore: Sendable {
             guard try db.tableExists("grdb_migrations") else { return [] }
             return try migrator.appliedIdentifiers(db)
         }
-        if !applied.isSubset(of: Set(migrator.migrations)) { return }
+        // Only a migrator that knows a version repairs it (tests open files with older migrators)
+        let known = Set(migrator.migrations)
+        guard applied.isSubset(of: known) else {
+            try pool.write { db in
+                if try SchemaRepair.addMissingColumns(db, known: known) { try SchemaRepair.markRepaired(db) }
+            }
+            return
+        }
+        // A store that recorded another build's v4 to v6 differs from what this migrator builds for those identifiers
+        let legacy = try pool.read { try SchemaRepair.isPending($0, known: known, applied: applied) }
+        var migrator = migrator
         #if DEBUG
-        try backUpAndEraseIfSchemaChanged(pool, migrator: migrator)
+        // Why: a legacy or repaired file holds the same columns as a fresh one in another order, which GRDB's schema
+        // comparison reports as a change; that is a repair to make or already made, never a schema change to erase for
+        if try legacy || pool.read(SchemaRepair.wasRepaired) {
+            migrator.eraseDatabaseOnSchemaChange = false
+        } else {
+            try backUpAndEraseIfSchemaChanged(pool, migrator: migrator)
+        }
         #endif
         try migrator.migrate(pool)
+        try pool.write { db in
+            let added = try SchemaRepair.addMissingColumns(db, known: known)
+            if legacy || added { try SchemaRepair.markRepaired(db) }
+        }
+        if known.contains("v6") { try pool.writeWithoutTransaction { try SchemaV6.repair($0) } }
     }
 
     public static func schemaChangeWouldErase(_ location: StoreLocation) -> Bool {
@@ -266,6 +287,8 @@ public final class MailStore: Sendable {
             guard try db.tableExists("grdb_migrations") else { return false }
             let applied = try migrator.appliedIdentifiers(db)
             guard applied.isSubset(of: Set(migrator.migrations)) else { return false }
+            if try SchemaRepair.isPending(db, known: Set(migrator.migrations), applied: applied) { return false }
+            if try SchemaRepair.wasRepaired(db) { return false }
             return try migrator.hasSchemaChanges(db)
         }
         return answer ?? false
@@ -322,11 +345,22 @@ public final class MailStore: Sendable {
         migrator.registerMigration("v4") { db in
             try db.execute(sql: SchemaV4.sql)
         }
+        // v4 to v8 are numbered in the order they landed. The iPhone branch first registered its own "v4" (queue
+        // rebuild), "v5" (sync ids) and "v6" (default splits); they are now v6 to v8.
+        // Why: GRDB records only identifiers, so a store that ran the old v4 to v6 skips the drafts columns of v4 and v5
+        // and the new v6, and runs v7 and v8 again. v6 to v8 therefore check before they act, and `SchemaRepair` restores
+        // the skipped columns and queue kinds after every migrate
         migrator.registerMigration("v5") { db in
-            try SchemaV5.migrate(db)
+            try db.execute(sql: SchemaV5.sql)
         }
         migrator.registerMigration("v6") { db in
             try SchemaV6.migrate(db)
+        }
+        migrator.registerMigration("v7") { db in
+            try SchemaV7.migrate(db)
+        }
+        migrator.registerMigration("v8") { db in
+            try SchemaV8.migrate(db)
         }
         return migrator
     }

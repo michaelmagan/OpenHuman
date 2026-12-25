@@ -69,6 +69,8 @@ public protocol MailReading: Sendable {
     func splits(account: AccountID) throws -> [SplitItem]
 
     func threadPage(view: MailboxView, after: ThreadCursor?, limit: Int) throws -> ThreadPage
+    /// Every conversation in `view` in list order, up to `limit`: references only, for a check of the whole place.
+    func threadRefs(view: MailboxView, limit: Int) throws -> [ThreadRef]
     func thread(_ ref: ThreadRef) throws -> ThreadListItem?
     func thread(account: AccountID, gmailThreadID: GmailThreadID) throws -> ThreadRef?
 
@@ -91,6 +93,9 @@ public protocol MailReading: Sendable {
     func operations(account: AccountID?, statuses: Set<OperationStatus>, limit: Int) throws -> [OperationItem]
     func operation(_ id: OperationID) throws -> OperationItem?
     func syncLog(account: AccountID, limit: Int) throws -> [SyncLogEntry]
+    // Messages and threads Gmail keeps failing to return, and those sync gave up on
+    func syncFailedItems(account: AccountID) throws -> [SyncFailedItem]
+    func syncRetiredItems(account: AccountID) throws -> [SyncFailedItem]
 
     func superhumanReminderEmails(account: AccountID, limit: Int) throws -> [SuperhumanReminderEmailItem]
 }

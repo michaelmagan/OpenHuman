@@ -75,7 +75,6 @@ enum ReaderToolbarCatalog {
             guard let presenter else { return 0 }
             var bits: UInt8 = 0
             if presenter.canPresent(.labelPicker) { bits |= 1 << 0 }
-            if presenter.canPresent(.snoozePicker) { bits |= 1 << 1 }
             if presenter.canPresent(.remindPicker) { bits |= 1 << 2 }
             if presenter.canPresent(.openURL) { bits |= 1 << 3 }
             if presenter.canPresent(.compose) { bits |= 1 << 4 }

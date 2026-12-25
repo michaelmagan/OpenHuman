@@ -148,8 +148,9 @@ struct MutationFixture {
     }
 }
 
-let snooze9 = "OpenHuman/Snoozed/20261012T0900Z"
-let snooze10 = "OpenHuman/Snoozed/20261012T1000Z"
+let snooze9 = "OpenHuman/Reminder/20261012T0900Z"
+let snooze10 = "OpenHuman/Reminder/20261012T1000Z"
+let legacySnooze9 = "OpenHuman/Snoozed/20261012T0900Z"
 let nine = Date(timeIntervalSince1970: 1_791_795_600)
 let ten = nine.addingTimeInterval(3600)
 

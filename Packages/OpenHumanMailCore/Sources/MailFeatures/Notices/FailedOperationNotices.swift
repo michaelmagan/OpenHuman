@@ -5,6 +5,7 @@ import MailModel
 public final class FailedOperationNotices {
     private weak var environment: AppEnvironment?
     private var said: Set<FailedOperationInfo.ID> = []
+    private var shown: [FailedOperationInfo.ID: Toast.ID] = [:]
 
     public init(environment: AppEnvironment) {
         self.environment = environment
@@ -20,29 +21,36 @@ public final class FailedOperationNotices {
         } catch {}
     }
 
+    // Why: a failure can go without its notice being answered (a retry of another failure took it in, or another
+    // window retried or dismissed it); its notice closes then, so it never offers a Retry that cannot run
     func present(_ failures: [FailedOperationInfo]) {
+        let current = Set(failures.map(\.id))
+        for (id, toast) in shown where !current.contains(id) {
+            shown[id] = nil
+            environment?.notices.dismiss(toast)
+        }
         for failure in failures.sorted(by: { ($0.failedAt, $0.id) < ($1.failedAt, $1.id) }) where !said.contains(failure.id) {
             said.insert(failure.id)
-            post(failure)
+            shown[failure.id] = post(failure)
         }
     }
 
-    private func post(_ failure: FailedOperationInfo) {
-        guard let notices = environment?.notices else { return }
+    private func post(_ failure: FailedOperationInfo) -> Toast.ID? {
+        guard let notices = environment?.notices else { return nil }
         let dismiss = NoticeCenter.Choice(String(localized: "Dismiss")) { [weak self] in await self?.dismiss(failure) }
         guard let command = Self.command(for: failure) else {
-            notices.post(Self.message(for: failure), style: .error, actionTitle: String(localized: "Dismiss"),
-                         duration: nil) { [weak self] in await self?.dismiss(failure) }
-            return
+            return notices.post(Self.message(for: failure), style: .error, actionTitle: String(localized: "Dismiss"),
+                                duration: nil) { [weak self] in await self?.dismiss(failure) }
         }
         let retry = NoticeCenter.Choice(String(localized: "Retry")) { [weak self] in await self?.retry(failure, command) }
-        notices.postChoice(Self.message(for: failure), retry, dismiss, style: .error, duration: nil)
+        return notices.postChoice(Self.message(for: failure), retry, dismiss, style: .error, duration: nil)
     }
 
+    // Why: the retry runs on the messages the failed change held, not on the conversations named in the notice, so a
+    // reply that arrived since is left alone. Clearing the failure is part of the same store write
     private func retry(_ failure: FailedOperationInfo, _ command: MailCommand) async {
         guard let environment else { return }
-        await environment.actions.threadActions?.retry(command)
-        await dismiss(failure)
+        await environment.actions.threadActions?.retry(failure, as: command)
     }
 
     private func dismiss(_ failure: FailedOperationInfo) async {

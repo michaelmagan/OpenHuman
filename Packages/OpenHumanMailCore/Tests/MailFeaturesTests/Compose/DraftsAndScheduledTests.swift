@@ -272,27 +272,137 @@ import Testing
         #expect(f.env.actions.contains(.openDraft), "opening a draft is the composer's own (core)")
     }
 
-    @Test func aReplysReminderIsSetWhenItIsScheduled() async throws {
-        let f = ComposeFixture()
+    private func reminder(_ f: ComposeFixture, _ thread: ThreadKey) async -> ReminderItem? {
+        do {
+            for try await items in f.store.reminders(ComposeFixture.work) { return items.first { $0.thread == thread } }
+        } catch {}
+        return nil
+    }
+
+    private func pendingReminders(_ f: ComposeFixture) async -> [PendingSendReminder] {
+        (try? await f.store.get(ComposeSettings.pendingSendReminders)) ?? []
+    }
+
+    private func scheduleReplyWithReminder(_ f: ComposeFixture, at: Date) async throws -> (ThreadKey, DraftKey, ReminderItem?) {
         await f.loaded()
         let thread = try #require(f.router.list?.cursor)
+        let before = await reminder(f, thread)
         #expect(await f.run(.reply))
         let session = try #require(f.compose.windowSession)
         await session.settle()
         session.updateBody(doc("Later, with a nudge"))
         #expect(f.compose.remind(from: session))
         #expect(try #require(f.timePicker).chooseNumber(1))
-        #expect(session.pendingReminder != nil)
-        await f.compose.schedule(session, at: fixedNow.addingTimeInterval(7_200))
+        #expect(session.pendingReminder?.kind == .ifNoReply)
+        await f.compose.schedule(session, at: at)
         #expect(f.recorder.calls.contains("scheduleSend"))
-        await soon { f.toasts.contains { $0.hasPrefix("Reminder set for") } }
-        var reminder: ReminderItem?
-        do {
-            for try await items in f.store.reminders(ComposeFixture.work) {
-                reminder = items.first { $0.thread == thread }
-                break
-            }
-        } catch {}
-        #expect(reminder?.kind == .ifNoReply)
+        let draft = try #require(session.draftKey)
+        await eventuallyAsync { await pendingReminders(f).contains { $0.draft == draft && $0.sendAt == at } }
+        return (thread, draft, before)
+    }
+
+    @Test func aReplysReminderStartsOnlyWhenItsScheduledSendGoesOut() async throws {
+        let f = ComposeFixture()
+        let at = fixedNow.addingTimeInterval(7_200)
+        let (thread, draft, before) = try await scheduleReplyWithReminder(f, at: at)
+        #expect(await reminder(f, thread) == before, "nothing is set while the message waits to go out")
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Reminder set for") })
+
+        f.store.deliverMessage(account: ComposeFixture.work, to: thread,
+                               from: EmailAddress(name: "Some One", email: "someone@else.example"), unread: false,
+                               at: fixedNow.addingTimeInterval(1_800))
+        #expect(f.store.runSchedulers(now: at).sent.contains(draft))
+        await eventuallyAsync { let now = await reminder(f, thread); return now?.kind == .ifNoReply && now != before }
+        await eventuallyAsync { await pendingReminders(f).isEmpty }
+        let set = try #require(await reminder(f, thread))
+        #expect(set.dueAt >= at.addingTimeInterval(60), "never due before the send: \(set.dueAt)")
+
+        let report = f.store.runSchedulers(now: set.dueAt.addingTimeInterval(60))
+        #expect(report.firedReminders.contains(set.id), "a message that came before the send is not a reply to it")
+        #expect(!report.satisfiedReminders.contains(set.id))
+    }
+
+    @Test func undoingTheScheduleDropsItsReminder() async throws {
+        let f = ComposeFixture()
+        let at = fixedNow.addingTimeInterval(7_200)
+        let (thread, draft, before) = try await scheduleReplyWithReminder(f, at: at)
+        #expect(await f.run(.undo))
+        #expect(await f.draftRow(draft)?.status == .editing)
+        await eventuallyAsync { await pendingReminders(f).isEmpty }
+        #expect(await reminder(f, thread) == before)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Reminder set for") })
+    }
+
+    // Gone from Gmail elsewhere: the store marks it discarded, but another device or Gmail may have sent it
+    @Test func aScheduledReplyThatLeftGmailElsewhereKeepsItsReminder() async throws {
+        let f = ComposeFixture()
+        let at = fixedNow.addingTimeInterval(7_200)
+        let (thread, draft, before) = try await scheduleReplyWithReminder(f, at: at)
+        let ended = f.compose.endedSendReminderFollowers
+        try await f.store.discardDraft(draft)
+        let outcome = try await f.store.draftOutcome(draft)
+        #expect(outcome == .discarded)
+        await soon { f.compose.endedSendReminderFollowers > ended }
+        await f.compose.settle()
+
+        await eventuallyAsync { let now = await reminder(f, thread); return now?.kind == .ifNoReply && now != before }
+        #expect(await pendingReminders(f).isEmpty)
+    }
+
+    // Deleted on this Mac: the follower sees the row go and drops the reminder itself
+    @Test func aScheduledReplyDeletedHereDropsItsReminder() async throws {
+        let f = ComposeFixture()
+        let at = fixedNow.addingTimeInterval(7_200)
+        let (thread, draft, before) = try await scheduleReplyWithReminder(f, at: at)
+        let ended = f.compose.endedSendReminderFollowers
+        f.compose.discardedHere.insert(draft)
+        try await f.store.discardDraft(draft)
+        await soon { f.compose.endedSendReminderFollowers > ended }
+        await f.compose.settle()
+
+        let after = await reminder(f, thread)
+        #expect(after == before, "no reminder for a message that was never sent")
+        #expect(await pendingReminders(f).isEmpty)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Sent.") })
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Reminder set for") })
+        let report = f.store.runSchedulers(now: at.addingTimeInterval(86_400 * 4))
+        #expect(!report.sent.contains(draft), "the deleted message never goes out")
+    }
+
+    @Test func deletingAScheduledNewMessageWithAReminderNeverReportsItSent() async throws {
+        let f = ComposeFixture()
+        await f.loaded()
+        #expect(await f.run(.compose))
+        let session = try #require(f.compose.windowSession)
+        await session.settle()
+        session.to.text = "dana@acme.example,"
+        session.subject = "Plan"
+        session.updateBody(doc("Later, with a nudge"))
+        #expect(f.compose.remind(from: session))
+        let picker = try #require(f.timePicker)
+        #expect(picker.chooseNumber(1))
+        #expect(session.pendingReminder?.kind == .ifNoReply)
+        let at = fixedNow.addingTimeInterval(7_200)
+        await f.compose.schedule(session, at: at)
+        let draft = try #require(session.draftKey)
+        await eventuallyAsync { await pendingReminders(f).contains { $0.draft == draft } }
+        let ended = f.compose.endedSendReminderFollowers
+
+        let reopening = await f.compose.openDraft(draft).value
+        let reopened = try #require(reopening)
+        await reopened.settle()
+        #expect(reopened.draftStatus == .scheduled)
+        _ = f.compose.discard(reopened)
+        f.discardGate.release()
+        await soon { f.recorder.calls.contains("discardDraft") }
+        await f.compose.settle()
+        let row = await f.draftRow(draft)
+        #expect(row == nil)
+        await soon { f.compose.endedSendReminderFollowers > ended }
+        await f.compose.settle()
+
+        #expect(await pendingReminders(f).isEmpty)
+        #expect(!f.postedToasts.contains { $0.hasPrefix("Sent.") }, "a deleted message is never reported sent")
+        #expect(f.store.sentMessages.isEmpty)
     }
 }

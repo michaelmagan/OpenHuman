@@ -34,7 +34,7 @@ private final class RecordingEngine: MailEngineWriting {
         record("deleteLabel"); return LabelEditReceipt(receipt: Self.receipt, name: "", affectedThreads: 0)
     }
     func newDraft(account: AccountID, mode: ComposeMode, replyTo: GmailMessageID?, origin: DraftOrigin,
-                  initial: DraftContent?) async throws -> NewDraft {
+                  initial: DraftContent?, carriesQuote: Bool) async throws -> NewDraft {
         record("newDraft"); return NewDraft(id: DraftID("d1"), version: 1)
     }
     func saveDraft(_ id: DraftID, content: DraftContent, expectedVersion: Int?) async throws -> Int { record("saveDraft"); return 2 }
@@ -54,6 +54,7 @@ private final class RecordingEngine: MailEngineWriting {
     func fetchThread(account: AccountID, gmailThreadID: GmailThreadID) async throws -> ThreadRef? {
         record("fetchThread"); return nil
     }
+    func draftRemoteAttachments(_ id: DraftID) async throws -> [RemoteDraftPart] { record("draftRemoteAttachments"); return [] }
     func upsertSnippet(_ snippet: SnippetItem) async throws -> SnippetItem { record("upsertSnippet"); return snippet }
     func deleteSnippet(id: String) async throws { record("deleteSnippet") }
     func recordSnippetUse(id: String) async throws { record("recordSnippetUse") }
@@ -72,6 +73,9 @@ private final class RecordingEngine: MailEngineWriting {
     func deleteSplit(_ id: SplitID) async throws { record("deleteSplit") }
     func reorderSplits(account: AccountID, _ ids: [SplitID]) async throws { record("reorderSplits") }
     func dismissFailedOperation(_ id: OperationID) async throws { record("dismissFailedOperation") }
+    func retryFailedOperation(_ id: OperationID) async throws -> ActionReceipt {
+        record("retryFailedOperation"); return Self.receipt
+    }
 }
 
 private let account = AccountID(1)
@@ -98,6 +102,7 @@ private let portCalls: [(name: String, call: @Sendable (any MailCommanding) asyn
     ("scheduleSend", { try await $0.scheduleSend(draft, at: Date().addingTimeInterval(3_600)) }),
     ("cancelScheduledSend", { try await $0.cancelScheduledSend(draft) }),
     ("fetchDraftNow", { _ = try await $0.fetchDraftNow(account, gmailDraftID: GmailDraftID("r1")) }),
+    ("draftRemoteAttachments", { _ = try await $0.draftRemoteAttachments(draft) }),
     ("fetchThreadNow", { _ = try await $0.fetchThreadNow(account, gmailThreadID: GmailThreadID("t1")) }),
     ("createLabel", { _ = try await $0.createLabel(account, name: "Synthetic", applyTo: [thread]) }),
     ("upsertSnippet", { _ = try await $0.upsertSnippet(SnippetInfo(name: "x", bodyHTML: "<p>x</p>")) }),
@@ -110,6 +115,7 @@ private let portCalls: [(name: String, call: @Sendable (any MailCommanding) asyn
     ("deleteSplit", { try await $0.deleteSplit(account, SplitKey("s1")) }),
     ("reorderSplits", { try await $0.reorderSplits(account, [SplitKey("s1")]) }),
     ("dismissFailedOperation", { try await $0.dismissFailedOperation(1) }),
+    ("retryFailedOperation", { _ = try await $0.retryFailedOperation(1) }),
 ]
 
 private func outcome(_ call: @Sendable (any MailCommanding) async throws -> Void,
@@ -463,9 +469,9 @@ private enum RepoSources {
     let gmailWrites = #"\b(api|client|gmail|session\.api)\s*\.\s*(batchModifyMessages|modifyMessage|modifyThread|trashThread|untrashThread|trashMessage|untrashMessage|sendMessage|createDraft|updateDraft|deleteDraft|sendDraft|insertMessage|createLabel)\("#
     #expect(AppSources.files(sources, matching: gmailWrites).isEmpty)
 
-    let engineWrites = #"engine(\(\))?\s*\.\s*(perform|undo|newDraft|saveDraft|flushDraft|discardDrafts|discardDraft|setReviewState|send|sendNow|scheduleSend|cancelScheduledSend|cancelSend|createLabel|createAgentDraft|updateAgentDraft|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|resolveDraftConflict|dismissFailedOperation)\("#
+    let engineWrites = #"engine(\(\))?\s*\.\s*(perform|undo|newDraft|saveDraft|flushDraft|discardDrafts|discardDraft|setReviewState|send|sendNow|scheduleSend|cancelScheduledSend|cancelSend|createLabel|createAgentDraft|updateAgentDraft|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|resolveDraftConflict|dismissFailedOperation|retryFailedOperation)\("#
     #expect(AppSources.files(sources, matching: engineWrites) == ["MailStoreCommands.swift"])
-    let storeWrites = #"store\s*\.\s*(apply|undo|createDraft|updateDraft|updateAgentDraft|saveDraftRemotely|discardDrafts|discardDraft|setReviewState|send|scheduleSend|cancelScheduledSend|cancelSend|sendNow|resolveDraftConflict|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|dismissFailedOperation)\("#
+    let storeWrites = #"store\s*\.\s*(apply|undo|createDraft|updateDraft|updateAgentDraft|saveDraftRemotely|discardDrafts|discardDraft|setReviewState|send|scheduleSend|cancelScheduledSend|cancelSend|sendNow|resolveDraftConflict|upsertSnippet|deleteSnippet|recordSnippetUse|upsertSplit|deleteSplit|reorderSplits|dismissFailedOperation|retryFailedOperation)\("#
     #expect(AppSources.files(sources, matching: storeWrites) == ["MailStoreCommands.swift"])
     #expect(AppSources.files(sources, matching: #"flushPendingSends\("#) == ["SyncSession.swift"])
     #expect(AppSources.files(sources, matching: #"refreshOnce\(|refreshInBackground\("#) == ["SyncSession.swift"])

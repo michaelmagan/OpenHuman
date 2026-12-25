@@ -218,10 +218,11 @@ public struct MessageSummary: Sendable, Hashable, Identifiable {
     public let isUnread: Bool
     public let attachments: [AttachmentInfo]
     public let hasCalendarInvite: Bool
+    public let subject: String
 
     public init(id: MessageKey, from: EmailAddress?, to: [EmailAddress], cc: [EmailAddress], bcc: [EmailAddress],
                 date: Date, snippet: String, isUnread: Bool, attachments: [AttachmentInfo],
-                hasCalendarInvite: Bool = false) {
+                hasCalendarInvite: Bool = false, subject: String = "") {
         self.id = id
         self.from = from
         self.to = to
@@ -232,6 +233,7 @@ public struct MessageSummary: Sendable, Hashable, Identifiable {
         self.isUnread = isUnread
         self.attachments = attachments
         self.hasCalendarInvite = hasCalendarInvite
+        self.subject = subject
     }
 }
 
@@ -265,11 +267,14 @@ public struct MessageContent: Sendable, Equatable {
     public let html: String?
     public let text: String?
     public let textFormat: MessageTextFormat
+    /// Content-IDs of the message's inline parts, read together with the body
+    public let inlineContentIDs: Set<String>
 
-    public init(html: String?, text: String?, textFormat: MessageTextFormat = .fixed) {
+    public init(html: String?, text: String?, textFormat: MessageTextFormat = .fixed, inlineContentIDs: Set<String> = []) {
         self.html = html
         self.text = text
         self.textFormat = textFormat
+        self.inlineContentIDs = inlineContentIDs
     }
 }
 

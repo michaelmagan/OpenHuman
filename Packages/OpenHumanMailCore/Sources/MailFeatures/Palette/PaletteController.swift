@@ -197,7 +197,7 @@ public final class PaletteController {
         .markDone: "checkmark", .moveToInbox: "tray.and.arrow.down", .trash: "trash", .spam: "xmark.octagon",
         .notSpam: "checkmark.shield", .toggleStar: "star", .toggleRead: "envelope.badge", .label: "tag",
         .removeLabel: "tag.slash", .removeLabelAndDone: "tag.slash", .move: "folder", .createLabel: "plus",
-        .snooze: "clock", .unsnooze: "clock.arrow.circlepath", .remind: "bell", .clearReminder: "bell.slash",
+        .snooze: "bell", .unsnooze: "tray.and.arrow.down", .remind: "bell", .clearReminder: "tray.and.arrow.down",
         .unsubscribe: "envelope.badge", .unsubscribeAndDone: "envelope.badge", .unsubscribeAndTrash: "envelope.badge",
         .toggleMute: "speaker.slash", .printConversation: "printer", .getMeToZero: "tray",
         .undoBulkArchive: "arrow.uturn.backward", .suggestCleanup: "tray.full", .archiveSuggested: "archivebox",
@@ -210,7 +210,7 @@ public final class PaletteController {
         .toggleCheck: "checkmark.square", .extendSelectionDown: "checkmark.square", .extendSelectionUp: "checkmark.square",
         .checkFromHere: "checkmark.square", .checkAll: "checklist", .clearChecks: "square",
         .goInbox: "tray", .goStarred: "star", .goDrafts: "doc", .goSent: "paperplane", .goAllMail: "archivebox",
-        .goDone: "checkmark.circle", .goWaiting: "hourglass", .goReview: "doc.badge.ellipsis", .goSnoozed: "clock", .goReminders: "bell",
+        .goDone: "checkmark.circle", .goWaiting: "hourglass", .goReview: "doc.badge.ellipsis", .goSnoozed: "bell", .goReminders: "bell",
         .goScheduled: "calendar.badge.clock", .goMuted: "speaker.slash", .goLabel: "tag", .goSavedSearch: "bookmark",
         .goSnippets: "text.insert",
         .nextSplit: "line.3.horizontal", .previousSplit: "line.3.horizontal", .nextThread: "chevron.down",
@@ -296,6 +296,7 @@ public final class PaletteController {
         case .unavailable: "Not available with this mail source yet"
         case .noSelection: "Select a conversation first"
         case .needs(_, let context): "Only works when \(context)"
+        case .stillSelecting: "Still selecting…"
         case .nothingToUndo, .nothingToRedo, .other: nil
         }
     }
@@ -310,28 +311,25 @@ public final class PaletteController {
         let registry = router.environment.actions
         let current = now()
         let presets = TimePresets(timeZone: timeZone, defaults: timeDefaults)
-        let formatter = TimePickerModel(kind: .snooze, targets: [], presets: presets, locale: locale, now: now) { _ in }
+        let formatter = TimePickerModel(kind: .remind, targets: [], presets: presets, locale: locale, now: now) { _ in }
         var result: [PaletteEntry] = []
         func add(_ id: String, kind: PaletteEntry.Kind, title: String, keywords: [String], date: Date) {
             guard let match = matcher.match(title: title, keywords: keywords) else { return }
             result.append(PaletteEntry(id: id, kind: kind, title: title, detail: formatter.shortFormat(date, now: current),
                                        keycaps: [], group: .actions, matched: match.positions, isDestructive: false,
-                                       symbol: id.hasPrefix("remind") ? "bell" : "clock", score: match.score))
+                                       symbol: "bell", score: match.score))
         }
-        if registry.availability(.snooze, host: router, context: context).isEnabled {
-            for preset in presets.presets(for: .snooze, now: current) {
-                guard let date = preset.date else { continue }
-                add("snooze.\(preset.id)", kind: .snooze(date), title: "Snooze until \(preset.title.lowercased())",
-                    keywords: ["snooze", "later", "defer"], date: date)
-            }
-        }
+        // Why: "Only if no one replies" is checked against one conversation, so several get plain reminders only
         if registry.availability(.remind, host: router, context: context).isEnabled {
+            let single = context.selection.count <= 1
             for preset in presets.presets(for: .remind, now: current) {
                 guard let date = preset.date else { continue }
                 add("remind.\(preset.id)", kind: .remind(date, .always), title: "Remind me \(preset.title.lowercased())",
-                    keywords: ["reminder", "follow up"], date: date)
+                    keywords: ["reminder", "snooze", "later", "defer", "follow up"], date: date)
+                guard single else { continue }
                 add("remind.\(preset.id).ifNoReply", kind: .remind(date, .ifNoReply),
-                    title: "Remind me \(preset.title.lowercased()) if no reply", keywords: ["reminder", "follow up"], date: date)
+                    title: "Remind me \(preset.title.lowercased()) if no reply",
+                    keywords: ["reminder", "snooze", "follow up"], date: date)
             }
         }
         return result
@@ -472,8 +470,12 @@ public final class PaletteController {
         case .snooze(let date):
             registry.threadActions?.snooze(context.selection, until: date, host: router)
         case .remind(let date, let kind):
-            guard let thread = context.focusedThread else { return false }
-            registry.threadActions?.remind(thread, at: date, kind: kind, host: router)
+            if context.selection.count > 1 {
+                registry.threadActions?.remind(context.selection, at: date, host: router)
+            } else {
+                guard let thread = context.focusedThread ?? context.selection.first else { return false }
+                registry.threadActions?.remind(thread, at: date, kind: kind, host: router)
+            }
         case .label(let label):
             registry.threadActions?.setLabels(context.selection, add: [label], remove: [], host: router)
         case .mail(let key):

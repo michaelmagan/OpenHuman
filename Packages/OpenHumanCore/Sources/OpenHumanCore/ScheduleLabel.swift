@@ -1,17 +1,16 @@
-import CryptoKit
 import Foundation
 
 public enum OHGmailLabels {
     public static let root = "OpenHuman"
     public static let agent = "OpenHuman/Agent"
     public static let snoozed = "OpenHuman/Snoozed"
+    public static let reminder = "OpenHuman/Reminder"
+    public static let reminderReturned = "OpenHuman/Reminder/Returned"
     public static let scheduled = "OpenHuman/Scheduled"
     public static let sendAtHeader = "X-OpenHuman-Send-At"
     public static let sendAtConditionHeader = "X-OpenHuman-Send-At-Condition"
     public static let test = "OpenHuman/Test"
     public static let muted = "OpenHuman/Muted"
-    public static let reminder = "OpenHuman/Reminder"
-    public static let reminderIfNoReply = "OpenHuman/ReminderIfNoReply"
 }
 
 public struct SendAtCondition: Sendable, Hashable {
@@ -83,62 +82,80 @@ public struct ScheduleLabel: Hashable, Sendable, Comparable {
         case snoozed = "Snoozed"
         case scheduled = "Scheduled"
         case reminder = "Reminder"
-        case reminderIfNoReply = "ReminderIfNoReply"
 
-        fileprivate var order: Int {
-            switch self {
-            case .snoozed: 0
-            case .scheduled: 1
-            case .reminder: 2
-            case .reminderIfNoReply: 3
-            }
-        }
+        fileprivate var order: Int { self == .scheduled ? 1 : 0 }
+    }
 
-        public var isReminder: Bool { self == .reminder || self == .reminderIfNoReply }
+    public enum Condition: String, Hashable, Sendable, CaseIterable {
+        case always
+        case ifNoReply
+
+        fileprivate var order: Int { self == .always ? 0 : 1 }
     }
 
     public enum ParseResult: Equatable, Sendable {
         case schedule(ScheduleLabel)
         case marker(Kind)
         case malformed(Kind)
+        case returned
         case notOurs
     }
 
     public static let prefix = "OpenHuman/"
+    public static let noReplySuffix = "-noreply"
+    public static let somedayWord = "Someday"
+    public static let returnedWord = "Returned"
+    public static let somedayDue = Date(timeIntervalSince1970: 253_402_214_400)
 
     public let kind: Kind
     public let due: Date
-    /// When an if-no-reply reminder was set; part of its label name. Nil for every other kind.
-    public let setAt: Date?
+    public let condition: Condition
 
-    public init(kind: Kind, due: Date, setAt: Date? = nil) {
+    public init(kind: Kind, due: Date, condition: Condition = .always) {
         self.kind = kind
         self.due = ScheduleStamp.floorToMinute(due)
-        self.setAt = kind == .reminderIfNoReply ? ScheduleStamp.floorToMinute(setAt ?? due) : nil
+        self.condition = kind == .reminder && !Self.isSomedayDate(due) ? condition : .always
     }
 
+    /// Dates this far out mean "no time": the same threshold the app's reminder model uses.
+    public static func isSomedayDate(_ date: Date) -> Bool { date.timeIntervalSince1970 >= 221_845_392_000 }
+
+    public static func someday() -> ScheduleLabel { ScheduleLabel(kind: .reminder, due: somedayDue) }
+
+    public var isSomeday: Bool { isReminder && Self.isSomedayDate(due) }
+
+    /// Snooze stamps written by older builds and reminder stamps are one feature: both are reminders.
+    public var isReminder: Bool { kind == .reminder || kind == .snoozed }
+
     public var name: String {
-        var stamp = ScheduleStamp.format(due)
-        if let setAt { stamp += "-" + ScheduleStamp.format(setAt) }
-        return Self.markerName(kind) + "/" + stamp
+        if isSomeday, kind == .reminder { return Self.markerName(kind) + "/" + Self.somedayWord }
+        let suffix = condition == .ifNoReply ? Self.noReplySuffix : ""
+        return Self.markerName(kind) + "/" + ScheduleStamp.format(due) + suffix
     }
 
     public static func markerName(_ kind: Kind) -> String { prefix + kind.rawValue }
+
+    public static var returnedName: String { markerName(.reminder) + "/" + returnedWord }
 
     public static func parse(_ name: String) -> ParseResult {
         for kind in Kind.allCases {
             let marker = markerName(kind)
             if name == marker { return .marker(kind) }
             guard name.hasPrefix(marker + "/") else { continue }
-            let rest = String(name.dropFirst(marker.count + 1))
-            if kind == .reminderIfNoReply {
-                let parts = rest.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
-                guard parts.count == 2, let due = ScheduleStamp.parse(parts[0]), let set = ScheduleStamp.parse(parts[1])
-                else { return .malformed(kind) }
-                return .schedule(ScheduleLabel(kind: kind, due: due, setAt: set))
+            var rest = String(name.dropFirst(marker.count + 1))
+            if kind == .reminder {
+                if rest == returnedWord { return .returned }
+                if rest == somedayWord { return .schedule(someday()) }
+            }
+            var condition = Condition.always
+            if kind == .reminder, rest.hasSuffix(noReplySuffix) {
+                rest = String(rest.dropLast(noReplySuffix.count))
+                condition = .ifNoReply
             }
             guard let due = ScheduleStamp.parse(rest) else { return .malformed(kind) }
-            return .schedule(ScheduleLabel(kind: kind, due: due))
+            // Why: older builds wrote Someday as a far-future snooze stamp; new reminder stamps never do
+            if kind == .reminder, isSomedayDate(due) { return .malformed(kind) }
+            return .schedule(ScheduleLabel(kind: kind, due: due, condition: condition))
         }
         return .notOurs
     }
@@ -146,7 +163,8 @@ public struct ScheduleLabel: Hashable, Sendable, Comparable {
     public static func < (lhs: ScheduleLabel, rhs: ScheduleLabel) -> Bool {
         if lhs.due != rhs.due { return lhs.due < rhs.due }
         if lhs.kind.order != rhs.kind.order { return lhs.kind.order < rhs.kind.order }
-        return (lhs.setAt ?? .distantPast) < (rhs.setAt ?? .distantPast)
+        if lhs.condition.order != rhs.condition.order { return lhs.condition.order < rhs.condition.order }
+        return lhs.name < rhs.name
     }
 
     public static func schedules(_ kind: Kind, in names: some Sequence<String>) -> [ScheduleLabel] {
@@ -155,33 +173,22 @@ public struct ScheduleLabel: Hashable, Sendable, Comparable {
             return nil
         }.sorted()
     }
-}
 
-public enum ReminderIdentity {
-    private static let namespace = UUID(uuidString: "4f0c3a58-91d2-4b6e-8a17-5c2e9d7b61f3")!
-
-    /// The same reminder gets the same id on every install: UUIDv5 over the account email, the Gmail thread id and
-    /// the label name. Locally created ids that predate label sync are random (version 4).
-    public static func id(accountEmail: String, gmailThreadID: String, labelName: String) -> String {
-        uuidV5(namespace: namespace, name: [accountEmail.lowercased(), gmailThreadID, labelName].joined(separator: "\n"))
+    /// Reminder stamps of both the current and the legacy snooze prefix, earliest first.
+    public static func reminders(in names: some Sequence<String>) -> [ScheduleLabel] {
+        names.compactMap { name -> ScheduleLabel? in
+            if case let .schedule(label) = parse(name), label.isReminder { return label }
+            return nil
+        }.sorted()
     }
 
-    /// True for ids made by `id(accountEmail:gmailThreadID:labelName:)`; false for the random ids of reminders that
-    /// were only stored locally.
-    public static func isDerived(_ id: String) -> Bool {
-        UUID(uuidString: id).map { versionNibble($0) == 5 } ?? false
+    /// Any label the reminder feature owns: stamps, markers and malformed names of both prefixes, and Returned.
+    public static func isReminderFamily(_ name: String) -> Bool {
+        switch parse(name) {
+        case let .schedule(label): return label.isReminder
+        case let .marker(kind), let .malformed(kind): return kind != .scheduled
+        case .returned: return true
+        case .notOurs: return false
+        }
     }
-
-    public static func uuidV5(namespace: UUID, name: String) -> String {
-        var input = withUnsafeBytes(of: namespace.uuid) { Array($0) }
-        input += Array(name.utf8)
-        var bytes = Array(Insecure.SHA1.hash(data: input).prefix(16))
-        bytes[6] = (bytes[6] & 0x0f) | 0x50
-        bytes[8] = (bytes[8] & 0x3f) | 0x80
-        let tuple: uuid_t = (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7], bytes[8],
-                             bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])
-        return UUID(uuid: tuple).uuidString
-    }
-
-    private static func versionNibble(_ uuid: UUID) -> UInt8 { uuid.uuid.6 >> 4 }
 }

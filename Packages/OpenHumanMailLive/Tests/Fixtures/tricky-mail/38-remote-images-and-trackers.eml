@@ -1,0 +1,28 @@
+From: Shop Example <news@shop.example.com>
+To: Bob Example <bob@example.org>
+Subject: Spring catalog
+Date: Tue, 01 Dec 2026 09:38:00 +0000
+Message-ID: <corpus-38@example.com>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><head><style>.hero{background:url(https://images.example.com/style-bg=
+.png)} @font-face{font-family:X;src:url(https://fonts.example.com/x.woff)}<=
+/style>
+<link rel=3D"stylesheet" href=3D"https://images.example.com/remote.css"></h=
+ead><body>
+<p>Spring catalog is here.</p>
+<img src=3D"https://images.example.com/hero.png" width=3D"600" height=3D"20=
+0" alt=3D"Spring catalog hero">
+<div class=3D"hero" style=3D"background-image:url('https://images.example.c=
+om/inline-bg.png')">Featured items</div>
+<table background=3D"https://images.example.com/table-bg.png"><tr><td>Table=
+ cell text</td></tr></table>
+<img src=3D"https://pixel.example.net/open.gif?id=3D123" width=3D"1" height=
+=3D"1" alt=3D"">
+<img src=3D"https://mailtrack.io/trace/mail/abc.png">
+<img src=3D"//images.example.com/protocol-relative.png" alt=3D"Relative ima=
+ge">
+<p><a href=3D"https://shop.example.com/spring">Shop now</a></p>
+</body></html>

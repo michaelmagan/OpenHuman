@@ -1,0 +1,37 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Fwd: Contrat
+Date: Tue, 01 Dec 2026 09:07:00 +0000
+Message-ID: <corpus-07@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="000000000000a1b2c3d4e5f607"
+
+--000000000000a1b2c3d4e5f607
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+Voir ci-dessous.
+
+---------- Message transf=C3=A9r=C3=A9 ---------
+De : Carol Example <carol@example.net>
+Date: lun. 30 nov. 2026 =C3=A0 09:00
+Subject: Contrat
+To: <alice@example.com>
+
+
+Le contrat de la salle est sign=C3=A9.
+
+--000000000000a1b2c3d4e5f607
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: quoted-printable
+
+<div dir=3D"ltr">Voir ci-dessous.<br><br><div class=3D"gmail_quote"><div di=
+r=3D"ltr" class=3D"gmail_attr">---------- Message transf=C3=A9r=C3=A9 -----=
+----<br>De : <strong class=3D"gmail_sendername" dir=3D"auto">Carol Example<=
+/strong> <span dir=3D"auto">&lt;<a href=3D"mailto:carol@example.net">carol@=
+example.net</a>&gt;</span><br>Date: lun. 30 nov. 2026 =C3=A0 09:00<br>Subje=
+ct: Contrat<br>To: &lt;<a href=3D"mailto:alice@example.com">alice@example.c=
+om</a>&gt;<br></div><br><br><div dir=3D"ltr">Le contrat de la salle est sig=
+n=C3=A9.</div></div></div>
+
+--000000000000a1b2c3d4e5f607--

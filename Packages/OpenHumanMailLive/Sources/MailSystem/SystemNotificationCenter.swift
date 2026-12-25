@@ -88,7 +88,7 @@ public final class SystemNotificationCenter: NSObject, SystemNotifying, UNUserNo
     static func categories(markRead: Bool = false) -> Set<UNNotificationCategory> {
         let done = UNNotificationAction(identifier: markDoneAction, title: "Mark done", options: [])
         let read = UNNotificationAction(identifier: markReadAction, title: "Mark read", options: [])
-        let snooze = UNNotificationAction(identifier: snoozeAction, title: "Snooze", options: [])
+        let snooze = UNNotificationAction(identifier: snoozeAction, title: "Remind me later", options: [])
         let remind = UNNotificationAction(identifier: remindIfNoReplyAction, title: "Remind if no reply", options: [])
         return [
             UNNotificationCategory(identifier: SystemNotification.Category.newMail.rawValue, actions: markRead ? [done, read, snooze, remind] : [done, snooze, remind],

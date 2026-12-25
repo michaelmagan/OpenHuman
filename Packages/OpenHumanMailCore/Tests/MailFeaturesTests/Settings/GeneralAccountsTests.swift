@@ -22,8 +22,8 @@ struct GeneralSettingsTests {
         try await f.store.set(AppSettings.undoSendSeconds, 5)
         await eventually { model.undoSend.value == 5 }
         #expect(GeneralSettingsModel.undoSendChoices == [0, 5, 10, 20, 30])
-        #expect(GeneralSettingsModel.snoozeNote.contains("other Mac"))
-        #expect(GeneralSettingsModel.remindersNote.contains("stay on this Mac"))
+        #expect(GeneralSettingsModel.remindMeNote.contains("other Macs and your iPhone"))
+        #expect(!GeneralSettingsModel.remindMeNote.contains("this Mac"))
     }
 
     @Test func theBodyDownloadSwitchAndCapPersistAndTheDiskNoteFollowsTheCap() async throws {

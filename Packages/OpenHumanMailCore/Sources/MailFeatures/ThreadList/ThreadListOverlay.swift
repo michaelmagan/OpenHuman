@@ -121,10 +121,10 @@ public struct OptimisticEffect: Sendable, Equatable {
         case .markNotSpam:
             return hide(location == .system(.spam))
         case .unsnooze:
-            let leaves = location == .system(.snoozed) || location == .system(.done)
-            return leaves ? hide(true) : patch(RowPatch(snoozedUntil: .some(nil)))
+            let leaves = location.isRemindersList || location == .system(.done)
+            return leaves ? hide(true) : patch(RowPatch(reminderAt: .some(nil), snoozedUntil: .some(nil)))
         case .clearSnooze:
-            return location == .system(.snoozed) ? hide(true) : patch(RowPatch(snoozedUntil: .some(nil)))
+            return location.isRemindersList ? hide(true) : patch(RowPatch(reminderAt: .some(nil), snoozedUntil: .some(nil)))
         case .moveToInbox:
             return hide(location == .system(.trash) || location == .system(.spam) || location == .system(.done))
         case .markRead:
@@ -136,9 +136,11 @@ public struct OptimisticEffect: Sendable, Equatable {
         case .unstar:
             return patch(RowPatch(isStarred: false))
         case .setReminder(_, let dueAt, _):
-            return patch(RowPatch(reminderAt: .some(dueAt)))
+            // A reminder leaves the Inbox until it is due, the same as several at once (`.snooze`)
+            return inboxLike ? hide(true) : patch(RowPatch(snoozedUntil: .some(ScheduleStamp.floorToMinute(dueAt))))
         case .cancelReminder:
-            return location == .system(.reminders) ? hide(true) : patch(RowPatch(reminderAt: .some(nil)))
+            let leaves = location.isRemindersList || location == .system(.done)
+            return leaves ? hide(true) : patch(RowPatch(reminderAt: .some(nil), snoozedUntil: .some(nil)))
         case .modifyLabels(_, let add, let remove):
             var leaves = inboxLike && remove.contains(GmailLabelID("INBOX"))
             if case .label(let id) = location, remove.contains(id) { leaves = true }
@@ -169,6 +171,9 @@ public struct OptimisticEffect: Sendable, Equatable {
 }
 
 extension MailLocation {
+    /// Reminders, or Snoozed from before the two became one list.
+    public var isRemindersList: Bool { self == .system(.reminders) || self == .system(.snoozed) }
+
     public var isInboxLike: Bool {
         switch self {
         case .system(.inbox), .split, .splitOther: true

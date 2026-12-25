@@ -10,7 +10,7 @@ public final class ThreadActionHandler: ActionHandler {
                                              .extendSelectionDown, .extendSelectionUp, .checkAll, .clearChecks,
                                              .removeLabelAndDone, .checkFromHere]
     public static let moduleIDs: [FeatureModuleID: [ActionID]] = [
-        .snooze: [.snooze, .unsnooze], .reminders: [.remind, .clearReminder],
+        .reminders: [.remind, .unsnooze, .snooze, .clearReminder],
         .unsubscribe: [.unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash],
         .mute: [.toggleMute],
     ]
@@ -24,6 +24,8 @@ public final class ThreadActionHandler: ActionHandler {
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     public private(set) var lastTask: Task<Void, Never>?
     private var heldUnsubscribes: [UUID: Task<Void, Never>] = [:]
+    /// Set while an action runs on targets just matched with the place, so they are not matched again.
+    private var matchingPlace = false
     private var canceledUnsubscribes: Set<UUID> = []
 
     init(environment: AppEnvironment, feedback: ActionFeedback) {
@@ -40,8 +42,7 @@ public final class ThreadActionHandler: ActionHandler {
     public func availability(of id: ActionID, in context: ActionContext, host: (any ActionHost)?) -> ActionAvailability {
         switch id {
         case .label, .move, .createLabel: canPresent(.labelPicker)
-        case .snooze: canPresent(.snoozePicker)
-        case .remind: canPresent(.remindPicker)
+        case .snooze, .remind: canPresent(.remindPicker)
         case .unsubscribe, .unsubscribeAndDone, .unsubscribeAndTrash: canPresent(.openURL)
         case .toggleCheck, .extendSelectionDown, .extendSelectionUp, .checkAll, .clearChecks, .checkFromHere:
             (host as? AppRouter)?.active?.list == nil ? .hidden : .enabled
@@ -50,17 +51,36 @@ public final class ThreadActionHandler: ActionHandler {
     }
 
     public func perform(_ request: ActionRequest) -> ActionPerformance {
+        if refusesUnseenTarget(request) { return .done }
+        // Why: an intent names its conversations itself; only actions on the list's checks are matched with its place
+        if request.source != .intent, !Self.picks.contains(request.id), ActionCatalog.descriptor(request.id)?.changesMail == true,
+           let list = heldPlace(request.context.selection, host: request.host) {
+            let started = inPlace(request.context.selection, list: list) { [weak self] kept in
+                var context = request.context
+                context.selection = kept
+                let narrowed = ActionRequest(id: request.id, context: context, source: request.source, host: request.host)
+                guard let self, case .started(let task) = self.perform(narrowed) else { return nil }
+                return task
+            }
+            return .started(started)
+        }
         let c = request.context
         let targets = c.selection
         let n = targets.count
         switch request.id {
         case .markDone:
+            if c.location?.isRemindersList == true { return doneWithReminders(targets, request) }
             return apply(.markDone(targets), request, title: Titles.markDone(n), advances: true)
         case .moveToInbox:
-            let command: MailCommand = switch c.location {
-            case .system(.trash): .untrash(targets)
-            case .system(.spam): .markNotSpam(targets)
-            default: .moveToInbox(targets)
+            let command: MailCommand
+            switch c.location {
+            case .system(.trash): command = .untrash(targets)
+            case .system(.spam): command = .markNotSpam(targets)
+            case .search(let query)?:
+                let places = environment?.data.searchPlaces(query) ?? .none
+                guard places.trash || places.spam else { command = .moveToInbox(targets); break }
+                return moveToInbox(fromSearch: places, targets, request)
+            default: command = .moveToInbox(targets)
             }
             return apply(command, request, title: Titles.movedToInbox(n), advances: true)
         case .trash:
@@ -97,22 +117,15 @@ public final class ThreadActionHandler: ActionHandler {
             let name = labelName(label, account: c.account, router: request.router)
             return apply(.modifyLabels(targets, add: [], remove: [label, GmailLabelID("INBOX")]), request,
                          title: Titles.removedLabelAndDone(name), advances: true)
-        case .unsnooze:
-            return apply(.unsnooze(targets), request, title: Titles.movedToInbox(n),
-                         advances: c.location == .system(.snoozed))
-        case .clearReminder:
-            guard let thread = c.focusedThread else { return .notHandled }
-            return apply(.cancelReminder(thread), request, title: "Reminder cleared",
+        case .unsnooze, .clearReminder:
+            return apply(.unsnooze(targets), request, title: Titles.reminderCancelled(n),
                          advances: c.location == .system(.reminders))
         case .label, .createLabel:
             return present(.labelPicker(targets: targets, mode: .label))
         case .move:
             return present(.labelPicker(targets: targets, mode: .move))
-        case .snooze:
-            return present(.snoozePicker(targets: targets))
-        case .remind:
-            guard let thread = c.focusedThread else { return .notHandled }
-            return present(.remindPicker(thread: thread))
+        case .snooze, .remind:
+            return present(.remindPicker(targets: targets))
         case .unsubscribe:
             return startUnsubscribe(request)
         case .unsubscribeAndDone:
@@ -128,27 +141,101 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
+    /// Done in Reminders drops the reminder and leaves the conversation archived. Reminders are ended in groups of
+    /// one due time, so each group keeps its undo.
+    private func doneWithReminders(_ targets: [ThreadKey], _ request: ActionRequest) -> ActionPerformance {
+        let router = request.router
+        let list = (router?.accounts.first { $0.id == request.context.account } ?? router?.active)?.list
+        var byDue: [Date: [ThreadKey]] = [:]
+        var order: [Date] = []
+        var single: [[ThreadKey]] = []
+        for key in targets {
+            guard let row = list?.row(for: key), let due = row.reminderAt ?? row.snoozedUntil else {
+                single.append([key])
+                continue
+            }
+            if byDue[due] == nil { order.append(due) }
+            byDue[due, default: []].append(key)
+        }
+        let groups = order.compactMap { byDue[$0] } + single
+        let steps = MailSteps.muting(endingSnoozes: groups) { [try await $0.apply(.markDone(targets))] }
+        return apply(.clearSnooze(targets), request, title: Titles.markDone(targets.count), advances: true,
+                     failure: Titles.failure(.markDone(targets)), steps: steps)
+    }
+
+    /// A search that opens Trash or Spam can list conversations from there. Untrash and not-spam reach every such
+    /// message in a conversation, so each runs only when the query opens its place; all run under one undo entry.
+    private func moveToInbox(fromSearch places: SearchPlaces, _ targets: [ThreadKey],
+                             _ request: ActionRequest) -> ActionPerformance {
+        var commands: [MailCommand] = []
+        if places.trash { commands.append(.untrash(targets)) }
+        if places.spam { commands.append(.markNotSpam(targets)) }
+        let steps = MailSteps.sequence(commands + [.moveToInbox(targets)])
+        return apply(.moveToInbox(targets), request, title: Titles.movedToInbox(targets.count), advances: true,
+                     steps: steps)
+    }
+
+    /// A plain reminder on several conversations at once. Each one leaves the Inbox until `date`.
     @discardableResult
-    public func snooze(_ targets: [ThreadKey], until date: Date, host: (any ActionHost)?,
+    public func remind(_ targets: [ThreadKey], at date: Date, host: (any ActionHost)?,
                        source: ActionSource = .palette) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
-        let request = callbackRequest(.snooze, targets: targets, host: host, source: source)
-        return task(apply(.snooze(targets, until: date), request, title: Titles.snoozed(time(date)), advances: true))
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.remind($0, at: date, host: host, source: source) }
+        }
+        let request = callbackRequest(.remind, targets: targets, host: host, source: source)
+        return task(apply(.snooze(targets, until: date), request, title: reminderTitle(date, kind: .always, count: targets.count),
+                          advances: request.context.location != .system(.reminders)))
     }
 
     @discardableResult
+    public func snooze(_ targets: [ThreadKey], until date: Date, host: (any ActionHost)?,
+                       source: ActionSource = .palette) -> Task<Void, Never>? {
+        remind(targets, at: date, host: host, source: source)
+    }
+
+    /// A reminder on one conversation, plain or "only if no one replies". It leaves the Inbox until it is due.
+    /// `advancing` false keeps the cursor where it is, for a reminder set by sending rather than by a key.
+    @discardableResult
     public func remind(_ thread: ThreadKey, at date: Date, kind: ReminderKind,
-                       host: (any ActionHost)?, source: ActionSource = .palette) -> Task<Void, Never>? {
+                       host: (any ActionHost)?, source: ActionSource = .palette,
+                       advancing: Bool = true) -> Task<Void, Never>? {
         let request = callbackRequest(.remind, targets: [thread], host: host, source: source)
-        let title = ReminderItem.isSomeday(date) ? Titles.reminderSomeday(ifNoReply: kind == .ifNoReply)
-                                                 : Titles.reminderSet(time(date), ifNoReply: kind == .ifNoReply)
-        return task(apply(.setReminder(thread, dueAt: date, kind: kind), request, title: title, advances: false))
+        return task(apply(.setReminder(thread, dueAt: date, kind: kind), request,
+                          title: reminderTitle(date, kind: kind, count: 1),
+                          advances: advancing && request.context.location != .system(.reminders)))
+    }
+
+    /// A reminder picked for one conversation from the list: matched with the checks and the place like any pick.
+    @discardableResult
+    public func remindPicked(_ thread: ThreadKey, at date: Date, kind: ReminderKind,
+                             host: (any ActionHost)?) -> Task<Void, Never>? {
+        guard !refusesPickedTargets([thread], host: host) else { return nil }
+        if let list = heldPlace([thread], host: host) {
+            return inPlace([thread], list: list) { [weak self] in
+                guard let thread = $0.first else { return nil }
+                return self?.remind(thread, at: date, kind: kind, host: host)
+            }
+        }
+        return remind(thread, at: date, kind: kind, host: host)
+    }
+
+    private func reminderTitle(_ date: Date, kind: ReminderKind, count: Int) -> LocalizedStringResource {
+        let ifNoReply = kind == .ifNoReply
+        let title = ReminderItem.isSomeday(date) ? Titles.reminderSomeday(ifNoReply: ifNoReply)
+                                                 : Titles.reminderSet(time(date), ifNoReply: ifNoReply)
+        return count == 1 ? title : Titles.remindersSet(String(localized: title), count: count)
     }
 
     @discardableResult
     public func setLabels(_ targets: [ThreadKey], add: [LabelInfo], remove: [LabelInfo],
                           host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty, !(add.isEmpty && remove.isEmpty) else { return nil }
+        guard !targets.isEmpty, !(add.isEmpty && remove.isEmpty), !refusesPickedTargets(targets, host: host) else {
+            return nil
+        }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.setLabels($0, add: add, remove: remove, host: host) }
+        }
         let request = callbackRequest(.label, targets: targets, host: host)
         let title: LocalizedStringResource = switch (add.count, remove.count) {
         case (1, 0): Titles.labeled(add[0].displayName)
@@ -161,7 +248,10 @@ public final class ThreadActionHandler: ActionHandler {
 
     @discardableResult
     public func move(_ targets: [ThreadKey], to label: LabelInfo, host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.move($0, to: label, host: host) }
+        }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(label.displayName), advances: true))
@@ -170,7 +260,10 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func moveToSplit(_ targets: [ThreadKey], split: SplitInfo, label: LabelInfo,
                             host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard !targets.isEmpty else { return nil }
+        guard !targets.isEmpty, !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in self?.moveToSplit($0, split: split, label: label, host: host) }
+        }
         let request = callbackRequest(.move, targets: targets, host: host)
         return task(apply(.modifyLabels(targets, add: [label.labelID], remove: [GmailLabelID("INBOX")]), request,
                           title: Titles.moved(split.name), advances: true))
@@ -178,7 +271,7 @@ public final class ThreadActionHandler: ActionHandler {
 
     @discardableResult
     public func moveToPlace(_ place: MovePlace, context: ActionContext, host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard let registry = environment?.actions else { return nil }
+        guard let registry = environment?.actions, !refusesPickedTargets(context.selection, host: host) else { return nil }
         let performed = registry.performCount
         guard registry.perform(place.actionID, source: .palette, host: host, context: context),
               registry.performCount > performed else { return nil }
@@ -189,7 +282,13 @@ public final class ThreadActionHandler: ActionHandler {
     @discardableResult
     public func createLabel(named name: String, account: AccountID, applyTo targets: [ThreadKey],
                             host: (any ActionHost)?) -> Task<Void, Never>? {
-        guard let commands = environment?.commands, let undo = environment?.undo else { return nil }
+        guard let commands = environment?.commands, let undo = environment?.undo,
+              !refusesPickedTargets(targets, host: host) else { return nil }
+        if let list = heldPlace(targets, host: host) {
+            return inPlace(targets, list: list) { [weak self] in
+                self?.createLabel(named: name, account: account, applyTo: $0, host: host)
+            }
+        }
         let list = (host as? AppRouter)?.accounts.first { $0.id == account }?.list
         let ticket = list?.applyOptimisticLabel(named: name, to: targets)
         let restore: @MainActor () -> Void = { [weak list] in if let ticket { list?.revertOptimistic(ticket) } }
@@ -266,8 +365,12 @@ public final class ThreadActionHandler: ActionHandler {
 
     func markReadWhenShown(_ key: ThreadKey, shown: [MessageSummary], in state: AccountState) -> Task<Void, Never>? {
         guard let environment, state.reader?.thread == key, shown.contains(where: \.isUnread) else { return nil }
-        let through = max(shown.map(\.date).max() ?? .distantPast, state.list?.row(for: key)?.lastMessageAt ?? .distantPast)
-        guard let commands = environment.commands else {
+        let newestShown = shown.map(\.date).max() ?? .distantPast
+        // Why: marking the conversation read in the store covers every message in it, including ones held behind the
+        // new-messages bar; while any are held, only what was shown is read, locally, until the bar is opened
+        let holds = state.reader?.pendingMessages.isEmpty == false
+        let through = holds ? newestShown : max(newestShown, state.list?.row(for: key)?.lastMessageAt ?? .distantPast)
+        guard let commands = environment.commands, !holds else {
             state.markReadLocally(key, through: through)
             return nil
         }
@@ -301,6 +404,125 @@ public final class ThreadActionHandler: ActionHandler {
                            failure: failure, steps: steps, reopens: local.reopens, onFailure: local.restore)
         }
         return .started(task)
+    }
+
+    // Actions that move or relabel every message of the open conversation. While new messages wait behind the reader's
+    // bar these would reach mail the user has not seen, so the first press shows them instead.
+    // Star is here too: it marks the latest message, which would be the held reply the user has not seen
+    static let revealsHeldMessagesFirst: Set<ActionID> = [
+        .markDone, .moveToInbox, .trash, .spam, .notSpam, .removeLabel, .removeLabelAndDone, .label, .move,
+        .createLabel, .snooze, .unsnooze, .toggleMute, .unsubscribeAndDone, .unsubscribeAndTrash, .toggleStar,
+    ]
+    // Actions that fall back to the list cursor when nothing is checked
+    static let actsOnCursor: Set<ActionID> = revealsHeldMessagesFirst.union([
+        .toggleRead, .remind, .clearReminder, .unsubscribe,
+    ])
+    static let typedSources: Set<ActionSource> = [.keyboard, .menu, .palette, .toolbar]
+
+    /// Refuses an action whose target changed under it: messages held behind the reader's bar, checked conversations
+    /// that left the list, or a cursor row another device just removed. It never retargets.
+    func refusesUnseenTarget(_ request: ActionRequest) -> Bool {
+        guard request.source != .intent, let router = request.router else { return false }
+        let c = request.context
+        guard let state = router.accounts.first(where: { $0.id == c.account }) ?? router.active else { return false }
+        switch c.scope {
+        case .reader:
+            guard Self.revealsHeldMessagesFirst.contains(request.id), let reader = state.reader,
+                  c.selection.contains(reader.thread), !reader.pendingMessages.isEmpty else { return false }
+            let count = reader.pendingMessages.count
+            reader.showNewMessages()
+            notice(count == 1 ? "New message shown. Nothing was changed."
+                              : "\(count) new messages shown. Nothing was changed.")
+            return true
+        case .list, .review:
+            guard Self.actsOnCursor.contains(request.id), Self.typedSources.contains(request.source),
+                  state.selection.checked.isEmpty, let list = state.list,
+                  let cursor = list.cursor, c.selection == [cursor] else { return false }
+            if state.selection.checksVanished {
+                state.selection.acknowledgeVanishedChecks()
+                notice("The checked conversations are no longer here. Nothing was changed.")
+                return true
+            }
+            if list.cursorRecentlyDisplaced {
+                notice("That conversation just left the list. Nothing was changed.")
+                return true
+            }
+            return false
+        default:
+            return false
+        }
+    }
+
+    /// A picker keeps the targets it opened with. While the list has checks, a pick runs only on exactly those checks,
+    /// so it never acts on a set the header no longer shows; while "Select all" loads, it waits like every action.
+    func refusesPickedTargets(_ targets: [ThreadKey], host: (any ActionHost)?) -> Bool {
+        guard !matchingPlace, let list = listInView(for: targets, host: host) else { return false }
+        if list.checkingEverything {
+            notice(DisabledReason.stillSelecting.description)
+            return true
+        }
+        let checked = list.selection.checked
+        guard !checked.isEmpty, Set(targets) != checked else { return false }
+        notice("The checks changed. Nothing was changed.")
+        return true
+    }
+
+    // Actions that only open a picker; the pick runs later and is matched with the place then
+    static let picks: Set<ActionID> = [.label, .move, .createLabel, .snooze, .remind]
+
+    /// The list on screen, when these targets are in its account. While All Inboxes or another account is shown, an
+    /// account's list and its checks stay in place out of view, and an action from there is not matched with them.
+    private func listInView(for targets: [ThreadKey], host: (any ActionHost)?) -> ThreadListModel? {
+        guard let router = host as? AppRouter, !router.isAllInboxesShown, let state = router.active,
+              state.mode == .list, let account = targets.first?.account, state.id == account else { return nil }
+        return state.list
+    }
+
+    /// The list whose whole place "Select all" checked, when these targets are its checks. Pages past the live window
+    /// are read again only now and then, so before acting the targets are matched with the place as it is now.
+    func heldPlace(_ targets: [ThreadKey], host: (any ActionHost)?) -> ThreadListModel? {
+        guard !matchingPlace, let list = listInView(for: targets, host: host), list.holdsEverything,
+              !list.selection.checked.isDisjoint(with: targets) else { return nil }
+        return list
+    }
+
+    /// Runs `body` on the targets still in the place. Those another device or a rule moved out are left alone and
+    /// counted in a notice; when the place can't be read, nothing runs.
+    func inPlace(_ targets: [ThreadKey], list: ThreadListModel,
+                 _ body: @escaping @MainActor ([ThreadKey]) -> Task<Void, Never>?) -> Task<Void, Never> {
+        let started = Task { [weak self] in
+            let read = await list.placeKeys()
+            guard let self else { return }
+            let place: Set<ThreadKey>
+            switch read {
+            case .keys(let keys): place = keys
+            case .failed: return notice("Couldn't check the conversations. Nothing was changed.")
+            // Why: a place grown past what a hold covers can't be matched; the hold ends with its own notice, and the
+            // next action runs on the checks as they are
+            case .tooMany: return list.releaseEverything(failed: true)
+            }
+            // Why: the checks may have changed during the read; the targets were taken from the old ones
+            if list.checkingEverything { return notice(DisabledReason.stillSelecting.description) }
+            guard list.holdsEverything else { return notice("The checks changed. Nothing was changed.") }
+            let kept = targets.filter(place.contains)
+            if kept.count < targets.count { notice(Self.leftNotice(targets.count - kept.count)) }
+            guard !kept.isEmpty else { return }
+            matchingPlace = true
+            let task = body(kept)
+            matchingPlace = false
+            await task?.value
+        }
+        lastTask = started
+        return started
+    }
+
+    static func leftNotice(_ count: Int) -> String {
+        count == 1 ? "1 conversation had already left and was not changed."
+                   : "\(count.formatted()) conversations had already left and were not changed."
+    }
+
+    private func notice(_ message: String) {
+        environment?.notices.post(message, style: .info, duration: NoticeCenter.infoDuration)
     }
 
     struct LocalChange {
@@ -352,12 +574,37 @@ public final class ThreadActionHandler: ActionHandler {
         }
     }
 
-    func retry(_ command: MailCommand) async {
+    /// Runs a failed change again. `command` names it for the toast and the undo entry; the change itself is the
+    /// failed one, on the messages it held.
+    func retry(_ failure: FailedOperationInfo, as command: MailCommand) async {
         guard let commands = environment?.commands, let undo = environment?.undo else {
             feedback.refuse(.markDone, .unavailable(String(localized: "Retry")))
             return
         }
-        await Self.run(command, title: Titles.done(command), undo: undo, commands: commands, feedback: feedback)
+        do {
+            let entry = try await undo.perform(Titles.done(command), threads: command.threads) {
+                try await commands.retryFailedOperation(failure.id)
+            }
+            if entry.token.changesNothing {
+                environment?.notices.post(String(localized: "Nothing left to change"), style: .info,
+                                          duration: NoticeCenter.infoDuration)
+            }
+        } catch MailPortError.notFound(_) {
+            // Why: the failure is gone: a retry of another failure took it in, or it was retried or dismissed
+            // elsewhere. Its notice closes with it, so there is nothing to say
+        } catch let error as MailPortError where Self.retryCannotSucceed(error) {
+            // Why: the change cannot run again; Retry would fail alike
+            feedback.failed(Titles.failure(command))
+        } catch {
+            feedback.failed(Titles.failure(command)) { [weak self] in await self?.retry(failure, as: command) }
+        }
+    }
+
+    nonisolated static func retryCannotSucceed(_ error: MailPortError) -> Bool {
+        switch error {
+        case .notFound, .conflict: true
+        default: false
+        }
     }
 
     static func changing(_ targets: [ThreadKey], _ request: ActionRequest,
@@ -401,7 +648,7 @@ public final class ThreadActionHandler: ActionHandler {
         let fromKey = request.source == .keyboard
         let thread = request.context.focusedThread
         let sweep = SenderSweep(address: request.context.sender, account: request.context.account ?? thread?.account,
-                                thread: thread)
+                                thread: thread, location: request.context.location)
         let task = Task { [weak self] in
             let info: UnsubscribeInfo?
             do { info = try await data.unsubscribeInfo(message) } catch { info = nil }
@@ -459,7 +706,7 @@ public final class ThreadActionHandler: ActionHandler {
             entry = try await undo.perform("Unsubscribing from \(sender)…", threads: change?.threads ?? [],
                                            via: UnsubscribeUndoer(handler: self, id: id, port: commands),
                                            reopens: local?.reopens,
-                                           expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(window))) {
+                                           expiresAt: undo.deadline(after: NoticeCenter.seconds(window))) {
                 guard let change else { return UndoToken(payload: Data()) }
                 return try await commands.apply(change)
             }
@@ -603,7 +850,7 @@ public final class ThreadActionHandler: ActionHandler {
         return ActionRequest(id: id, context: context, source: source, host: host)
     }
 
-    private func task(_ performance: ActionPerformance) -> Task<Void, Never>? {
+    func task(_ performance: ActionPerformance) -> Task<Void, Never>? {
         guard case .started(let task) = performance else { return nil }
         lastTask = task
         return task
@@ -660,9 +907,14 @@ enum Titles {
     static func moved(_ name: String) -> LocalizedStringResource { "Moved to \(name)" }
     static func createdLabel(_ name: String) -> LocalizedStringResource { "Created label \(name)" }
     static func renamedLabel(_ name: String) -> LocalizedStringResource { "Renamed label to \(name)" }
-    static func snoozed(_ time: String) -> LocalizedStringResource { "Snoozed until \(time)" }
     static func reminderSet(_ time: String, ifNoReply: Bool) -> LocalizedStringResource {
         ifNoReply ? "Reminder set for \(time) if no reply" : "Reminder set for \(time)"
+    }
+    static func remindersSet(_ single: String, count: Int) -> LocalizedStringResource {
+        "\(single) on \(count) conversations"
+    }
+    static func reminderCancelled(_ n: Int) -> LocalizedStringResource {
+        n == 1 ? "Reminder cancelled, back in Inbox" : "Reminders cancelled on \(n) conversations, back in Inbox"
     }
     static func fromShortcuts(_ title: LocalizedStringResource) -> LocalizedStringResource {
         "\(String(localized: title)) from Shortcuts"
@@ -700,10 +952,10 @@ enum Titles {
         case .star, .unstar: "Couldn't change the star on \(what)"
         case .markRead, .markUnread: "Couldn't change \(what)"
         case .modifyLabels: "Couldn't change labels on \(what)"
-        case .snooze: "Couldn't snooze \(what)"
-        case .clearSnooze: "Couldn't end the snooze of \(what)"
+        case .snooze: "Couldn't set the reminder on \(what)"
+        case .clearSnooze: "Couldn't cancel the reminder on \(what)"
         case .setReminder: "Couldn't set the reminder"
-        case .cancelReminder: "Couldn't clear the reminder"
+        case .cancelReminder: "Couldn't cancel the reminder"
         }
     }
 }

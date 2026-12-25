@@ -87,7 +87,8 @@ struct CalendarThreadLoader: Sendable {
         guard let content else { return (summary.snippet, nil) }
         let html = content.html.map { String($0.prefix(Self.maxHTMLCharacters)) }
         let text = PlainTextExtractor.extract(content, format: AIThreadLoader.format(content.textFormat),
-                                              maxCharacters: Self.maxBodyCharacters)
+                                              maxCharacters: Self.maxBodyCharacters,
+                                              isForward: ForwardSubject.isForward(summary.subject, from: summary.from?.email))
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return (trimmed.isEmpty ? summary.snippet : trimmed, html)
     }

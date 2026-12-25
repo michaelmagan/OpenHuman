@@ -34,13 +34,14 @@ struct DraftMessage: Sendable {
         let html = draft.content.bodyHTML.isEmpty ? nil : draft.content.bodyHTML
         let text = draft.content.bodyText ?? (html == nil ? "" : nil)
         let outgoing = OutgoingMessage(
-            from: from, to: draft.content.to, cc: draft.content.cc, bcc: draft.content.bcc, replyTo: [],
+            from: from, to: draft.content.to, cc: draft.content.cc, bcc: draft.content.bcc,
+            replyTo: replyTo(for: from, account: account),
             subject: draft.content.subject, htmlBody: html, textBody: text, attachments: attachments,
             inReplyTo: header("In-Reply-To", in: draft.extraHeaders).flatMap(messageIDs).flatMap(\.first),
             references: header("References", in: draft.extraHeaders).flatMap(messageIDs) ?? [],
             messageID: messageID(for: draft.id, from: from), date: date, extraHeaders: extraHeaders(for: draft),
             textFormat: html == nil ? .flowed(delSp: false) : .fixed)
-        return DraftMessage(draft: draft, outgoing: outgoing)
+        return DraftMessage(draft: draft, outgoing: MIMEBuilder.cleaningHeaderText(outgoing))
     }
 
     static func sender(_ draft: DraftListItem, account: AccountItem?) -> EmailAddress {
@@ -49,9 +50,29 @@ struct DraftMessage: Sendable {
             ?? identities.first(where: \.isDefault)?.email
             ?? account?.email
             ?? ""
-        let name = identities.first { $0.email.caseInsensitiveCompare(email) == .orderedSame }?.name
-            ?? (account?.email.caseInsensitiveCompare(email) == .orderedSame ? account?.displayName : nil)
-        return EmailAddress(name: name.flatMap { $0.isEmpty ? nil : $0 }, email: email)
+        let identity = identities.first { $0.email.caseInsensitiveCompare(email) == .orderedSame }
+        let isAccount = account?.email.caseInsensitiveCompare(email) == .orderedSame
+        // Why: Gmail stores an empty display name for many aliases and then sends with the account's name
+        let name = nonEmpty(identity?.name)
+            ?? (identity != nil || isAccount
+                ? nonEmpty(identities.first(where: \.isPrimary)?.name) ?? nonEmpty(account?.displayName) : nil)
+        return EmailAddress(name: name, email: email)
+    }
+
+    // The "Reply-to address" set on the send-as identity in Gmail settings
+    static func replyTo(for from: EmailAddress, account: AccountItem?) -> [EmailAddress] {
+        guard let raw = account?.sendAs.first(where: { $0.email.caseInsensitiveCompare(from.email) == .orderedSame })?.replyTo,
+              !raw.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+        var seen = Set<String>()
+        return AddressParser.parseList(raw).addresses.filter {
+            MIMEBuilder.isValidAddress($0.email) && $0.email.caseInsensitiveCompare(from.email) != .orderedSame
+                && seen.insert($0.email.lowercased()).inserted
+        }
+    }
+
+    private static func nonEmpty(_ name: String?) -> String? {
+        guard let name, !name.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return name
     }
 
     // Same ID as `make` gives, without reading any attachment
@@ -98,7 +119,7 @@ struct DraftMessage: Sendable {
         switch ScheduleLabel.parse(name) {
         case .schedule(let label): return label.kind == .scheduled
         case .marker(let kind), .malformed(let kind): return kind == .scheduled
-        case .notOurs: return false
+        case .returned, .notOurs: return false
         }
     }
 

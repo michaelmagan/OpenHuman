@@ -24,9 +24,13 @@ public struct DraftAttachmentInfo: Sendable, Hashable, Codable {
     public var size: Int
     public var contentID: String?
     public var isInline: Bool
+    // Which part of which Gmail message an attachment that came with a draft written elsewhere is; carried unchanged
+    public var remotePartID: String?
+    public var remoteMessageID: String?
 
     public init(localPath: String? = nil, sourceAttachmentID: Int64? = nil, filename: String, mimeType: String,
-                size: Int, contentID: String? = nil, isInline: Bool = false) {
+                size: Int, contentID: String? = nil, isInline: Bool = false, remotePartID: String? = nil,
+                remoteMessageID: String? = nil) {
         self.localPath = localPath
         self.sourceAttachmentID = sourceAttachmentID
         self.filename = filename
@@ -34,6 +38,8 @@ public struct DraftAttachmentInfo: Sendable, Hashable, Codable {
         self.size = size
         self.contentID = contentID
         self.isInline = isInline
+        self.remotePartID = remotePartID
+        self.remoteMessageID = remoteMessageID
     }
 }
 
@@ -67,14 +73,34 @@ public struct DraftInput: Sendable, Hashable {
     public var replyTo: MessageKey?
     public var content: DraftFields?
     public var extraHeaders: [String: String]
+    /// The content is a whole message that already holds its quote and forwarded files, so nothing from the original
+    /// is added to it; only the threading headers come from the message replied to.
+    public var carriesQuote: Bool
+    /// The Gmail message replied to or forwarded when `replyTo` is not known, as for a draft reopened from the list:
+    /// a copy kept from it still threads and still finds the forwarded files.
+    public var replyToGmailMessageID: GmailMessageID?
 
     public init(account: AccountID, mode: DraftMode, replyTo: MessageKey? = nil, content: DraftFields? = nil,
-                extraHeaders: [String: String] = [:]) {
+                extraHeaders: [String: String] = [:], carriesQuote: Bool = false,
+                replyToGmailMessageID: GmailMessageID? = nil) {
         self.account = account
         self.mode = mode
         self.replyTo = replyTo
         self.content = content
         self.extraHeaders = extraHeaders
+        self.carriesQuote = carriesQuote
+        self.replyToGmailMessageID = replyToGmailMessageID
+    }
+}
+
+/// An attachment whose bytes exist only in a draft's Gmail copy. `data` is nil when they could not be fetched.
+public struct RemoteDraftAttachment: Sendable, Hashable {
+    public var attachment: DraftAttachmentInfo
+    public var data: Data?
+
+    public init(attachment: DraftAttachmentInfo, data: Data?) {
+        self.attachment = attachment
+        self.data = data
     }
 }
 

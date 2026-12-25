@@ -3,50 +3,114 @@ import Testing
 import OpenHumanCore
 
 @Suite struct ReminderLabelTests {
-    static let due = Date(timeIntervalSince1970: 1_791_795_600)
-    static let set = due.addingTimeInterval(-3 * 86_400 - 120)
+    static let dec18_1400Z = Date(timeIntervalSince1970: 1_797_602_400)
 
-    @Test func alwaysReminderNameRoundTrips() {
-        let label = ScheduleLabel(kind: .reminder, due: Self.due.addingTimeInterval(30))
-        #expect(label.name == "OpenHuman/Reminder/20261012T0900Z")
-        #expect(ScheduleLabel.parse(label.name) == .schedule(ScheduleLabel(kind: .reminder, due: Self.due)))
-        #expect(ScheduleLabel.parse(OHGmailLabels.reminder) == .marker(.reminder))
-        #expect(ScheduleLabel.parse("OpenHuman/Reminder/soon") == .malformed(.reminder))
+    @Test func names() {
+        let plain = ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z)
+        let noReply = ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z, condition: .ifNoReply)
+        #expect(plain.name == "OpenHuman/Reminder/20261218T1400Z")
+        #expect(noReply.name == "OpenHuman/Reminder/20261218T1400Z-noreply")
+        #expect(ScheduleLabel.someday().name == "OpenHuman/Reminder/Someday")
+        #expect(ScheduleLabel.markerName(.reminder) == OHGmailLabels.reminder)
+        #expect(ScheduleLabel.returnedName == OHGmailLabels.reminderReturned)
     }
 
-    @Test func ifNoReplyNameCarriesTheSetStamp() {
-        let label = ScheduleLabel(kind: .reminderIfNoReply, due: Self.due, setAt: Self.set)
-        #expect(label.name == "OpenHuman/ReminderIfNoReply/20261012T0900Z-20261009T0858Z")
-        #expect(ScheduleLabel.parse(label.name) == .schedule(label))
-        guard case let .schedule(parsed) = ScheduleLabel.parse(label.name) else {
-            Issue.record("not parsed")
+    @Test func roundTripsEveryForm() {
+        let labels = [
+            ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z),
+            ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z, condition: .ifNoReply),
+            ScheduleLabel.someday(),
+            ScheduleLabel(kind: .snoozed, due: Self.dec18_1400Z),
+        ]
+        for label in labels {
+            let parsed = ScheduleLabel.parse(label.name)
+            #expect(parsed == .schedule(label), "\(label.name)")
+        }
+    }
+
+    @Test func legacySnoozeIsAPlainReminder() {
+        guard case let .schedule(label) = ScheduleLabel.parse("OpenHuman/Snoozed/20261218T1400Z") else {
+            Issue.record("legacy stamp did not parse")
             return
         }
-        #expect(parsed.setAt == ScheduleStamp.floorToMinute(Self.set))
-        #expect(ScheduleLabel.parse("OpenHuman/ReminderIfNoReply/20261012T0900Z") == .malformed(.reminderIfNoReply))
-        #expect(ScheduleLabel.parse("OpenHuman/ReminderIfNoReply/20261012T0900Z-x") == .malformed(.reminderIfNoReply))
-        #expect(ScheduleLabel.parse(OHGmailLabels.reminderIfNoReply) == .marker(.reminderIfNoReply))
+        #expect(label.isReminder)
+        #expect(label.condition == .always)
+        #expect(label.kind == .snoozed)
+        #expect(label.name == "OpenHuman/Snoozed/20261218T1400Z")
+        #expect(!label.isSomeday)
     }
 
-    @Test func theKindsDoNotShadowEachOther() {
-        #expect(ScheduleLabel.parse("OpenHuman/ReminderIfNoReply/20261012T0900Z-20261009T0858Z") != .notOurs)
-        #expect(ScheduleLabel.parse("OpenHuman/Reminders") == .notOurs)
-        let names = ["OpenHuman/Reminder/20261012T1000Z", "OpenHuman/Reminder/20261012T0900Z", "OpenHuman/Snoozed/20261012T0800Z"]
-        #expect(ScheduleLabel.schedules(.reminder, in: names).map(\.name) == [names[1], names[0]])
+    @Test func legacyFarFutureSnoozeIsSomeday() {
+        guard case let .schedule(label) = ScheduleLabel.parse("OpenHuman/Snoozed/99991231T0000Z") else {
+            Issue.record("legacy someday did not parse")
+            return
+        }
+        #expect(label.isSomeday)
+        #expect(label.name == "OpenHuman/Snoozed/99991231T0000Z")
     }
 
-    @Test func idsMatchAcrossInstallsAndIgnoreEmailCase() {
-        let a = ReminderIdentity.id(accountEmail: "Me@Example.com", gmailThreadID: "t1", labelName: "OpenHuman/Reminder/20261012T0900Z")
-        let b = ReminderIdentity.id(accountEmail: "me@example.com", gmailThreadID: "t1", labelName: "OpenHuman/Reminder/20261012T0900Z")
-        let other = ReminderIdentity.id(accountEmail: "me@example.com", gmailThreadID: "t2", labelName: "OpenHuman/Reminder/20261012T0900Z")
-        #expect(a == b && a != other)
-        #expect(ReminderIdentity.isDerived(a))
-        #expect(!ReminderIdentity.isDerived(UUID().uuidString))
-        #expect(!ReminderIdentity.isDerived("not-a-uuid"))
+    @Test func markerAndReturned() {
+        #expect(ScheduleLabel.parse("OpenHuman/Reminder") == .marker(.reminder))
+        #expect(ScheduleLabel.parse("OpenHuman/Reminder/Returned") == .returned)
+        #expect(ScheduleLabel.isReminderFamily("OpenHuman/Reminder/Returned"))
+        #expect(ScheduleLabel.isReminderFamily("OpenHuman/Snoozed"))
+        #expect(!ScheduleLabel.isReminderFamily("OpenHuman/Scheduled/20261218T1400Z"))
+        #expect(!ScheduleLabel.isReminderFamily("Work"))
     }
 
-    @Test func uuidV5MatchesTheRfcVector() {
-        let dns = UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")!
-        #expect(ReminderIdentity.uuidV5(namespace: dns, name: "python.org").lowercased() == "886313e1-3b8a-5372-9b90-0c9aee199e5d")
+    @Test(arguments: [
+        "OpenHuman/Reminder/Someday-noreply", "OpenHuman/Reminder/20261218T1400Z-noReply",
+        "OpenHuman/Reminder/20261218T1400Z-", "OpenHuman/Reminder/99991231T0000Z", "OpenHuman/Reminder/returned",
+        "OpenHuman/Reminder/someday", "OpenHuman/Reminder/", "OpenHuman/Snoozed/20261218T1400Z-noreply",
+    ])
+    func malformed(name: String) {
+        if case .malformed = ScheduleLabel.parse(name) {} else {
+            Issue.record("expected .malformed for \(name), got \(ScheduleLabel.parse(name))")
+        }
+    }
+
+    @Test func orderingEarliestFirstPlainBeforeNoReply() {
+        let noReply = ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z, condition: .ifNoReply)
+        let plain = ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z)
+        let later = ScheduleLabel(kind: .reminder, due: Self.dec18_1400Z.addingTimeInterval(60))
+        let someday = ScheduleLabel.someday()
+        #expect([someday, later, noReply, plain].sorted() == [plain, noReply, later, someday])
+    }
+
+    @Test func remindersAcrossBothPrefixes() {
+        let names = [
+            "INBOX", "OpenHuman/Reminder", "OpenHuman/Reminder/Returned", "OpenHuman/Reminder/20261219T0800Z-noreply",
+            "OpenHuman/Snoozed/20261218T1400Z", "OpenHuman/Scheduled/20261001T0000Z", "OpenHuman/Reminder/Someday",
+        ]
+        let expected = [
+            "OpenHuman/Snoozed/20261218T1400Z", "OpenHuman/Reminder/20261219T0800Z-noreply", "OpenHuman/Reminder/Someday",
+        ]
+        #expect(ScheduleLabel.reminders(in: names).map(\.name) == expected)
+    }
+
+    @Test func conditionIsDroppedOutsideTimedReminders() {
+        #expect(ScheduleLabel(kind: .snoozed, due: Self.dec18_1400Z, condition: .ifNoReply).condition == .always)
+        #expect(ScheduleLabel(kind: .reminder, due: ScheduleLabel.somedayDue, condition: .ifNoReply).condition == .always)
+    }
+}
+
+@Suite struct AutomatedSenderTests {
+    @Test(arguments: ["noreply@x.com", "No-Reply@x.com", "notifications@github.com", "donotreply@bank.com",
+                      "bounce-123@lists.example.com"])
+    func automated(address: String) {
+        #expect(AutomatedSender.isAutomated(address))
+        #expect(AutomatedSender.isAutomatedReply(from: address))
+    }
+
+    @Test(arguments: ["mailer-daemon@googlemail.com", "postmaster@example.com"])
+    func bouncesCountAsReplies(address: String) {
+        #expect(AutomatedSender.isAutomated(address))
+        #expect(AutomatedSender.isBounce(address))
+        #expect(!AutomatedSender.isAutomatedReply(from: address))
+    }
+
+    @Test(arguments: ["ana@example.com", "reply@example.com", "team-list@example.com"])
+    func people(address: String) {
+        #expect(!AutomatedSender.isAutomatedReply(from: address))
     }
 }

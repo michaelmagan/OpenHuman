@@ -126,9 +126,20 @@ extension MailEngine {
         try EnginePolicy.checkNetwork(role: configuration.role, what: "fetchDraft")
         if let draft = try store.draft(account: account, gmailDraftID: gmailDraftID) { return draft.id }
         let syncer = try runtimes[account]?.syncer
-            ?? AccountSyncer(account: account, store: store, api: client(for: account), clock: configuration.clock)
+            ?? AccountSyncer(account: account, store: store, api: client(for: account), clock: configuration.clock,
+                             emit: { [eventSink] in eventSink.yield($0) })
         try await syncer.refreshDrafts()
         return try store.draft(account: account, gmailDraftID: gmailDraftID)?.id
+    }
+
+    // Puts the items sync gave up on back to be fetched again; returns how many. Only the syncing app owns the list
+    @discardableResult
+    public func fetchRetiredSyncItemsAgain(account: AccountID) async throws -> Int {
+        try EnginePolicy.checkNetwork(role: configuration.role, what: "fetchRetiredSyncItemsAgain")
+        guard let runtime = runtimes[account] else { return 0 }
+        let added = try await runtime.syncer.fetchRetiredItemsAgain()
+        if added > 0 { await runtime.pokeSync() }
+        return added
     }
 
     public nonisolated func observeConnectivity() -> AsyncStream<[AccountID: AccountConnectivity]> {

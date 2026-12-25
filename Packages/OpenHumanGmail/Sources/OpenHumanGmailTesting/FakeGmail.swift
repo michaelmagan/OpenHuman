@@ -3,6 +3,10 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanMIME
 
+public enum FakeMessageField: Sendable, Hashable {
+    case threadId, historyId, internalDate
+}
+
 public actor FakeGmail: GmailAPI {
     public nonisolated let accountEmail: String
     let clock: any OHClock
@@ -40,6 +44,14 @@ public actor FakeGmail: GmailAPI {
     var inFlight = 0
     var peakInFlight = 0
     var batchModifyRejectsMissingIDs = false
+    var sendKeepsMessageID = false
+    var sendReplacesMessageIDHeader = false
+    var sentHTMLByAttachmentID: String?
+    var keepsUploadedAttachments = false
+    var messageFaults: [String: GmailError] = [:]
+    var batchModifyFaults: [String: GmailError] = [:]
+    var threadFaults: [String: GmailError] = [:]
+    var omittedFields: [String: Set<FakeMessageField>] = [:]
 
     public static let systemLabelIDs = ["INBOX", "SENT", "DRAFT", "TRASH", "SPAM", "STARRED", "IMPORTANT", "UNREAD",
                                         "CHAT", "CATEGORY_PERSONAL", "CATEGORY_SOCIAL", "CATEGORY_PROMOTIONS",
@@ -66,6 +78,19 @@ public actor FakeGmail: GmailAPI {
         failures[method, default: []] += Array(repeating: error, count: count)
     }
 
+    // Fails every messages.get of one message until cleared with nil.
+    public func failMessage(_ id: String, with error: GmailError?) { messageFaults[id] = error }
+
+    // Fails every messages.batchModify that names this message until cleared with nil, as Gmail rejects a whole
+    // request over one message it refuses.
+    public func failBatchModify(ofMessage id: String, with error: GmailError?) { batchModifyFaults[id] = error }
+
+    // Fails every threads.get of one thread until cleared with nil.
+    public func failThread(_ id: String, with error: GmailError?) { threadFaults[id] = error }
+
+    // Renders one message without the named fields, as Gmail sometimes does.
+    public func omitFields(_ fields: Set<FakeMessageField>, ofMessage id: String) { omittedFields[id] = fields }
+
     public func latency(_ method: GmailMethod, _ duration: Duration) { latencies[method] = duration }
 
     public func ambiguousFailureAfterCommit(_ method: GmailMethod) { ambiguousAfterCommit.insert(method) }
@@ -87,6 +112,15 @@ public actor FakeGmail: GmailAPI {
     public func setSendAs(_ identities: [GmailSendAs]) { sendAs = identities }
 
     public func setBatchModifyRejectsMissingIDs(_ on: Bool) { batchModifyRejectsMissingIDs = on }
+
+    // How drafts.send treats the draft's message: Gmail may keep its message id, and may give the sent copy a
+    // Message-ID header of its own instead of the draft's
+    public func setSendKeepsMessageID(_ on: Bool) { sendKeepsMessageID = on }
+    public func setSendReplacesMessageIDHeader(_ on: Bool) { sendReplacesMessageIDHeader = on }
+
+    // Whether a draft or message written from raw bytes keeps its attachments, as Gmail does. Off by default: those
+    // messages hold only their text
+    public func setKeepsUploadedAttachments(_ on: Bool) { keepsUploadedAttachments = on }
 
     public var callLog: [GmailMethod] { calls }
     public func callCount(_ method: GmailMethod) -> Int { calls.filter { $0 == method }.count }
@@ -238,7 +272,10 @@ public actor FakeGmail: GmailAPI {
 
     public func getThread(id: String, format: MessageFormat, metadataHeaders: [String],
                           priority: RequestPriority) async throws -> GmailThread {
-        try await call(.getThread) { try thread(id, format: format, headers: metadataHeaders) }
+        try await call(.getThread) {
+            if let fault = threadFaults[id] { throw fault }
+            return try thread(id, format: format, headers: metadataHeaders)
+        }
     }
 
     public func getThreads(ids: [String], format: MessageFormat, metadataHeaders: [String],
@@ -298,6 +335,7 @@ public actor FakeGmail: GmailAPI {
                            priority: RequestPriority) async throws -> GmailMessage {
         try await call(.getMessage) {
             guard let m = messages[id] else { throw GmailError.notFound("messages/\(id)") }
+            if let fault = messageFaults[id] { throw fault }
             return render(m, format: format, headers: metadataHeaders)
         }
     }
@@ -317,7 +355,8 @@ public actor FakeGmail: GmailAPI {
         return results
     }
 
-    public func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
+    public func getAttachment(messageID: String, attachmentID: String,
+                              priority: RequestPriority) async throws -> Data {
         try await call(.getAttachment) {
             guard let data = messages[messageID]?.attachments[attachmentID] else {
                 throw GmailError.notFound("messages/\(messageID)/attachments/\(attachmentID)")
@@ -335,7 +374,10 @@ public actor FakeGmail: GmailAPI {
             if batchModifyRejectsMissingIDs, ids.contains(where: { messages[$0] == nil }) {
                 throw GmailError.notFound("messages/batchModify")
             }
-            for id in ids where messages[id] != nil { change(id, add: Set(add), remove: Set(remove)) }
+            if let fault = ids.lazy.compactMap({ self.batchModifyFaults[$0] }).first { throw fault }
+            // Gmail takes a trashed message out of the Inbox (and Spam) itself, as messages.trash does
+            let implied: Set<String> = add.contains("TRASH") ? ["INBOX", "SPAM"] : []
+            for id in ids where messages[id] != nil { change(id, add: Set(add), remove: Set(remove).union(implied)) }
         }
     }
 
@@ -390,12 +432,24 @@ public actor FakeGmail: GmailAPI {
         }
     }
 
+    // As Gmail does, a draft joins the thread it names only when it answers a message there: one with no In-Reply-To
+    // or References header starts a thread of its own
     public func createDraft(rawRFC822: Data, threadID: String?) async throws -> GmailDraft {
         try await call(.createDraft) {
-            let mid = addRaw(rawRFC822, labels: ["DRAFT"], threadID: threadID)
+            let joins = threadID != nil && Self.hasThreadingHeaders(rawRFC822)
+            let mid = addRaw(rawRFC822, labels: ["DRAFT"], threadID: joins ? threadID : nil)
             let draftID = "r" + nextID()
             drafts[draftID] = mid
             return GmailDraft(id: draftID, message: render(messages[mid]!, format: .minimal, headers: []))
+        }
+    }
+
+    static func hasThreadingHeaders(_ raw: Data) -> Bool {
+        let text = String(decoding: raw, as: UTF8.self).replacingOccurrences(of: "\r\n", with: "\n")
+        let head = text.range(of: "\n\n").map { text[..<$0.lowerBound] } ?? Substring(text)
+        return head.split(separator: "\n").contains { line in
+            let name = line.lowercased()
+            return name.hasPrefix("in-reply-to:") || name.hasPrefix("references:")
         }
     }
 
@@ -422,11 +476,17 @@ public actor FakeGmail: GmailAPI {
                 throw GmailError.notFound("drafts/\(id)")
             }
             removeMessage(mid)
-            m.id = nextID()
+            if !sendKeepsMessageID { m.id = nextID() }
+            if sendReplacesMessageIDHeader, var headers = m.payload.headers,
+               let index = headers.firstIndex(where: { $0.name.lowercased() == "message-id" }) {
+                headers[index].value = "<\(m.id).sent@fake.openhuman.invalid>"
+                m.payload.headers = headers
+            }
             m.labels = m.labels.subtracting(["DRAFT"]).union(["SENT"])
             m.internalDate = nextDate(nil)
             insert(m)
             recordDeliveries(messageID: m.id, raw: Self.rawRFC822(m.payload))
+            serveSentHTMLByAttachmentID(m.id)
             return render(messages[m.id]!, format: .minimal, headers: [])
         }
     }

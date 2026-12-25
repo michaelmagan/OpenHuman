@@ -19,9 +19,76 @@ import Testing
     }
 
     @Test func plainWordsNeedNothingKept() {
-        let draft = RewriteDraft(RichTextDocument(blocks: [p("One"), .list(ordered: false, items: [[p("two")]]),
-                                                           .paragraph([.text("bold", .bold)])]))
+        let draft = RewriteDraft(RichTextDocument(blocks: [p("One"), p(""), p("Two")]))
         #expect(!draft.keepsParts)
+    }
+
+    // Plain text in their place would drop the formatting, so formatted words and lists are kept too
+    @Test func formattedWordsAndListsAreKept() {
+        #expect(RewriteDraft(RichTextDocument(blocks: [p("One"), .paragraph([.text("bold", .bold)])])).keepsParts)
+        #expect(RewriteDraft(RichTextDocument(blocks: [p("One"), .list(ordered: false, items: [[p("two")]])])).keepsParts)
+    }
+
+    @Test func aListComesBackAsAList() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [.list(ordered: false, items: [[p("one")], [p("two")]])]))
+        #expect(draft.text == "- one\n- two")
+        #expect(draft.merged("- uno\n- dos").blocks == [.list(ordered: false, items: [[p("uno")], [p("dos")]])])
+        #expect(draft.merged("\u{2022} uno\n* dos").blocks == [.list(ordered: false, items: [[p("uno")], [p("dos")]])])
+    }
+
+    @Test func formattingInsideAListItemStays() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [
+            p("Bring:"),
+            .list(ordered: false, items: [[.paragraph([.text("Pack the ", []), .text("tickets", .bold)])], [p("Leave early")]]),
+        ]))
+        #expect(draft.merged("Please bring:\n- Pack the tickets\n- Go early").blocks == [
+            p("Please bring:"),
+            .list(ordered: false, items: [[.paragraph([.text("Pack the ", []), .text("tickets", .bold)])], [p("Go early")]]),
+        ])
+    }
+
+    @Test func numberedAndNestedListsKeepTheirShape() {
+        let nested = Block.list(ordered: true, items: [[p("apples")], [p("pears")]])
+        let draft = RewriteDraft(RichTextDocument(blocks: [
+            .list(ordered: false, items: [[p("fruit"), nested], [p("bread")]]),
+            .list(ordered: true, items: [[p("call")], [p("write")]], start: 3),
+        ]))
+        #expect(draft.text == "- fruit\n  1. apples\n  2. pears\n- bread\n3. call\n4. write")
+        #expect(draft.merged("- fruit\n  1. green apples\n  2. pears\n- rye bread\n3. phone\n4. write").blocks == [
+            .list(ordered: false, items: [[p("fruit"), .list(ordered: true, items: [[p("green apples")], [p("pears")]])],
+                                          [p("rye bread")]]),
+            .list(ordered: true, items: [[p("phone")], [p("write")]], start: 3),
+        ])
+    }
+
+    @Test func aLongerItemAndABlankLineBetweenItemsStayInOneList() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [.list(ordered: false, items: [[p("one")], [p("two")]])]))
+        #expect(draft.merged("- one\n  more on one\n\n- two").blocks == [
+            .list(ordered: false, items: [[.paragraph([.text("one", []), .lineBreak, .text("more on one", [])])], [p("two")]]),
+        ])
+    }
+
+    @Test func aModelThatDropsTheListGivesParagraphs() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [.list(ordered: false, items: [[p("one")], [p("two")]])]))
+        #expect(draft.merged("One and two.").blocks == [p("One and two.")])
+    }
+
+    @Test func dashLinesStayTextWhenTheDraftHadNoList() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [.paragraph([.text("See ", []), .link(plan, [.text("the plan", [])])])]))
+        #expect(draft.merged("- the plan").blocks == [.paragraph([.text("- ", []), .link(plan, [.text("the plan", [])])])])
+    }
+
+    // A selection that starts inside a list item: its first line stays a line of that item, the rest a list
+    @Test func aSelectionStartingInsideAListItemContinuesIt() {
+        let draft = RewriteDraft(RichTextDocument(blocks: [.list(ordered: true, items: [[p("second half")], [p("third")]],
+                                                                 start: 4)]),
+                                 startsInsideParagraph: true)
+        #expect(draft.text == "second half\n5. third")
+        let continued: [Block] = [p("2nd half"), .list(ordered: true, items: [[p("the third")]], start: 5)]
+        #expect(draft.merged("2nd half\n5. the third").blocks == continued)
+        #expect(draft.merged("- 2nd half\n5. the third").blocks == continued, "a marker on the first line is dropped")
+        #expect(RewriteDraft(RichTextDocument(blocks: [.list(ordered: false, items: [[p("half an item")]])]),
+                             startsInsideParagraph: true).text == "half an item")
     }
 
     @Test func aPictureStaysAfterTheLineItFollowed() {
@@ -112,7 +179,9 @@ import Testing
         let draft = RewriteDraft(RichTextDocument(blocks: [.list(ordered: false, items: [[p("first"), photo], [p("second")]]),
                                                            p("End.")]))
         #expect(!draft.text.contains("\u{FFFC}") && draft.imageIDs == ["photo@openhuman"])
-        #expect(draft.merged("- first one\n- second one\nThe end.").inlineImageIDs == ["photo@openhuman"])
+        #expect(draft.merged("- first one\n- second one\nThe end.").blocks == [
+            .list(ordered: false, items: [[p("first one"), photo], [p("second one")]]), p("The end."),
+        ], "the picture goes back into its item and the list stays a list")
     }
 
     @Test func emptyLinesAtTheEdgesOfASelectionStay() {

@@ -341,6 +341,15 @@ public enum SyncedSettings {
         local("labels.superhuman.mapping", .json, .deviceState, uncertain: true, note: "Label ids are per account"),
         local("labels.superhuman.agreement", .json, .deviceState),
         local("block.checked_through", .int, .deviceState),
+        // Reminder, scheduled-send and sync bookkeeping that arrived with the Remind me merge
+        local("notifications.remindersUnified", .bool, .deviceState, storage: defaults),
+        local("reminders.label_migration", .json, .deviceState, scope: .account),
+        local("reminders.label_migration.done", .bool, .deviceState, scope: .account),
+        local("scheduled_send_holds", .json, .deviceState, scope: .account),
+        local("send", .json, .deviceState),
+        local("send_later.held_open", .json, .deviceState),
+        local("sync.failed_items", .json, .deviceState, scope: .account),
+        local("sync.retired_items", .json, .deviceState, scope: .account),
         // Importance learning and classification (AI-related)
         local("importance.learn_from_actions", .bool, .aiRelated),
         local("importance.learn_seed_superhuman", .bool, .aiRelated),

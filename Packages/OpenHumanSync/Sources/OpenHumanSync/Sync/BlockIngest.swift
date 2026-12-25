@@ -36,6 +36,11 @@ enum BlockIngest {
         for message in arrived {
             let from = message.payload?.headers?.first { $0.name.caseInsensitiveCompare("From") == .orderedSame }
                 .flatMap { BlockMatcher.address(fromHeader: $0.value) }
+            // Why: a message is also fetched for the first time when only its labels changed (moved back to the Inbox
+            // on another device before the backfill reached it). Like the recheck, a rule only files mail dated from
+            // its creation on.
+            if let from, let date = message.internalDateValue, let deciding = BlockMatcher.firstMatch(in: rules, address: from),
+               date < deciding.createdAt { continue }
             switch BlockMatcher.decide(from: from, labelIDs: message.labelIds ?? [], rules: rules,
                                        defaultDisposition: defaultDisposition) {
             case .keep: break

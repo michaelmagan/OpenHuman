@@ -7,6 +7,8 @@ struct SenderSweep: Sendable {
     let address: String?
     let account: AccountID?
     let thread: ThreadKey?
+    /// Where the unsubscribe was started, for the sweep's action context. The sweep's command does not depend on it.
+    var location: MailLocation?
 
     enum Scope: Sendable {
         case inbox
@@ -22,7 +24,7 @@ struct SenderSweep: Sendable {
         }.map(\.id)
     }
 
-    var others: SenderSweep { SenderSweep(address: address, account: account, thread: nil) }
+    var others: SenderSweep { SenderSweep(address: address, account: account, thread: nil, location: location) }
 
     var query: String? { query(.inbox) }
 
@@ -44,11 +46,13 @@ extension ThreadActionHandler {
         var capped = false
     }
 
-    func sweepTargets(_ sweep: SenderSweep, scope: SenderSweep.Scope) async -> [ThreadKey] {
-        await sweepPlan(sweep, scope: scope).targets
+    func sweepTargets(_ sweep: SenderSweep, scope: SenderSweep.Scope, trashing: Bool = false) async -> [ThreadKey] {
+        await sweepPlan(sweep, scope: scope, trashing: trashing).targets
     }
 
-    func sweepPlan(_ sweep: SenderSweep, scope: SenderSweep.Scope) async -> SweepPlan {
+    // Why: trash keeps the safety filter (no starred, labelled, replied-to or scheduled conversations) whatever the
+    // scope; "Unsubscribe & trash" sweeps the Inbox and used to take a conversation the user was part of
+    func sweepPlan(_ sweep: SenderSweep, scope: SenderSweep.Scope, trashing: Bool = false) async -> SweepPlan {
         guard let environment else { return SweepPlan() }
         var plan = SweepPlan()
         if let query = sweep.query(scope), let account = sweep.account {
@@ -56,7 +60,7 @@ extension ThreadActionHandler {
                 for try await page in environment.data.search(query, accounts: [account], limit: Self.sweepLimit) {
                     let rows = page.hits.map(\.row)
                     plan.capped = rows.count >= Self.sweepLimit
-                    plan.targets = scope == .all ? sweep.trashable(rows) : rows.map(\.id)
+                    plan.targets = scope == .all || trashing ? sweep.trashable(rows) : rows.map(\.id)
                     let taken = Set(plan.targets)
                     plan.leftOut = rows.count { !taken.contains($0.id) && $0.id != sweep.thread }
                     break
@@ -69,15 +73,21 @@ extension ThreadActionHandler {
         return plan
     }
 
+    // Why: the sweep runs up to a toast's lifetime after the click; going through the registry would read the place
+    // the user is in by then (in Drafts, Delete means the drafts), so it applies its own command
     func sweepSender(_ sweep: SenderSweep, _ action: ActionID, scope: SenderSweep.Scope = .inbox,
                      host: (any ActionHost)?) async {
-        guard let environment else { return }
-        let targets = await sweepTargets(sweep, scope: scope)
+        let trashing = action == .trash
+        let targets = await sweepTargets(sweep, scope: scope, trashing: trashing)
         guard let first = targets.first else { return }
-        var context = host?.actionContext() ?? ActionContext()
+        var context = (host as? AppRouter)?.contentContext() ?? ActionContext()
         context.account = sweep.account ?? first.account
+        context.location = sweep.location
         context.selection = targets
         context.focusedThread = first
-        await environment.actions.run(action, source: .toast, host: host, context: context)
+        let request = ActionRequest(id: action, context: context, source: .toast, host: host)
+        let command: MailCommand = trashing ? .trash(targets) : .markDone(targets)
+        let title = trashing ? Titles.trashed(targets.count) : Titles.markDone(targets.count)
+        await task(apply(command, request, title: title, advances: true))?.value
     }
 }

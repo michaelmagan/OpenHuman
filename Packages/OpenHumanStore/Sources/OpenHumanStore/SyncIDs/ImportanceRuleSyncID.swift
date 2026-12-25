@@ -13,7 +13,7 @@ public enum ImportanceRuleSyncID {
     public static func make(accountEmail: String?, kind: String, value: String, effect: String, splitSyncID: String?,
                             source: String) -> String {
         let fields = ["importance-rule", accountEmail?.lowercased() ?? "*", kind, value, effect, splitSyncID ?? "", source]
-        return ReminderIdentity.uuidV5(namespace: namespace, name: fields.joined(separator: "\u{1F}"))
+        return UUIDv5.make(namespace: namespace, name: fields.joined(separator: "\u{1F}"))
     }
 
     // Why: the split is named by its sync id, the name every device shares; its local id differs per device for the

@@ -40,6 +40,40 @@ extension ComposerTextView {
         }
     }
 
+    func rememberImages(in ranges: [NSRange]) {
+        guard let storage = textStorage else { return }
+        let ns = storage.mutableString
+        for range in ranges where range.length > 0 && NSMaxRange(range) <= storage.length {
+            storage.enumerateAttribute(AttributedBridge.inlineImageKey, in: range) { value, found, _ in
+                guard let contentID = value as? String else { return }
+                for index in found.location..<NSMaxRange(found) where ns.character(at: index) == 0xFFFC {
+                    copiedImages[contentID] = bridge.imageRef(contentID, at: index, in: storage)
+                }
+            }
+        }
+    }
+
+    // A picture of this draft coming back from a copy, cut or drag: with the size and alt text it had, so the paste
+    // default never applies to it. RTFD keeps neither.
+    func knownImageRef(_ contentID: String) -> InlineImageRef {
+        if let ref = copiedImages[contentID] { return ref }
+        if let storage = textStorage {
+            var found: InlineImageRef?
+            storage.enumerateAttribute(AttributedBridge.inlineImageKey,
+                                       in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+                guard value as? String == contentID else { return }
+                let ns = storage.mutableString
+                for index in range.location..<NSMaxRange(range) where ns.character(at: index) == 0xFFFC {
+                    found = bridge.imageRef(contentID, at: index, in: storage)
+                    stop.pointee = true
+                    break
+                }
+            }
+            if let found { return found }
+        }
+        return InlineImageRef(contentID: contentID)
+    }
+
     func imageAttachment(at index: Int) -> InlineImageAttachment? {
         guard let storage = textStorage, index >= 0, index < storage.length,
               storage.attribute(AttributedBridge.inlineImageKey, at: index, effectiveRange: nil) != nil else { return nil }

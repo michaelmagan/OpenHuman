@@ -1,89 +1,99 @@
-import Foundation
 import GRDB
-import OpenHumanCore
 
-/// The splits an account started with get the sync id every device derives for them (`DefaultSplits`), and the
-/// exemptions that name such a split get the rule id derived from that sync id. No rowid or local split id changes.
-/// Every step checks before it acts, so running it twice changes nothing.
-///
-/// Until this version a default split's sync id was its random local id, which no other device shares. A default split
-/// the user renamed, moved or turned off keeps those edits; only its identity changes. A split whose rule was changed
-/// is not recognised as a default split and keeps its id.
-///
-/// Two small tables keep what sync must know afterwards:
-/// - `sync_id_renames`: every sync id changed here, so the old id going away is never taken for a deletion
-/// - `removed_default_splits`: the default splits an account no longer has (deleted, or changed beyond recognition
-///   before sync existed). The copy another device seeds under the shared id is not created here.
 enum SchemaV6 {
-    static let sql = """
-CREATE TABLE IF NOT EXISTS sync_id_renames (old_sync_id TEXT PRIMARY KEY, new_sync_id TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS removed_default_splits (sync_id TEXT PRIMARY KEY);
-"""
+    // The queue's kind list is a CHECK, which SQLite cannot widen in place: the table is rebuilt with the same columns
+    // and rows, and rename_label and delete_label added. Foreign keys are off while a migration runs, so the tables
+    // that reference pending_operations (pending_op_messages, depends_on) keep their rows.
+    //
+    // Why: an earlier iOS build registered this rebuild as "v4"; a store that ran it skips this version, and a store
+    // that did not (main's own v4 is the drafts column) runs it here. The rebuild is skipped when the table already
+    // accepts the new kinds, so both orders end in the same table
+    static let sql = #"""
+DROP TABLE IF EXISTS pending_operations_v6;
+CREATE TABLE pending_operations_v6 (
+  op_id            INTEGER PRIMARY KEY,
+  account_id       INTEGER NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
+  kind             TEXT NOT NULL CHECK (kind IN (
+                     'modify_labels',
+                     'trash',
+                     'untrash',
+                     'upsert_draft',
+                     'delete_draft',
+                     'send_draft',
+                     'create_label',
+                     'rename_label',
+                     'delete_label')),
+  payload_json     TEXT NOT NULL,
+  status           TEXT NOT NULL DEFAULT 'pending'
+                   CHECK (status IN ('pending','in_flight','succeeded','failed','cancelled')),
+  attempts         INTEGER NOT NULL DEFAULT 0,
+  not_before       INTEGER NOT NULL DEFAULT 0,
+  next_retry_at    INTEGER NOT NULL DEFAULT 0,
+  depends_on       INTEGER REFERENCES pending_operations(op_id) ON DELETE SET NULL,
+  coalesce_key     TEXT,
+  origin           TEXT NOT NULL DEFAULT 'app' CHECK (origin IN ('app','cli','scheduler','agent')),
+  claimed_by       TEXT,
+  claimed_at       INTEGER,
+  last_error_code  TEXT,
+  last_error_message TEXT,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL
+);
+INSERT INTO pending_operations_v6 (op_id, account_id, kind, payload_json, status, attempts, not_before, next_retry_at,
+                                   depends_on, coalesce_key, origin, claimed_by, claimed_at, last_error_code,
+                                   last_error_message, created_at, updated_at)
+  SELECT op_id, account_id, kind, payload_json, status, attempts, not_before, next_retry_at, depends_on, coalesce_key,
+         origin, claimed_by, claimed_at, last_error_code, last_error_message, created_at, updated_at
+  FROM pending_operations;
+DROP TABLE pending_operations;
+ALTER TABLE pending_operations_v6 RENAME TO pending_operations;
+CREATE INDEX pending_ops_ready  ON pending_operations (account_id, status, not_before, next_retry_at);
+CREATE INDEX pending_ops_status ON pending_operations (status, updated_at);
+-- The rebuild drops v3's index with the old table; dependents lookups, garbage collection and ON DELETE SET NULL need it.
+CREATE INDEX pending_ops_depends_on ON pending_operations (depends_on);
+"""#
 
     static func migrate(_ db: Database) throws {
+        guard try needsRebuild(db) else { return }
         try db.execute(sql: sql)
-        try identifyDefaultSplits(db)
-        try renameExemptionRules(db)
     }
 
-    private static func recordRename(_ db: Database, from old: String, to new: String) throws {
-        try db.execute(sql: "INSERT OR IGNORE INTO sync_id_renames (old_sync_id, new_sync_id) VALUES (?, ?)",
-                       arguments: [old, new])
+    static func needsRebuild(_ db: Database) throws -> Bool {
+        guard let table = try String.fetchOne(db, sql: "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pending_operations'") else {
+            return false
+        }
+        return !(table.contains("'rename_label'") && table.contains("'delete_label'"))
     }
 
-    // A default split is the oldest split of the account with the seed's rule, created in the same write as the account
-    private static func identifyDefaultSplits(_ db: Database) throws {
-        let accounts = try Row.fetchAll(db, sql: "SELECT account_id, email, added_at FROM accounts ORDER BY account_id")
-        for account in accounts {
-            let id: Int64 = account["account_id"]
-            let email: String = account["email"]
-            let addedAt: Int64 = account["added_at"]
-            for seed in DefaultSplits.seeds {
-                let target = DefaultSplits.syncID(accountEmail: email, kind: seed.kind)
-                if try Int.fetchOne(db, sql: "SELECT 1 FROM splits WHERE sync_id = ?", arguments: [target]) != nil { continue }
-                guard let split = try String.fetchOne(db, sql: """
-                    SELECT split_id FROM splits
-                    WHERE account_id = ? AND rule_text = ? AND created_at = ? AND sync_id = split_id
-                    ORDER BY rowid LIMIT 1
-                    """, arguments: [id, seed.ruleText, addedAt]) else {
-                    try db.execute(sql: "INSERT OR IGNORE INTO removed_default_splits (sync_id) VALUES (?)", arguments: [target])
-                    continue
+    // After every migrate: the rebuild above is skipped by a store that recorded another build's "v6" without
+    // running it. Foreign keys must be off for the rebuild (dropping the table would cascade into pending_op_messages),
+    // and that pragma cannot change inside a transaction, so the caller passes a connection outside one.
+    /// Returns whether the table was rebuilt.
+    @discardableResult
+    static func repair(_ db: Database) throws -> Bool {
+        guard try needsRebuild(db) else { return false }
+        try db.execute(sql: "PRAGMA foreign_keys = OFF")
+        let outcome = Result {
+            try db.inTransaction {
+                // Why: with foreign keys off nothing else notices a reference the rebuild broke; rows that were already
+                // orphaned before it are left alone, so an old inconsistency never stops the store from opening
+                let before = try queueViolations(db)
+                try migrate(db)
+                if try queueViolations(db) > before {
+                    throw StoreError.integrity("pending_operations rebuild broke a foreign key")
                 }
-                try recordRename(db, from: split, to: target)
-                try db.execute(sql: "UPDATE splits SET sync_id = ? WHERE split_id = ?", arguments: [target, split])
+                try SchemaRepair.markRepaired(db)
+                return .commit
             }
         }
+        // Attempted on every path; a connection left without foreign keys is worse than the rebuild's own error
+        try db.execute(sql: "PRAGMA foreign_keys = ON")
+        try outcome.get()
+        return true
     }
 
-    // Only ids that version 5 derived from content are recomputed; an id that is not the old content id (a random one,
-    // or one that came from another device) stays
-    private static func renameExemptionRules(_ db: Database) throws {
-        let rows = try Row.fetchAll(db, sql: """
-            SELECT r.rule_rid, r.kind, r.value, r.effect, r.split_id, r.source, r.sync_id, a.email AS account_email,
-                   s.sync_id AS split_sync_id
-            FROM importance_rules r
-            JOIN splits s ON s.split_id = r.split_id
-            LEFT JOIN accounts a ON a.account_id = r.account_id
-            WHERE r.split_id IS NOT NULL AND s.sync_id IS NOT NULL AND s.sync_id <> s.split_id
-            ORDER BY r.rule_rid
-            """)
-        for row in rows {
-            let email: String? = row["account_email"]
-            let kind: String = row["kind"]
-            let value: String = row["value"]
-            let effect: String = row["effect"]
-            let source: String = row["source"]
-            let localSplit: String = row["split_id"]
-            let splitSync: String = row["split_sync_id"]
-            let old = ImportanceRuleSyncID.make(accountEmail: email, kind: kind, value: value, effect: effect,
-                                                splitSyncID: localSplit, source: source)
-            guard (row["sync_id"] as String?) == old else { continue }
-            let new = ImportanceRuleSyncID.make(accountEmail: email, kind: kind, value: value, effect: effect,
-                                                splitSyncID: splitSync, source: source)
-            if try Int.fetchOne(db, sql: "SELECT 1 FROM importance_rules WHERE sync_id = ?", arguments: [new]) != nil { continue }
-            try recordRename(db, from: old, to: new)
-            try db.execute(sql: "UPDATE importance_rules SET sync_id = ? WHERE rule_rid = ?",
-                           arguments: [new, row["rule_rid"] as Int64])
-        }
+    private static func queueViolations(_ db: Database) throws -> Int {
+        try Row.fetchAll(db, sql: "PRAGMA foreign_key_check(pending_operations)").count
+            + Row.fetchAll(db, sql: "PRAGMA foreign_key_check(pending_op_messages)").count
     }
 }

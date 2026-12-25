@@ -1,0 +1,13 @@
+{
+  "id": "selection.select-all-unloaded",
+  "area": "Select mode",
+  "title": "Select all says what it covers",
+  "steps": [
+    "Open a place with more than 100 conversations and press ⌘A",
+    "Read the window subtitle and the bar above the toasts",
+    "Click Select all N, then press E and undo"
+  ],
+  "expected": "Before: \"100 of N checked\" and a Select all N button. After: \"N checked\" and the action covers N.",
+  "requires": "fake",
+  "addedIn": "2026-12-22"
+}

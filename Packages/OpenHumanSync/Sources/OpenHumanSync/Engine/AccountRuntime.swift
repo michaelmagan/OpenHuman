@@ -17,6 +17,8 @@ struct RuntimeEnvironment: Sendable {
     let jitter: Duration
     let metrics: @Sendable (String) -> SyncMetricsCollector?
     let runnerOverride: (@Sendable (ScheduleKind, RunnerContext) -> (any ScheduleRunner)?)?
+    // Drafts open in this process's composers: a due scheduled send waits while its draft is open
+    var openDrafts: OpenDraftRegistry = .shared
 }
 
 struct RefreshOutcome: Sendable {
@@ -82,7 +84,7 @@ actor AccountRuntime {
         syncer = AccountSyncer(account: account.id, store: env.store, api: api, clock: env.clock,
                                settings: env.syncSettings, metrics: env.metrics(account.email), gate: gate,
                                bodyPolicy: { Self.bodyPolicy(store, downloadBodies: downloadBodies) },
-                               muting: env.store, blocking: env.store, draftEchoes: draftEchoes)
+                               muting: env.store, blocking: env.store, draftEchoes: draftEchoes, emit: env.emit)
     }
 
     static func bodyPolicy(_ store: MailStore, downloadBodies: SettingKey<Bool> = .downloadBodies) -> BodyDownloadPolicy {
@@ -369,11 +371,13 @@ actor AccountRuntime {
     }
 
     private func makeScheduler() -> Scheduler {
+        try? env.store.unifyReminderSchedulerSetting()
         let reachability = env.reachability
         let context = RunnerContext(account: account, store: env.store, syncer: syncer, api: api, clock: env.clock,
                                     jitter: env.jitter, emit: env.emit,
                                     pokeDrainer: { [weak self] in await self?.pokeDrainer() },
                                     isReachable: { reachability.isReachable }, labelsFreshness: LabelsFreshness())
+        let openDrafts = env.openDrafts
         var runners: [any ScheduleRunner] = []
         for kind in [ScheduleKind.reminder, .snooze, .sendLater] where schedulerKinds.contains(kind) {
             if let replacement = env.runnerOverride?(kind, context) {
@@ -383,12 +387,12 @@ actor AccountRuntime {
             switch kind {
             case .reminder: runners.append(ReminderRunner(context))
             case .snooze: runners.append(SnoozeRunner(context))
-            case .sendLater: runners.append(SendLaterRunner(context))
+            case .sendLater: runners.append(SendLaterRunner(context, isDraftBeingEdited: { openDrafts.isOpen($0) }))
             }
         }
         let store = env.store
         return Scheduler(account: account, runners: runners, clock: env.clock,
-                         isEnabled: { kind in (try? store.setting(EnginePolicy.settingKey(kind), scope: .global)) ?? true },
+                         isEnabled: { kind in EnginePolicy.isEnabled(kind, in: store) },
                          emit: env.emit)
     }
 
@@ -409,9 +413,19 @@ actor AccountRuntime {
             watchers.append(Self.watch(store.observeDrafts(account: account, states: [.scheduled])) { [weak self] in
                 await self?.pokeScheduler()
             })
+            var watched = Set<String>()
             for kind in schedulerKinds {
-                watchers.append(Self.watch(store.observeSetting(EnginePolicy.settingKey(kind), scope: .global)) { [weak self] in
-                    await self?.pokeScheduler()
+                for key in EnginePolicy.settingKeys(kind) where watched.insert(key.name).inserted {
+                    watchers.append(Self.watch(store.observeSetting(key, scope: .global)) { [weak self] in
+                        await self?.pokeScheduler()
+                    })
+                }
+            }
+            if schedulerKinds.contains(.sendLater) {
+                // A scheduled send held while its composer was open goes out once the composer closes
+                let closes = env.openDrafts.closes()
+                watchers.append(Task { [weak self] in
+                    for await _ in closes { await self?.pokeScheduler() }
                 })
             }
         }

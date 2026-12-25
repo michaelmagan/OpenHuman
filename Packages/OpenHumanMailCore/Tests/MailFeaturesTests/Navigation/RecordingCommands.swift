@@ -9,8 +9,17 @@ final class RecordingCommands: MailCommanding {
     private let log = Mutex<[String]>([])
     private let scheduleHold = Mutex<Checkpoint?>(nil)
     private let createHold = Mutex<Checkpoint?>(nil)
+    private let sendHold = Mutex<Checkpoint?>(nil)
+    private let sendHook = Mutex<(@Sendable (DraftKey) async -> Void)?>(nil)
+    private let sendStartHook = Mutex<(@Sendable (DraftKey) async -> Void)?>(nil)
+    private let cancelScheduleHook = Mutex<(@Sendable () async -> Void)?>(nil)
+    private let cancelSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
+    private let cancelledSendHook = Mutex<(@Sendable (SendToken) async -> Void)?>(nil)
     private let discardFailure = Mutex<MailPortError?>(nil)
     private let sendFailures = Mutex<[DraftKey: MailPortError]>([:])
+    private let createFailure = Mutex<MailPortError?>(nil)
+    private let threadedCreateFailure = Mutex<MailPortError?>(nil)
+    private let scheduleFailure = Mutex<MailPortError?>(nil)
     private let applied = Mutex<[MailCommand]>([])
 
     init(_ store: FakeMailStore) { self.store = store }
@@ -21,8 +30,28 @@ final class RecordingCommands: MailCommanding {
 
     func holdSchedules(at checkpoint: Checkpoint) { scheduleHold.withLock { $0 = checkpoint } }
     func holdCreates(at checkpoint: Checkpoint) { createHold.withLock { $0 = checkpoint } }
+    // The store has the send; the call returns once the checkpoint is released
+    func holdSends(at checkpoint: Checkpoint) { sendHold.withLock { $0 = checkpoint } }
+    // Runs once the store has the send, before the call returns, as a slow queue would
+    func afterSending(_ body: @escaping @Sendable (DraftKey) async -> Void) { sendHook.withLock { $0 = body } }
+    // Runs as a send call starts, before the store sees it or an injected failure is thrown
+    func beforeSending(_ body: @escaping @Sendable (DraftKey) async -> Void) { sendStartHook.withLock { $0 = body } }
+    // Runs just before the store cancels a schedule, as a scheduler pass that wins the race would
+    func beforeCancellingSchedules(_ body: @escaping @Sendable () async -> Void) { cancelScheduleHook.withLock { $0 = body } }
+    // Runs just before the store cancels a send, as a drainer that takes the send first would
+    func beforeCancellingSends(_ body: @escaping @Sendable (SendToken) async -> Void) { cancelSendHook.withLock { $0 = body } }
+    // Runs once the store has cancelled a send, before the call returns, as a busy writer would
+    func afterCancellingSends(_ body: @escaping @Sendable (SendToken) async -> Void) {
+        cancelledSendHook.withLock { $0 = body }
+    }
     func failDiscards(with error: MailPortError) { discardFailure.withLock { $0 = error } }
     func failSend(of key: DraftKey, with error: MailPortError) { sendFailures.withLock { $0[key] = error } }
+    // Every draft creation fails until cleared with nil
+    func failCreates(with error: MailPortError?) { createFailure.withLock { $0 = error } }
+    // Every reply and reply-all creation fails until cleared with nil, as when the message it answers is gone
+    func failThreadedCreates(with error: MailPortError?) { threadedCreateFailure.withLock { $0 = error } }
+    // Every schedule fails until cleared with nil
+    func failSchedules(with error: MailPortError?) { scheduleFailure.withLock { $0 = error } }
 
     func apply(_ command: MailCommand) async throws -> UndoToken {
         record("apply")
@@ -33,6 +62,10 @@ final class RecordingCommands: MailCommanding {
     func createDraft(_ input: DraftInput) async throws -> (key: DraftKey, version: Int) {
         record("createDraft")
         if let hold = createHold.withLock({ $0 }) { await hold.pass() }
+        if let failure = createFailure.withLock({ $0 }) { throw failure }
+        if input.mode == .reply || input.mode == .replyAll, let failure = threadedCreateFailure.withLock({ $0 }) {
+            throw failure
+        }
         return try await store.createDraft(input)
     }
     func updateDraft(_ key: DraftKey, _ fields: DraftFields, expectedVersion: Int?) async throws -> Int {
@@ -57,21 +90,39 @@ final class RecordingCommands: MailCommanding {
     }
     func send(_ key: DraftKey, undoWindow: Duration) async throws -> SendToken {
         record("send")
+        if let hook = sendStartHook.withLock({ $0 }) { await hook(key) }
         if let failure = sendFailures.withLock({ $0.removeValue(forKey: key) }) { throw failure }
-        return try await store.send(key, undoWindow: undoWindow)
+        let token = try await store.send(key, undoWindow: undoWindow)
+        if let hook = sendHook.withLock({ $0 }) { await hook(key) }
+        if let hold = sendHold.withLock({ $0 }) { await hold.pass() }
+        return token
     }
-    func cancelSend(_ token: SendToken) async throws -> Bool { record("cancelSend"); return try await store.cancelSend(token) }
+    func cancelSend(_ token: SendToken) async throws -> Bool {
+        record("cancelSend")
+        if let hook = cancelSendHook.withLock({ $0 }) { await hook(token) }
+        let cancelled = try await store.cancelSend(token)
+        if let hook = cancelledSendHook.withLock({ $0 }) { await hook(token) }
+        return cancelled
+    }
     func sendNow(_ token: SendToken) async throws -> Bool { record("sendNow"); return try await store.sendNow(token) }
     func scheduleSend(_ key: DraftKey, at: Date) async throws {
         record("scheduleSend")
         if let hold = scheduleHold.withLock({ $0 }) { await hold.pass() }
+        if let failure = scheduleFailure.withLock({ $0 }) { throw failure }
         try await store.scheduleSend(key, at: at)
     }
     func scheduleSend(_ key: DraftKey, at: Date, condition: SendLaterCondition) async throws {
-        record("scheduleSend:\(condition.rawValue)"); try await store.scheduleSend(key, at: at, condition: condition)
+        record("scheduleSend:\(condition.rawValue)")
+        if let failure = scheduleFailure.withLock({ $0 }) { throw failure }
+        try await store.scheduleSend(key, at: at, condition: condition)
     }
     func cancelScheduledSend(_ key: DraftKey) async throws {
-        record("cancelScheduledSend"); try await store.cancelScheduledSend(key)
+        record("cancelScheduledSend")
+        if let hook = cancelScheduleHook.withLock({ $0 }) { await hook() }
+        try await store.cancelScheduledSend(key)
+    }
+    func draftRemoteAttachments(_ key: DraftKey) async throws -> [RemoteDraftAttachment] {
+        try await store.draftRemoteAttachments(key)
     }
     func fetchDraftNow(_ account: AccountID, gmailDraftID: GmailDraftID) async throws -> DraftKey? {
         record("fetchDraftNow"); return try await store.fetchDraftNow(account, gmailDraftID: gmailDraftID)

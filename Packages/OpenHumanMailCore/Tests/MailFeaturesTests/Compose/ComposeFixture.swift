@@ -22,30 +22,35 @@ final class ComposeFixture {
 
     init(corpus: FakeCorpus = .rich(threadCount: 60, now: fixedNow), flags: FeatureFlags = FeatureFlags(),
          writePort: Bool = true, isLiveAccount: Bool = false, ai: AICenter? = nil, liveConnectivity: Bool = false,
-         platform: SystemPlatform? = nil, settings: ((FakeMailStore) -> any SettingsPort)? = nil) {
+         platform: SystemPlatform? = nil, settings: ((FakeMailStore) -> any SettingsPort)? = nil,
+         now: @escaping @Sendable () -> Date = { fixedNow }) {
         store = FakeMailStore(corpus: corpus, options: .init(remoteAck: .immediate, heldSends: .manual,
-                                                             liveConnectivity: liveConnectivity, now: { fixedNow }))
+                                                             liveConnectivity: liveConnectivity, now: now))
         recorder = RecordingCommands(store)
         env = AppEnvironment(data: store, commands: writePort ? recorder : nil, accounts: store,
                              settings: settings?(store) ?? store, isFake: true, featureFlags: flags, platform: platform,
-                             ai: ai, isLiveAccount: isLiveAccount)
+                             ai: ai, isLiveAccount: isLiveAccount, undoClock: now)
         router = env.router
         compose = env.compose
         compose.staging = DirectoryAttachmentStaging(directory: stagingDirectory.url)
         let discard = discardGate
         let held = heldGate
-        compose.timing = ComposeTiming(autosaveDelay: .milliseconds(1), discardWindow: .seconds(6), now: { fixedNow },
+        // Held sends wait on `heldGate` whatever their remaining hold; the other sleeps are autosave, which returns at
+        // once, and the discard window, which waits on `discardGate`
+        let autosave = Duration.milliseconds(1)
+        compose.timing = ComposeTiming(autosaveDelay: autosave, discardWindow: .seconds(6), now: now,
                                        sleep: { duration in
-                                           if duration == .milliseconds(1) { return }
-                                           if duration == .seconds(6) { await discard.wait() } else { await held.wait() }
-                                       })
+                                           if duration == autosave { return }
+                                           await discard.wait()
+                                       },
+                                       sendWait: { _ in await held.wait() })
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = Self.utc
         compose.calendar = calendar
         compose.locale = Locale(identifier: "en_US_POSIX")
         env.overlays.timeZone = Self.utc
         env.overlays.locale = Locale(identifier: "en_US_POSIX")
-        env.overlays.now = { fixedNow }
+        env.overlays.now = now
         env.notices.onPost = { [weak self] toast in self?.postedToasts.append(toast.message) }
         router.start()
     }
@@ -64,6 +69,18 @@ final class ComposeFixture {
     @discardableResult
     func run(_ id: ActionID) async -> Bool {
         await env.actions.run(id, source: .keyboard, host: router)
+    }
+
+    /// `compose.settle()` under the test backstop. A tracked task still waiting on `heldGate` or `discardGate`, which
+    /// the test has not released, records an issue here instead of hanging the whole test run.
+    func settled(sourceLocation: SourceLocation = #_sourceLocation) async {
+        let mark = SettleMark()
+        let compose = self.compose
+        Task { @MainActor in
+            await compose.settle()
+            mark.isDone = true
+        }
+        await eventually({ mark.isDone }, sourceLocation: sourceLocation)
     }
 
     func toast(_ prefix: String) async {
@@ -100,6 +117,11 @@ final class ComposeFixture {
 
 func doc(_ text: String) -> RichTextDocument {
     RichTextDocument(blocks: [.paragraph([.text(text, [])])])
+}
+
+@MainActor
+private final class SettleMark {
+    var isDone = false
 }
 
 final class TestGate: @unchecked Sendable {

@@ -132,8 +132,13 @@ struct FakeMessage: Sendable {
     var listID: String?
     var isFromMe: Bool
 
+    // Why: like the live store, the body carries the Content-IDs of the message's inline parts
     var content: MessageContent {
-        body ?? bodySpec?.content ?? MessageContent(html: nil, text: summary.snippet)
+        let base = body ?? bodySpec?.content ?? MessageContent(html: nil, text: summary.snippet)
+        let ids = Set(summary.attachments.filter(\.isInline).compactMap(\.contentID))
+        guard !ids.isSubset(of: base.inlineContentIDs) else { return base }
+        return MessageContent(html: base.html, text: base.text, textFormat: base.textFormat,
+                              inlineContentIDs: base.inlineContentIDs.union(ids))
     }
 }
 
@@ -341,6 +346,9 @@ struct State: Sendable {
     var failNextRemote: [String] = []
     var failNextCommand: MailPortError?
     var failingDeliveries: [DraftKey: String] = [:]
+    var remoteDraftAttachments: [DraftKey: [RemoteDraftAttachment]] = [:]
+    // Drafts removed by a discard, as the live store keeps their rows marked discarded
+    var discardedDrafts: Set<DraftKey> = []
     var signInOutcomes: [FakeSignInOutcome] = []
     var unsubscribeRequests: [MessageKey] = []
     var searchIncomplete: [AccountID: [SearchIncompleteness]] = [:]

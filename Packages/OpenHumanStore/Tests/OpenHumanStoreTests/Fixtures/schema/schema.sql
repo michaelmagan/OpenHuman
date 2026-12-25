@@ -98,7 +98,7 @@ CREATE TABLE drafts (
   agent_snapshot_json   TEXT,                     -- DraftContent as the agent last wrote it, for review diffs
   last_error            TEXT,
   created_at            INTEGER NOT NULL,
-  updated_at            INTEGER NOT NULL,
+  updated_at            INTEGER NOT NULL, synced_digest TEXT, gone_check_json TEXT, gmail_seen_at INTEGER,
   UNIQUE (account_id, gmail_draft_id)
 );
 

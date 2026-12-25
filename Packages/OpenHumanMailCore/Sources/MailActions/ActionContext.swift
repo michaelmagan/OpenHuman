@@ -49,6 +49,8 @@ public struct ActionContext: Hashable, Sendable {
     public var accountTitles: [String] = []
     /// The search field is open over the list, whether or not its results are shown yet.
     public var searchOpen = false
+    /// "Select all" for the whole place is still loading; the checks are not yet what the header offered.
+    public var selectingEverything = false
 
     public init(scope: ActionScope = .global, account: AccountID? = nil, accountCount: Int = 0,
                 location: MailLocation? = nil, selection: [ThreadKey] = [], checkedCount: Int = 0,
@@ -112,6 +114,7 @@ public enum DisabledReason: Hashable, Sendable, CustomStringConvertible {
     case nothingToRedo
     case other(String)
     case needs(action: String, context: String)
+    case stillSelecting
 
     public var description: String {
         switch self {
@@ -121,12 +124,13 @@ public enum DisabledReason: Hashable, Sendable, CustomStringConvertible {
         case .nothingToRedo: "Nothing to redo"
         case .other(let text): text
         case .needs(let action, let context): "\(action) only works when \(context)"
+        case .stillSelecting: "Still selecting…"
         }
     }
 
     public var announces: Bool {
         switch self {
-        case .unavailable, .noSelection, .needs: true
+        case .unavailable, .noSelection, .needs, .stillSelecting: true
         case .nothingToUndo, .nothingToRedo, .other: false
         }
     }

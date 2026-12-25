@@ -111,11 +111,32 @@ extension ComposeSession {
         if formatState != state { formatState = state }
     }
 
+    // Why: plain text has no HTML to show a forwarded inline picture in, so it goes out as an ordinary attachment;
+    // it is listed with the files, where the user sees it and can remove it
     public var fileAttachments: [DraftAttachmentInfo] {
-        attachments.filter { !$0.isInline }
+        isPlainText ? Self.plainTextParts(attachments) : attachments.filter { !$0.isInline }
     }
 
-    public func addInlineImage(file: URL) -> InlineImageRef? {
+    // Why: a dropped photo went out as it was, with where it was taken and the camera's data; it gets the same
+    // treatment as a pasted one (scaled, turned upright, metadata dropped). A picture that needs none keeps its bytes
+    public func addInlineImage(file: URL) async -> InlineImageRef? {
+        if let picture = await Self.preparedPicture(file: file) {
+            return addInlineImage(picture, named: file.deletingPathExtension().lastPathComponent)
+        }
+        return stageInlineImage(file: file)
+    }
+
+    // Why: decoding and re-encoding a photo of many megapixels takes long enough to stall the window, so it runs off the
+    // main actor. Nil when the file cannot be read or needs no change
+    nonisolated static func preparedPicture(file: URL) async -> PastedImage.Prepared? {
+        await Task.detached(priority: .userInitiated) {
+            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+            let picture = PastedImage.prepared(data, fileExtension: file.pathExtension)
+            return picture.data == data ? nil : picture
+        }.value
+    }
+
+    private func stageInlineImage(file: URL) -> InlineImageRef? {
         let folder = draftKey?.rawValue ?? id.uuidString
         guard var staged = try? services.staging.stage(file, draft: folder) else {
             notice = Notice(.error, String(localized: "Couldn't add the image."))
@@ -130,18 +151,22 @@ extension ComposeSession {
     }
 
     public func addInlineImage(data: Data, fileExtension: String) -> InlineImageRef? {
+        addInlineImage(PastedImage.prepared(data, fileExtension: fileExtension), named: String(localized: "Pasted image"))
+    }
+
+    private func addInlineImage(_ picture: PastedImage.Prepared, named name: String) -> InlineImageRef? {
         let fm = FileManager.default
         let folder = fm.temporaryDirectory.appendingPathComponent("OpenHumanMailPaste-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: folder) }
-        let file = folder.appendingPathComponent(String(localized: "Pasted image") + "." + fileExtension)
+        let file = folder.appendingPathComponent(name + "." + picture.fileExtension)
         do {
             try fm.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try data.write(to: file)
+            try picture.data.write(to: file)
         } catch {
             notice = Notice(.error, String(localized: "Couldn't add the image."))
             return nil
         }
-        return addInlineImage(file: file)
+        return stageInlineImage(file: file)
     }
 
     public func hasInlineImage(_ contentID: String) -> Bool {

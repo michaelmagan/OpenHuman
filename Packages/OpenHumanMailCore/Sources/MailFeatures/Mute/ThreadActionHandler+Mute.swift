@@ -73,6 +73,20 @@ struct MailSteps: Sendable {
             }
         }, undoer: { UndoSequence(port: $0) })
     }
+
+    /// Commands run in order as one change with one undo; a failure takes back the ones already done.
+    static func sequence(_ commands: [MailCommand]) -> MailSteps {
+        MailSteps(perform: { port in
+            var done: [UndoToken] = []
+            do {
+                for command in commands { done.append(try await port.apply(command)) }
+                return try UndoSequence.token(done)
+            } catch {
+                for token in done.reversed() { _ = try? await port.undo(token) }
+                throw error
+            }
+        }, undoer: { UndoSequence(port: $0) })
+    }
 }
 
 struct UndoSequence: MailUndoing {

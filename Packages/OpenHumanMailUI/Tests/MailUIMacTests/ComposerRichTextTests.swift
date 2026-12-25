@@ -199,7 +199,7 @@ import Testing
         #expect(text.string.hasPrefix("Before\n") && text.string.hasSuffix("\u{FFFC}"), "the picture got its own line")
     }
 
-    @Test func pastedFilesArePicturesInTheTextOrAttachments() throws {
+    @Test func pastedFilesArePicturesInTheTextOrAttachments() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("oh-composer-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -217,9 +217,10 @@ import Testing
         let board = clipboard(for: text) { $0.writeObjects([map as NSURL, notes as NSURL]) }
         defer { board.releaseGlobally() }
         text.paste(nil)
+        await text.pendingInlineImages?.value
         #expect(attached == ["notes.txt"], "a file that is no picture is an attachment")
-        #expect(text.document.blocks == [.image(InlineImageRef(contentID: "map@openhuman", width: 24, height: 24, alt: "Map"))],
-                "\(text.document)")
+        #expect(text.document.blocks == [.image(InlineImageRef(contentID: "map@openhuman", alt: "Map"))],
+                "without its bytes the picture keeps having no size, not the placeholder's: \(text.document)")
     }
 
     @Test func theBarsCommandsAreTheKeysEditsAndTheStateFollowsTheSelection() {

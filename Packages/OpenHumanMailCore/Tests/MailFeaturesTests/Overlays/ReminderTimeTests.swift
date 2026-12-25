@@ -30,25 +30,20 @@ private let friday = utc("2026-10-16T10:00:00Z")
         let presets = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 570, weekdaysOnly: false))
         let remind = presets.presets(for: .remind, now: wednesday)
         #expect(remind.first { $0.id == "tomorrowMorning" }?.date == utc("2026-10-15T09:30:00Z"), "tomorrow morning")
-        #expect(remind.first { $0.id == "inTwoDays" }?.date == utc("2026-10-16T09:30:00Z"), "in 2 days")
         #expect(remind.first { $0.id == "nextWeek" }?.date == utc("2026-10-19T09:30:00Z"), "next Monday")
-        let snooze = presets.presets(for: .snooze, now: wednesday)
-        #expect(snooze.first { $0.id == "tomorrowMorning" }?.date == utc("2026-10-15T09:30:00Z"))
-        #expect(snooze.first { $0.id == "weekend" }?.date == utc("2026-10-17T09:00:00Z"), "the weekend keeps its own hour")
+        #expect(remind.first { $0.id == "weekend" }?.date == utc("2026-10-17T09:00:00Z"), "the weekend keeps its own hour")
         let picker = TimePickerModel(kind: .remind, targets: [], presets: presets, locale: Locale(identifier: "en_US_POSIX"),
                                      now: { wednesday }) { _ in }
         picker.openDatePick()
         #expect(picker.datePick?.timeText == "09:30")
     }
 
-    @Test func weekdaysOnlyMovesRemindAndSnoozeOffTheWeekend() {
+    @Test func weekdaysOnlyMovesRemindersOffTheWeekend() {
         let on = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: true))
         let remind = on.presets(for: .remind, now: friday)
         #expect(remind.first { $0.id == "tomorrowMorning" }?.date == utc("2026-10-19T09:00:00Z"), "Saturday → Monday")
-        #expect(remind.first { $0.id == "inTwoDays" }?.date == utc("2026-10-19T09:00:00Z"), "Sunday → Monday")
-        let snooze = on.presets(for: .snooze, now: friday)
-        #expect(snooze.first { $0.id == "tomorrowMorning" }?.date == utc("2026-10-19T09:00:00Z"))
-        #expect(snooze.first { $0.id == "weekend" }?.date == utc("2026-10-17T09:00:00Z"), "This weekend stays")
+        #expect(remind.first { $0.id == "nextWeek" }?.date == utc("2026-10-19T09:00:00Z"), "next Monday")
+        #expect(remind.first { $0.id == "weekend" }?.date == utc("2026-10-17T09:00:00Z"), "This weekend stays")
         let later = on.presets(for: .sendLater, now: friday)
         #expect(later.first { $0.id == "tomorrowMorning" }?.date == utc("2026-10-17T09:00:00Z"), "send later is not moved")
 

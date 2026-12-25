@@ -122,6 +122,9 @@ final class HeldCommands: MailCommanding {
     func deleteSplit(_ account: AccountID, _ key: SplitKey) async throws { try await store.deleteSplit(account, key) }
     func reorderSplits(_ account: AccountID, _ order: [SplitKey]) async throws { try await store.reorderSplits(account, order) }
     func dismissFailedOperation(_ id: FailedOperationInfo.ID) async throws { try await store.dismissFailedOperation(id) }
+    func retryFailedOperation(_ id: FailedOperationInfo.ID) async throws -> UndoToken {
+        try await store.retryFailedOperation(id)
+    }
 }
 
 @MainActor

@@ -28,6 +28,8 @@ public final class GmailClient: GmailAPI {
     init(accountEmail: String, tokens: AccessTokenProvider, transport: HTTPTransport, config: GmailClientConfig,
          clock: any OHClock, metrics: GmailMetricsSink?, limiter: QuotaLimiter, jitter: @escaping @Sendable () -> Double) {
         self.accountEmail = accountEmail
+        var config = config
+        config.retryBackground = Self.boundedForSendDraft(config.retryBackground)
         self.config = config
         executor = RequestExecutor(transport: transport, tokens: tokens, limiter: limiter, clock: clock, config: config,
                                    metrics: metrics, jitter: jitter)
@@ -119,9 +121,10 @@ public final class GmailClient: GmailAPI {
                                   query: Self.formatItems(format, metadataHeaders), priority: priority)
     }
 
-    public func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
+    public func getAttachment(messageID: String, attachmentID: String,
+                              priority: RequestPriority) async throws -> Data {
         let body: GmailMessagePartBody = try await get(.getAttachment, "messages/\(messageID)/attachments/\(attachmentID)",
-                                                       priority: .interactive)
+                                                       priority: priority)
         guard let encoded = body.data else {
             if body.size == 0 { return Data() }
             throw GmailError.decoding("attachment has no data")
@@ -193,9 +196,45 @@ public final class GmailClient: GmailAPI {
                           priority: .queue, resource: "drafts/\(id)")
     }
 
+    // Why: Gmail can take longer than 30 s to send a large draft; giving up early leaves the outcome unknown
     public func sendDraft(id: String) async throws -> GmailMessage {
         struct Body: Encodable { var id: String }
-        return try await send(.sendDraft, "POST", "drafts/send", json: Body(id: id))
+        return try await send(.sendDraft, "POST", "drafts/send", json: Body(id: id), timeout: Self.sendDraftTimeout)
+    }
+
+    public static let sendDraftTimeout: Duration = .seconds(180)
+
+    // Why: a send another process may still be running is not requeued for a fixed lease; one sendDraft call never
+    // runs longer than this, whatever retry policy the client was configured with
+    public static let sendDraftDurationLimit: TimeInterval = 9_000
+
+    // The longest one sendDraft call can run under `policy`, waits for the quota limiter aside: every try the policy
+    // allows plus a token refresh, each cut off at the transport's hard cap, with the longest wait between tries
+    public static func sendDraftMaxDuration(policy: RetryPolicy) -> TimeInterval {
+        let tries = Double(max(policy.maxAttempts, 0) + 1)
+        let between = max(policy.maxRetryAfter, policy.maxDelay).timeInterval
+        return tries * sendDraftTryLimit + max(tries - 1, 0) * between
+    }
+
+    // The longest one sendDraft call of this client can run, under the retry policy it uses for it
+    public var sendDraftMaxDuration: TimeInterval { Self.sendDraftMaxDuration(policy: config.retryBackground) }
+
+    static var sendDraftTryLimit: TimeInterval {
+        sendDraftTimeout.timeInterval * Double(URLSessionTransport.totalTimeoutFactor)
+    }
+
+    // The background policy, cut down only as far as needed for a sendDraft call to end within the limit
+    public static func boundedForSendDraft(_ policy: RetryPolicy) -> RetryPolicy {
+        var bounded = policy
+        while sendDraftMaxDuration(policy: bounded) > sendDraftDurationLimit, bounded.maxAttempts > 1 {
+            bounded.maxAttempts -= 1
+        }
+        if sendDraftMaxDuration(policy: bounded) > sendDraftDurationLimit {
+            let room = Duration.seconds(max(0, sendDraftDurationLimit - 2 * sendDraftTryLimit))
+            bounded.maxRetryAfter = min(bounded.maxRetryAfter, room)
+            bounded.maxDelay = min(bounded.maxDelay, room)
+        }
+        return bounded
     }
 
     public func listHistory(startHistoryID: HistoryID, pageToken: String?, types: [HistoryType], labelID: String?,
@@ -230,11 +269,11 @@ public final class GmailClient: GmailAPI {
     }
 
     private func send<T: Decodable, B: Encodable>(_ method: GmailMethod, _ httpMethod: String, _ path: String,
-                                                  json: B?) async throws -> T {
+                                                  json: B?, timeout: Duration = .seconds(30)) async throws -> T {
         let body = try json.map { try Self.encode($0) }
         let response = try await raw(method, httpMethod, Self.url(Self.apiPath + path), body: body,
                                      contentType: body == nil ? nil : "application/json", priority: .queue,
-                                     resource: path)
+                                     resource: path, timeout: timeout)
         return try Self.decode(T.self, response.body, method: method)
     }
 

@@ -19,6 +19,13 @@ struct DraftRow {
     var agentSnapshot: DraftContent?
     var conflict: DraftRowCodec.RemoteConflict?
     var lastError: String?
+    // The content's digest at the last synced moment; meaningful only while the row is dirty (SchemaV4)
+    var syncedDigest: String?
+    var gmailThreadID: String?
+    // The Gmail copies found gone while the draft was still to be sent (SchemaV5)
+    var goneCheck: GoneDraftCheck?
+    // When the Gmail copy was last known to exist, in store millis (SchemaV5)
+    var gmailSeenAt: Int64?
 
     var isDirty: Bool { localVersion > syncedVersion }
     var opOrigin: OperationOrigin {
@@ -59,6 +66,21 @@ struct DraftRow {
         }
         conflict = DraftRowCodec.decodeConflict(r["remote_conflict_json"])
         lastError = r["last_error"]
+        syncedDigest = r["synced_digest"]
+        gmailThreadID = r["gmail_thread_id"]
+        goneCheck = GoneDraftCheck(json: r["gone_check_json"])
+        gmailSeenAt = r["gmail_seen_at"]
+    }
+
+    // Stored in synced_digest instead of a digest when a draft already reported as gone is changed again
+    static let goneAcknowledgedDigest = "gone"
+
+    var goneAcknowledged: Bool { isDirty && syncedDigest == Self.goneAcknowledgedDigest }
+
+    // Unsynced changes left the text, recipients and files as they were synced: only schedule or review state changed
+    var contentUnchangedSinceSync: Bool {
+        guard isDirty, let syncedDigest, syncedDigest != Self.goneAcknowledgedDigest else { return false }
+        return syncedDigest == MailStore.contentDigest(content)
     }
 
     static func normalized(_ c: DraftContent) -> DraftContent {
@@ -117,10 +139,13 @@ enum DraftMutations {
         if let expectedVersion, expectedVersion != row.localVersion {
             throw StoreError.conflict("draft \(id.rawValue) is at version \(row.localVersion), not \(expectedVersion)")
         }
+        // Why: a send held while its conversation is in Trash or Spam is still scheduled, so a composer saving it
+        // keeps the schedule that moving the conversation back restores
+        let failed = row.state == .failed && !ScheduledSendHold.isHold(row.lastError)
         // Why: a save that repeats the stored content keeps the version, so it uploads nothing and starts no sync
-        if row.state != .failed, DraftRow.normalized(content) == DraftRow.normalized(row.content) { return row.localVersion }
+        if !failed, DraftRow.normalized(content) == DraftRow.normalized(row.content) { return row.localVersion }
         var sets = MailStore.contentColumns(content)
-        if row.state == .failed { sets += unschedule(row) }
+        if failed { sets += unschedule(row) }
         return try bump(row, sets: sets, in: db)
     }
 
@@ -246,8 +271,17 @@ enum DraftMutations {
 
     static func bump(_ row: DraftRow, sets: [(String, DatabaseValue)], in db: Database) throws -> Int {
         let version = row.localVersion + 1
-        var columns = sets.filter { $0.0 != "local_version" && $0.0 != "updated_at" }
+        var columns = sets.filter { $0.0 != "local_version" && $0.0 != "updated_at" && $0.0 != "synced_digest" }
         columns += [("local_version", version.databaseValue), ("updated_at", nowMillis().databaseValue)]
+        // Why: a clean row holds what was last synced. Its digest, taken as the first change makes it dirty, later
+        // tells whether only the schedule changed when the Gmail copy turns out to be gone. A draft the user was
+        // already told is gone records that instead: acting on it again (scheduling it, saving it) is a choice made
+        // knowing it may have been sent, so the next upload creates it again rather than keeping it failed again
+        if !row.isDirty {
+            let goneAcknowledged = row.state == .failed && MailStore.isGmailDraftGoneError(row.lastError)
+            let digest = goneAcknowledged ? DraftRow.goneAcknowledgedDigest : MailStore.contentDigest(row.content)
+            columns.append(("synced_digest", digest.databaseValue))
+        }
         try db.execute(sql: "UPDATE drafts SET \(columns.map { "\($0.0) = ?" }.joined(separator: ", ")) WHERE draft_uuid = ?",
                        arguments: StatementArguments(columns.map(\.1) + [row.uuid.databaseValue]))
         if let tid = row.tid { try ThreadAggregator.refresh(tids: [tid], in: db) }

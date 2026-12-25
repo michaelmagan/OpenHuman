@@ -31,6 +31,7 @@ final class MessageContainerView: NSView {
     private(set) var htmlBody: HTMLBodyView?
     private(set) var plainBody: PlainTextMessageView?
     private var shownBody: ReaderModel.BodyState?
+    private var shownInline: Set<String>?
     private let note: NSTextField
     private(set) var attachmentsStrip: AttachmentStripView?
     private var shownTiles: [AttachmentInfo]?
@@ -214,9 +215,15 @@ final class MessageContainerView: NSView {
         guard message.isExpanded else { return }
         header?.setAccessory(message.accessory)
         updateBanner(message)
+        let inline = servedInline(message)
         if shownBody != message.body {
             shownBody = message.body
+            shownInline = inline
             setBody(message.body, quotesExpanded: message.quotesExpanded)
+        } else if shownInline != inline {
+            // Why: a summary that lists the inline parts after the body was shown needs a view that can serve them
+            shownInline = inline
+            if case .rendered(.html) = message.body { setBody(message.body, quotesExpanded: message.quotesExpanded) }
         }
         plainBody?.update(quotesExpanded: message.quotesExpanded, zoom: controller.zoom)
         if let htmlBody, htmlBody.quotesExpanded != message.quotesExpanded {
@@ -233,6 +240,7 @@ final class MessageContainerView: NSView {
         banner = nil
         bannerState = nil
         shownBody = nil
+        shownInline = nil
         attachmentsStrip = nil
         shownTiles = nil
         inviteHost = nil
@@ -451,6 +459,7 @@ final class MessageContainerView: NSView {
                     await webKit.prepare()
                     guard let self, self.shownBody == body else { return }
                     self.shownBody = nil
+                    self.shownInline = nil
                     if let message = self.message {
                         self.update(message, focused: self.focused, marksFocus: self.marksFocus, now: controller.now())
                     }
@@ -534,12 +543,17 @@ final class MessageContainerView: NSView {
         for view in bodyHost.subviews where view !== htmlBody { view.removeFromSuperview() }
     }
 
+    private func servedInline(_ message: ReaderModel.Message) -> Set<String> {
+        guard case .rendered(.html(let rendered)) = message.body else { return [] }
+        return InlinePartSource.servedIDs(message.summary.attachments, referencedBy: rendered.inlineContentIDs)
+    }
+
     private func inlineSource(_ controller: ReaderViewController) -> InlinePartSource? {
         guard let message, let model = controller.model else { return nil }
         let key = key
         let inline = message.summary.attachments.filter { $0.contentID != nil }
         guard !inline.isEmpty else { return nil }
-        return InlinePartSource(attachments: inline) { [weak model] attachment in
+        return InlinePartSource(message: key, attachments: inline) { [weak model] attachment in
             guard let model else { throw CancellationError() }
             return try await model.attachmentFile(attachment, of: key)
         }
@@ -654,18 +668,26 @@ final class HTMLBodyView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    private static func servedIDs(_ inline: InlinePartSource?, _ rendered: RenderedMessage) -> Set<String> {
+        InlinePartSource.servedIDs(inline?.attachments ?? [], referencedBy: rendered.inlineContentIDs)
+    }
+
     func show(_ rendered: RenderedMessage, imagesAllowed: Bool, inline: InlinePartSource?, quotesExpanded: Bool,
               width: CGFloat, zoom: CGFloat) -> Bool {
         guard let controller else { return false }
         let wantedMode = controller.webKit.mode(for: rendered, imagesAllowed: imagesAllowed)
-        if let current, current.rendered?.contentHash == rendered.contentHash, current.mode == wantedMode {
+        // Why: parts listed after the first load (a summary older than its body) need a fresh view to load the pictures
+        let parts = Self.servedIDs(inline, rendered)
+        if let current, current.rendered?.contentHash == rendered.contentHash, current.mode == wantedMode,
+           Self.servedIDs(current.inlineParts, rendered) == parts {
             if let incoming {
                 controller.webKit.pool.recycle(incoming)
                 self.incoming = nil
             }
             return true
         }
-        if let incoming, incoming.rendered?.contentHash == rendered.contentHash, incoming.mode == wantedMode { return true }
+        if let incoming, incoming.rendered?.contentHash == rendered.contentHash, incoming.mode == wantedMode,
+           Self.servedIDs(incoming.inlineParts, rendered) == parts { return true }
         guard let view = ReaderWebView.make(for: rendered, width: width, webKit: controller.webKit,
                                             imagesAllowed: imagesAllowed, zoom: zoom) else { return false }
         view.awaitsLayoutWidth = true

@@ -389,6 +389,49 @@ import Testing
                                   bodies: .all) == nil)
         #expect(AIThreadLoader.window(data.detail.messages, upTo: nil)?.map(\.id.rowID) == [1, 2, 3, 4])
     }
+
+    static let outlookForward = "<div>Forwarding for visibility.</div><hr style=\"display:inline-block;width:98%\">"
+        + "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><b>From:</b> Carol Example<br><b>Sent:</b> Monday<br>"
+        + "<b>Subject:</b> Venue</div><div><div dir=\"ltr\">The venue contract is signed.</div></div>"
+
+    static func forwardSource() -> OneThread {
+        let subjects = ["FW: Venue", "RE: Venue"]
+        let messages = subjects.enumerated().map { index, subject in
+            MessageSummary(id: MessageKey(account: AccountID(1), rowID: Int64(index + 1),
+                                          gmailMessageID: GmailMessageID("m-\(index + 1)")),
+                           from: EmailAddress(name: "Dana", email: "dana@acme.example"), to: [], cc: [], bcc: [],
+                           date: fixedNow.addingTimeInterval(Double(index) * 60), snippet: "snippet \(index + 1)",
+                           isUnread: true, attachments: [], subject: subject)
+        }
+        var contents: [MessageKey: MessageContent] = [:]
+        for summary in messages { contents[summary.id] = MessageContent(html: Self.outlookForward, text: nil) }
+        return OneThread(detail: ConversationDetail(id: thread, subject: "FW: Venue", messages: messages), contents: contents)
+    }
+
+    @Test func aiAskAndCalendarTextKeepTheForwardedPartOfAnOutlookForward() async throws {
+        let data = Self.forwardSource()
+        let signed = "The venue contract is signed."
+        let loader = AIThreadLoader(data: data, bodyTimeout: .seconds(15))
+        let loaded = try #require(await loader.load(Self.thread, account: Self.account, accountKey: "k", trigger: .user,
+                                                   bodies: .all))
+        let bodies = loaded.input.messages.map(\.bodyText)
+        #expect(bodies.count == 2)
+        #expect(bodies.first?.contains(signed) == true, "a forward keeps the forwarded mail")
+        #expect(bodies.last?.contains(signed) == false, "a reply with the same markup still drops its history")
+        #expect(bodies.allSatisfy { $0.contains("Forwarding for visibility.") })
+
+        let forward = data.detail.messages[0].id
+        let reply = data.detail.messages[1].id
+        let asked = await MailAskRetriever.text(of: forward, isForward: true, data: data)
+        #expect(asked?.contains(signed) == true)
+        let replied = await MailAskRetriever.text(of: reply, isForward: false, data: data)
+        #expect(replied?.contains(signed) == false)
+
+        let calendar = try #require(await CalendarThreadLoader(data: data, bodyTimeout: .seconds(15)).load(Self.thread))
+        #expect(calendar.texts.count == 3)
+        #expect(calendar.texts.dropFirst().first?.contains(signed) == true)
+        #expect(calendar.texts.last?.contains(signed) == false)
+    }
 }
 
 @Suite struct AIPureTests {

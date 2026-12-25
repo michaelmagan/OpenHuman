@@ -124,7 +124,7 @@ import Testing
             ActionCatalog.descriptor($0)?.shortcutHint
         }
         #expect(hints == ["G A", "G R", "G H", "G Y", "G M", "G E"])
-        #expect(ActionCatalog.descriptor(.remind)?.shortcutHint == (ActionCatalog.remindOnH ? "H" : "⇧H"))
+        #expect(ActionCatalog.descriptor(.remind)?.shortcutHint == "H")
         let singleM = ActionCatalog.all.filter { $0.defaultBindings.contains { $0.chords == [KeyBinding.Chord(.character("m"))] } }
             .filter { descriptor in descriptor.defaultBindings.contains { descriptor.scopes(of: $0) != [.calendar] } }
         #expect(singleM.map(\.id) == [.toggleMute] && singleM.first?.module == .mute, "`m` is Mute only")

@@ -3,6 +3,7 @@ import OpenHumanCore
 import OpenHumanGmail
 import OpenHumanGmailTesting
 import OpenHumanStore
+import OpenHumanStoreTesting
 import Testing
 @testable import OpenHumanSync
 
@@ -284,6 +285,77 @@ import Testing
         #expect(try h.draft(id).state == .sent)
     }
 
+    // Send from the composer on a scheduled draft, then Undo: the draft stays a plain draft here and in Gmail, so
+    // neither this scheduler nor another install's sends it on its old time
+    @Test func anUndoneAppSendOfAScheduledDraftLeavesAPlainDraftHereAndInGmail() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil, "the send uploads nothing; its own checks look at Gmail's copy")
+
+        #expect(try h.store.cancelSend(receipt))
+        await drainer.drainOnce()
+        let draft = try h.draft(id)
+        #expect(draft.state == .editing && draft.sendAt == nil && !draft.isDirty)
+        let message = try #require(draft.gmailMessageID).rawValue
+        #expect(lines(try await h.rawOnGmail(message), startingWith: "x-openhuman-send-at").isEmpty)
+        let labels = await h.labelNames(ofMessage: message)
+        #expect(!labels.contains { DraftMessage.isMarkerLabel($0) })
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        let later = h.clock.now.addingTimeInterval(3 * 86_400)
+        #expect(try h.store.dueItems(account: h.account, now: later).scheduledSendsDue.isEmpty)
+    }
+
+    // The app's send of a scheduled draft whose Gmail copy was sent or deleted elsewhere fails as gone. It does not
+    // create the draft again and send it
+    @Test func anAppSendOfAScheduledDraftWhoseGmailCopyIsGoneFailsAsGone() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraft = try #require(try h.draft(id).gmailDraftID).rawValue
+        try await h.gmail.deleteDraft(id: gmailDraft)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        #expect(receipt.upsertOperationID == nil)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+
+        #expect(await h.gmail.callCount(.createDraft) == 0)
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try await h.sentOnGmail().isEmpty)
+        let failed = try h.draft(id)
+        #expect(failed.state == .failed && failed.lastError == MailStore.gmailDraftGoneSendError)
+        #expect(events.sendFailures.map(\.0) == [id])
+    }
+
+    // The app's send of a scheduled draft edited elsewhere is held, and Gmail keeps the other version
+    @Test func anAppSendOfAScheduledDraftEditedElsewhereIsHeldNotOverwritten() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let drainer = h.drainer(api: h.gmail)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraftID = try #require(try h.draft(id).gmailDraftID).rawValue
+        _ = try await h.gmail.updateDraft(id: gmailDraftID,
+                                          rawRFC822: rawDraft(subject: "Fixed a typo", to: "bob@example.com",
+                                                              body: "Synthetic edit from the phone", headers: [:]),
+                                          threadID: nil)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .seconds(10), origin: .app)
+        h.advancePast(receipt)
+        await drainer.drainOnce()
+
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "remote_changed")
+        let onGmail = try await h.gmail.getDraft(id: gmailDraftID, format: .metadata)
+        #expect(SendPipeline.header("Subject", of: onGmail) == "Fixed a typo")
+        #expect(try await h.sentOnGmail().isEmpty)
+    }
+
     @Test func aSendLaterDraftAnotherInstallSentFirstIsNeverSentTwice() async throws {
         let h = try await WriteHarness(clock: sendClock())
         let events = EventLog()
@@ -314,6 +386,36 @@ import Testing
         #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "target_gone")
         #expect(try await h.sentOnGmail().count == 1)
         #expect(await h.gmail.callCount(.sendDraft) == 2)
+    }
+
+    @Test func aScheduledDraftEditedElsewhereBeforeItsTimeIsHeldNotOverwritten() async throws {
+        let h = try await WriteHarness(clock: sendClock())
+        let events = EventLog()
+        let drainer = h.drainer(api: h.gmail, events: events)
+        let id = try await scheduledDraft(h, drainer: drainer)
+        let gmailDraftID = try #require(try h.draft(id).gmailDraftID).rawValue
+        _ = try await h.gmail.updateDraft(id: gmailDraftID,
+                                          rawRFC822: rawDraft(subject: "Fixed a typo", to: "bob@example.com",
+                                                              body: "Synthetic edit from the phone", headers: [:]),
+                                          threadID: nil)
+        await h.gmail.resetAccounting()
+
+        let receipt = try h.store.send(id, undoWindow: .zero, origin: .scheduler)
+        h.advancePast(receipt)
+        #expect(await drainer.drainOnce().failed == 1)
+
+        #expect(await h.gmail.callCount(.updateDraft) == 0)
+        #expect(await h.gmail.callCount(.sendDraft) == 0)
+        #expect(try h.store.operation(receipt.sendOperationID)?.lastErrorCode == "remote_changed")
+        #expect(events.sendFailures.map(\.0) == [id])
+        let onGmail = try await h.gmail.getDraft(id: gmailDraftID, format: .metadata)
+        #expect(SendPipeline.header("Subject", of: onGmail) == "Fixed a typo")
+
+        try await h.syncer.refreshDrafts()
+        let held = try h.draft(id)
+        #expect(held.content.subject == "Fixed a typo")
+        #expect(held.state == .failed && held.lastError == MailStore.remoteChangedSendError)
+        #expect(try await h.sentOnGmail().isEmpty)
     }
 
     @Test func aStaleSendLaterOpIsHandedBackToTheRunnerWithoutTouchingGmail() async throws {
@@ -365,7 +467,7 @@ import Testing
         let ref = try h.ref(h.threads[0])
         _ = try h.store.apply(.archive([ref]), origin: .app)
         await drainer.drainOnce()
-        _ = try h.store.apply(.setReminder(ref, dueAt: h.clock.now, condition: .always), origin: .app)
+        try h.store.setLocalReminderForTesting(ref, dueAt: h.clock.now, condition: .always)
         let reminder = try #require(try h.store.activeReminders(account: h.account, limit: 10).first)
         let fired = try #require(try h.store.fireReminder(reminder.reminder.id, now: h.clock.now, satisfied: false))
         h.instant.advance(by: .seconds(600))
@@ -394,9 +496,51 @@ import Testing
         #expect(await drainer.isStale(op(send, .scheduler)))
         #expect(await !drainer.isStale(op(send, .scheduler, attempts: 1)))
         #expect(await drainer.isStale(op(.createLabel(name: "OpenHuman/Snoozed/20261012T0900Z"), .scheduler)))
+        #expect(await !drainer.isStale(op(.createLabel(name: OHGmailLabels.reminderReturned), .scheduler)))
         var fresh = op(wake, .scheduler)
         fresh.createdAt = clock.now.addingTimeInterval(-60)
         #expect(await !drainer.isStale(fresh))
+    }
+
+    @Test func aLateSnoozeWakeIsNotCancelledAsStale() async throws {
+        let clock = InstantClock(now: Date())
+        let h = try await WriteHarness(clock: clock)
+        try h.store.upsertLabels([
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_marker"), name: "OpenHuman/Snoozed", type: "user"),
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_stamp"), name: "OpenHuman/Snoozed/20261012T0900Z", type: "user"),
+            LabelUpsert(gmailLabelID: GmailLabelID("Label_user"), name: "Projects", type: "user"),
+        ], account: h.account, removeMissing: false)
+        _ = try h.store.upsertMessages([
+            .fixture("snoozed-m", thread: "snoozed-t", labels: ["Label_marker", "Label_stamp"], history: 9_000),
+            .fixture("moved-m", thread: "moved-t", labels: ["Label_user"], history: 9_001),
+        ], account: h.account, generation: 1)
+        let drainer = h.drainer(api: h.gmail)
+        let old = clock.now.addingTimeInterval(-600)
+        func op(add: [String], remove: [String], message: String = "snoozed-m") -> OperationItem {
+            let payload = OperationPayload.modifyLabels(ids: [GmailMessageID(message)], add: add.map { GmailLabelID($0) },
+                                                        remove: remove.map { GmailLabelID($0) }, addNames: [])
+            return OperationItem(id: OperationID(rawValue: 1), accountID: h.account, kind: .modifyLabels, payload: payload,
+                                 status: .inFlight, attempts: 0, notBefore: old, nextRetryAt: old, origin: .scheduler,
+                                 createdAt: old, updatedAt: old)
+        }
+        let wake = op(add: ["INBOX", "UNREAD"], remove: ["Label_marker", "Label_stamp"])
+        let wakeStale = await drainer.isStale(wake)
+        #expect(!wakeStale, "a wake keeps going however late it is")
+        let clear = op(add: [], remove: ["Label_marker", "Label_stamp"])
+        let clearStale = await drainer.isStale(clear)
+        #expect(!clearStale)
+        let other = op(add: ["INBOX"], remove: ["Label_marker", "Label_user"])
+        let otherStale = await drainer.isStale(other)
+        #expect(otherStale, "an op that also removes a user label is still re-evaluated")
+        let archive = op(add: [], remove: ["INBOX"])
+        let archiveStale = await drainer.isStale(archive)
+        #expect(archiveStale)
+        // Archived or snoozed again on another device: Gmail no longer shows the snooze labels this wake removes
+        let overtaken = op(add: ["INBOX", "UNREAD"], remove: ["Label_marker", "Label_stamp"], message: "moved-m")
+        let overtakenSuperseded = await drainer.reminderSuperseded(overtaken)
+        #expect(overtakenSuperseded, "a late wake does not undo a change made elsewhere")
+        let wakeSuperseded = await drainer.reminderSuperseded(wake)
+        #expect(!wakeSuperseded)
     }
 
     private func scheduledDraft(_ h: WriteHarness, drainer: OperationDrainer) async throws -> DraftID {

@@ -67,6 +67,9 @@ private struct StatesFake: MailDataSource {
     }
     #expect(line("owned_elsewhere") == "Another copy of Mail is syncing this account. Quit it to sync here.")
     #expect(line("server_500") == "Gmail is having trouble. Retrying.")
+    #expect(line("items_held") == "Some messages couldn't be loaded. Sync is paused while Mail retries them.")
+    #expect(StatusModel.syncFailureText("items_held", account: "Work account")
+        == "Some messages couldn't be loaded. Sync is paused while Mail retries them.")
     #expect(line("unauthorized") == "Gmail refused access to this account. Retrying.")
     #expect(line("forbidden:insufficientPermissions") == "Gmail refused access to this account. Retrying.")
     for code in ["bad_request:invalid", "not_found", "decoding", "store", "mapping", "refused_by_guard", "error"] {

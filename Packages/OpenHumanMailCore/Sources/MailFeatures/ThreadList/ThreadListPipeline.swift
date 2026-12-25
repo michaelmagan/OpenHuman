@@ -39,6 +39,9 @@ actor ThreadListPipeline {
     private var pagingFailed = false
     private var liveFailed = false
     private var refreshing = Set<Int>()
+    private var refreshesEverything = false
+    private var everythingPaused = false
+    private var everythingPause: @Sendable () async -> Void = {}
 
     static let minimumRefreshInterval: TimeInterval = 2
     static let maximumPageAge: TimeInterval = 30
@@ -186,6 +189,44 @@ actor ThreadListPipeline {
         scheduleBuild()
     }
 
+    /// While every conversation of the place is checked, pages out of view follow the place too, so the header count
+    /// stays near the truth: stale pages are read again now, then at most once per pause. An action does not rely on
+    /// them; it matches its targets with the place's keys first.
+    func refreshEverything(_ on: Bool, pause: @escaping @Sendable () async -> Void) {
+        let starts = on && !refreshesEverything
+        refreshesEverything = on
+        everythingPause = pause
+        // Why: a new hold reads stale pages at the click even while the pause of an earlier hold still runs
+        guard on, starts || !everythingPaused else { return }
+        refreshStalePages(now: true)
+        if !everythingPaused { pauseEverything() }
+    }
+
+    private func refreshStalePages(now: Bool = false) {
+        guard refreshesEverything, now || !everythingPaused else { return }
+        let size = ThreadListModel.pageSize
+        let stale = assembler.pages.indices.filter { k in
+            (k + 1) * size > assembler.live.count && assembler.pages[k].generation < liveGeneration && !refreshing.contains(k)
+        }
+        guard !stale.isEmpty else { return }
+        for k in stale { startRefresh(k) }
+        if !everythingPaused { pauseEverything() }
+    }
+
+    private func pauseEverything() {
+        everythingPaused = true
+        let pause = everythingPause
+        Task { [weak self] in
+            await pause()
+            await self?.resumeEverything()
+        }
+    }
+
+    private func resumeEverything() {
+        everythingPaused = false
+        refreshStalePages()
+    }
+
     func refreshPages(visible range: Range<Int>) {
         guard !assembler.pages.isEmpty, !range.isEmpty else { return }
         let size = ThreadListModel.pageSize
@@ -258,6 +299,7 @@ actor ThreadListPipeline {
             pendingFailure = nil
             await deliver(build)
             fetchIfNeeded()
+            refreshStalePages()
         }
         draining = false
     }

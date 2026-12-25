@@ -263,6 +263,75 @@ struct ReaderViewTests {
         #expect(h.container(key)?.attachmentsStrip == nil, "an inline image alone leaves no attachment strip")
     }
 
+    @Test func anInlineImageLoadsWhenTheSummaryListsItAfterTheBodyIsShown() async throws {
+        let folder = TemporaryDirectory("reader-ui-inline-late", isDirectory: true)
+        defer { folder.cleanup() }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let pngFile = folder.url.appendingPathComponent("chart.png")
+        try TestImages.png(width: 12, height: 8).write(to: pngFile)
+        // Why: other tests load ohcid:chart@x in the same web process, and WebKit would serve it from its cache
+        let cid = "late-\(UUID().uuidString)@x"
+        let chart = AttachmentInfo(id: 2, filename: "chart.png", mimeType: "image/png", size: 100, contentID: cid, isInline: true)
+        let early = ConversationDetail(id: F.thread(10), subject: "Files", messages: [F.summary(1000)])
+        let key = early.messages[0].id
+        let html = "<p>See the chart:</p><img src=\"cid:\(cid)\" width=\"12\" height=\"8\">"
+        let body = MessageContent(html: html, text: nil, inlineContentIDs: [cid])
+        let source = UITestSource(details: [early], bodies: [key: body], files: [2: pngFile], keepsDetailsOpen: true)
+        let h = try await ReaderHarness.make(source, thread: early.id)
+        defer { h.close() }
+        let script = """
+            const img = document.images[0];
+            if (!img) { return -1; }
+            if (!img.complete) { await new Promise(done => { img.addEventListener('load', done); img.addEventListener('error', done); }); }
+            return img.naturalWidth;
+            """
+        let first = try await h.shownWebView(key)
+        let before = try await first.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
+        #expect(before == 0, "the summary lists no parts yet, so the picture cannot be served")
+
+        source.emit(ConversationDetail(id: early.id, subject: "Files", messages: [F.summary(1000, attachments: [chart])]))
+        try await until { h.container(key)?.htmlBody?.current?.inlineParts?.attachment(forContentID: cid) != nil }
+        let web = try await h.shownWebView(key)
+        let loaded = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
+        #expect(loaded == 12)
+        #expect(h.container(key)?.attachmentsStrip == nil, "an inline image alone leaves no attachment strip")
+    }
+
+    @Test func twoMessagesThatReuseAContentIDEachShowTheirOwnPicture() async throws {
+        let folder = TemporaryDirectory("reader-ui-inline-shared-cid", isDirectory: true)
+        defer { folder.cleanup() }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let small = folder.url.appendingPathComponent("small.png")
+        try TestImages.png(width: 12, height: 8).write(to: small)
+        let large = folder.url.appendingPathComponent("large.png")
+        try TestImages.png(width: 30, height: 20).write(to: large)
+        // Why: senders reuse IDs like Outlook's image001.png@...; a fresh one per run keeps other tests out of the cache
+        let cid = "image001.png@\(UUID().uuidString)"
+        let script = """
+            const img = document.images[0];
+            if (!img) { return -1; }
+            if (!img.complete) { await new Promise(done => { img.addEventListener('load', done); img.addEventListener('error', done); }); }
+            return img.naturalWidth;
+            """
+        func shownWidth(thread: Int64, file: URL) async throws -> Int? {
+            let part = AttachmentInfo(id: 2, filename: "image001.png", mimeType: "image/png", size: 100, contentID: cid, isInline: true)
+            let detail = ConversationDetail(id: F.thread(thread), subject: "Logo", messages: [F.summary(thread * 100, attachments: [part])])
+            let key = detail.messages[0].id
+            let html = "<p>Our logo:</p><img src=\"cid:\(cid)\">"
+            let source = UITestSource(details: [detail], bodies: [key: MessageContent(html: html, text: nil)], files: [2: file])
+            let h = try await ReaderHarness.make(source, thread: detail.id)
+            defer { h.close() }
+            let web = try await h.shownWebView(key)
+            return try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? Int
+        }
+        let first = try await shownWidth(thread: 21, file: small)
+        #expect(first == 12)
+        let second = try await shownWidth(thread: 22, file: large)
+        #expect(second == 30, "the second message shows its own picture, not the first message's cached one")
+        let again = try await shownWidth(thread: 21, file: small)
+        #expect(again == 12, "going back shows the first message's picture again")
+    }
+
     @Test func aRiskyAttachmentAsksBeforeItOpensAndADocumentDoesNot() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("privacy-f10-ui-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

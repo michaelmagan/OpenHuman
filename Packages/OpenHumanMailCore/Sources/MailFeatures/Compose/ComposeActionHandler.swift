@@ -88,7 +88,10 @@ final class ComposeActionHandler: ActionHandler {
 extension ComposeManager {
     func saveAsSnippet(_ session: ComposeSession) async {
         guard let commands = environment.commands else { return }
-        let html = ComposeSerializer.html(session.document, signature: nil)
+        // Why: a snippet stores only HTML; a picture's bytes stay with this draft, so a saved picture would come back
+        // as a broken placeholder and send nothing. Pictures are left out, and the notice says so
+        let hadPictures = !session.document.inlineImageIDs.isEmpty
+        let html = ComposeSerializer.html(session.document.keepingImages([]), signature: nil)
         let subject = session.subject.trimmingCharacters(in: .whitespaces)
         let name = subject.isEmpty ? String(session.plainText.prefix(40)).trimmingCharacters(in: .whitespacesAndNewlines) : subject
         let variables = SnippetExpander.variableNames(in: session.plainText).map { SnippetVariableInfo(name: $0) }
@@ -96,8 +99,10 @@ extension ComposeManager {
             let saved = try await commands.upsertSnippet(SnippetInfo(account: session.account.id, name: name,
                                                                      subject: subject.isEmpty ? nil : subject,
                                                                      bodyHTML: html, variables: variables))
-            environment.notices.post(String(localized: "Saved snippet “\(saved.name)”"), style: .info,
-                                     duration: NoticeCenter.infoDuration)
+            let message = hadPictures
+                ? String(localized: "Saved snippet “\(saved.name)” without its pictures")
+                : String(localized: "Saved snippet “\(saved.name)”")
+            environment.notices.post(message, style: .info, duration: NoticeCenter.infoDuration)
         } catch {
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't save the snippet. \(detail)"))

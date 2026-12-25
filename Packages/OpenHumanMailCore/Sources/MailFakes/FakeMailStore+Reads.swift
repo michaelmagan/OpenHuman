@@ -65,6 +65,10 @@ extension FakeMailStore {
         }
     }
 
+    public func threadKeys(_ location: MailLocation, account: AccountID, limit: Int) async throws -> [ThreadKey] {
+        try state.withLock { s in try s.entries(location, account: account).prefix(max(limit, 0)).map(\.key) }
+    }
+
     public func threadDetail(_ key: ThreadKey) -> AsyncThrowingStream<ConversationDetail?, Error> {
         stream { s in s.detail(key) }
     }
@@ -132,6 +136,10 @@ extension FakeMailStore {
         }
     }
 
+    public func searchPlaces(_ query: String) -> SearchPlaces {
+        (try? FakeQuery.parse(query, mode: .search))?.places ?? .none
+    }
+
     public func searchGmail(_ query: String, account: AccountID) async throws -> Int {
         let outcome: Result<Int, MailPortError> = try mutate { s in
             _ = try FakeQuery.parse(query, mode: .search)
@@ -164,6 +172,15 @@ extension FakeMailStore {
 
     public func sentConversation(_ draft: DraftKey) async throws -> ThreadKey? {
         state.withLock { s in s.sent.last { $0.draft == draft }?.thread }
+    }
+
+    // The fake removes a draft when it sends or discards it. Like the live store, a draft it never knew is unknown
+    public func draftOutcome(_ draft: DraftKey) async throws -> DraftStatus? {
+        state.withLock { s -> DraftStatus? in
+            if let row = s.drafts[draft] { return row.status }
+            if s.sent.contains(where: { $0.draft == draft }) { return .sent }
+            return s.discardedDrafts.contains(draft) ? .discarded : nil
+        }
     }
 
     public func reviewQueue(_ account: AccountID?) -> AsyncThrowingStream<[DraftSummary], Error> {

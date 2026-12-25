@@ -219,11 +219,11 @@ import Testing
             return
         }
         #expect(sheet.sections.map(\.title) == ["Navigate", "Act", "Write"])
-        let bound = f.registry.descriptors.filter { !$0.defaultBindings.isEmpty }.map(\.id)
+        let bound = f.registry.descriptors.filter { !$0.defaultBindings.isEmpty && !$0.isHiddenAlias }.map(\.id)
         #expect(Set(sheet.allLines.map(\.action)) == Set(bound), "every bound action of the effective catalog")
         #expect(sheet.allLines.first { $0.action == .markDone }?.keys == ["Y"], "the user's override, not E")
-        sheet.filter = "snooze"
-        #expect(sheet.sections.flatMap(\.lines).contains { $0.action == .snooze })
+        sheet.filter = "remind"
+        #expect(sheet.sections.flatMap(\.lines).contains { $0.action == .remind })
         #expect(!sheet.sections.flatMap(\.lines).contains { $0.action == .markDone })
         sheet.filter = ""
         #expect(sheet.sections.count == 3)

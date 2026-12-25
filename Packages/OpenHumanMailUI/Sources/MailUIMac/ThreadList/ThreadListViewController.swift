@@ -54,8 +54,8 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         didSet { if isViewLoaded { updateEmptyState() } }
     }
     public weak var host: ThreadListHost?
-    public var swipeActions: (leading: [ActionID], trailing: [ActionID]) = ([.markDone], [ThreadListActionIDs.snooze, .trash])
-    public var hoverActions: [ActionID] = [.markDone, ThreadListActionIDs.snooze, .remind]
+    public var swipeActions: (leading: [ActionID], trailing: [ActionID]) = ([.markDone], [.remind, .trash])
+    public var hoverActions: [ActionID] = [.markDone, .remind]
     public var onTableUpdate: ((ThreadListChange, Duration) -> Void)?
     /// Draws the selection as in a key (`true`) or inactive (`false`) window regardless of the window, for renders.
     var selectionEmphasisOverride: Bool? {
@@ -598,8 +598,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         switch action {
         case .markDone: String(localized: "Mark done")
         case .trash: String(localized: "Trash")
-        case ThreadListActionIDs.snooze: String(localized: "Snooze")
-        case .remind: String(localized: "Remind me")
+        case .remind, ThreadListActionIDs.snooze: String(localized: "Remind me")
         case ThreadListActionIDs.label: String(localized: "Label")
         case ThreadListActionIDs.reply: String(localized: "Reply")
         case ThreadListActionIDs.toggleRead:
@@ -612,8 +611,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         switch action {
         case .markDone: "checkmark"
         case .trash: "trash"
-        case ThreadListActionIDs.snooze: "clock"
-        case .remind: "bell"
+        case .remind, ThreadListActionIDs.snooze: "bell"
         case ThreadListActionIDs.label: "tag"
         case ThreadListActionIDs.reply: "arrowshape.turn.up.left"
         case ThreadListActionIDs.toggleRead: "envelope.badge"
@@ -639,8 +637,9 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
 
     private func customActions(for row: ThreadRow) -> [NSAccessibilityCustomAction] {
         guard let host = resolvedHost else { return [] }
-        let ids: [ActionID] = [.markDone, .trash, ThreadListActionIDs.snooze, .remind, ThreadListActionIDs.reply,
+        var ids: [ActionID] = [.markDone, .trash, .remind, ThreadListActionIDs.reply,
                                ThreadListActionIDs.toggleRead]
+        if row.reminderAt != nil || row.snoozedUntil != nil { ids.insert(.unsnooze, at: 3) }
         let key = row.id
         var actions = ids.filter(host.threadListCanPerform).map { action in
             NSAccessibilityCustomAction(name: Self.title(action, row: row)) { [weak self] in
@@ -679,7 +678,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     static let rowMenuSections: [[ActionID]] = [
         [.openThread, .reply, .replyAll, .forward],
         [.sendDrafts, .sendScheduledNow],
-        [.markDone, .moveToInbox, .snooze, .remind, .label, .move],
+        [.markDone, .moveToInbox, .remind, .unsnooze, .label, .move],
         [.toggleStar, .toggleRead, .toggleMute, .autoLabelWrong],
         [.blockSender, .blockDomain],
         [.spam, .notSpam, .trash],
@@ -733,16 +732,17 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     static func swipeFill(_ action: ActionID, theme: ThemeTokens) -> ThemeColor {
         switch action {
         case .trash: theme.component.swipe.trash
-        case ThreadListActionIDs.snooze: theme.component.swipe.snooze
+        case .remind, ThreadListActionIDs.snooze: theme.component.swipe.snooze
         default: theme.component.swipe.done
         }
     }
 
     @discardableResult
     func performRowAction(_ action: ActionID, key: ThreadKey) -> Bool {
-        guard let model, let host = resolvedHost, model.row(for: key) != nil, host.threadListCanPerform(action) else {
-            return false
-        }
+        guard let model, let host = resolvedHost, model.row(for: key) != nil else { return false }
+        // Why: while "Select all" loads, an action on a checked row is refused out loud, as from the keyboard
+        if model.isChecked(key), model.checkingEverything { return host.threadListPerform(action) }
+        guard host.threadListCanPerform(action) else { return false }
         if model.isChecked(key) { model.setCursor(key) } else { model.click(key) }
         return host.threadListPerform(action)
     }
@@ -806,7 +806,7 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
     @discardableResult
     func clearChecks() -> Bool {
         guard model?.clearChecks() == true else { return false }
-        announce(String(localized: "No conversations checked"))
+        announceChecks()
         return true
     }
 
@@ -817,10 +817,14 @@ public final class ThreadListViewController: NSViewController, NSTableViewDataSo
         if model.checkedCount != before { announceChecks() }
     }
 
+    /// Says the new count of checks. When the change stopped "Select all", one announcement says both, so neither
+    /// cuts off the other.
     private func announceChecks() {
-        guard let count = model?.checkedCount else { return }
-        announce(count == 0 ? String(localized: "No conversations checked")
-                 : String(localized: "\(count) conversations checked"))
+        guard let model else { return }
+        let count = model.checkedCount
+        let checks = count == 0 ? String(localized: "No conversations checked")
+                                : String(localized: "\(count) conversations checked")
+        announce(model.stopCheckEverythingForChecks() ? String(localized: "Select all stopped. \(checks)") : checks)
     }
 
     private func announce(_ text: String) {

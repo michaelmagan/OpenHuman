@@ -1,0 +1,15 @@
+{
+  "id": "reader.wide-message-pans",
+  "area": "Reader",
+  "title": "A message wider than the pane pans sideways with the trackpad",
+  "steps": [
+    "Open an HTML newsletter that is wider than the reading pane (narrow the window until a scrollbar shows under it)",
+    "Swipe sideways with two fingers over the message, then flick and let go",
+    "Swipe up and down over the message, slightly diagonally",
+    "With a mouse, hold Shift and turn the wheel over the message; then open a message that fits and swipe sideways"
+  ],
+  "deepLink": null,
+  "expected": "Sideways swipes pan the wide message and coast to a stop with momentum; the conversation does not move. Up and down swipes scroll the conversation and the message does not drift sideways. Shift + wheel pans the message. A message that fits does not move sideways.",
+  "requires": "real",
+  "addedIn": "2026-12-22"
+}

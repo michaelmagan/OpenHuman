@@ -198,7 +198,7 @@ public final class InviteCenter {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = try handle.read(upToCount: ICSParser.maxBytes) ?? Data()
-        return String(decoding: data, as: UTF8.self)
+        return ICSParser.text(from: data, cappedRead: data.count >= ICSParser.maxBytes)
     }
 
     static func answerKey(_ invite: CalendarInvite, account: AccountID) -> String {

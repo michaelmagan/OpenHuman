@@ -1,0 +1,59 @@
+From: Alice Example <alice@example.com>
+To: Bob Example <bob@example.org>
+Subject: Invitation: Design review @ Thu Dec 3, 2026 10:00 - 11:00 (UTC)
+Date: Tue, 01 Dec 2026 09:14:00 +0000
+Message-ID: <corpus-14@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed14"
+
+--mixed14
+Content-Type: multipart/alternative; boundary="alt14"
+
+--alt14
+Content-Type: text/plain; charset="UTF-8"
+Content-Transfer-Encoding: 7bit
+
+Design review
+Thursday Dec 3, 2026 10:00 - 11:00 (UTC)
+Join: https://meet.example.com/abc-defg-hij
+
+--alt14
+Content-Type: text/html; charset="UTF-8"
+Content-Transfer-Encoding: 7bit
+
+<p><b>Design review</b></p><p>Thursday Dec 3, 2026 10:00 - 11:00 (UTC)</p><p><a href="https://meet.example.com/abc-defg-hij">Join</a></p>
+--alt14
+Content-Type: text/calendar; charset="UTF-8"; method=REQUEST
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+PRODID:-//Example//Corpus//EN
+VERSION:2.0
+METHOD:REQUEST
+BEGIN:VEVENT
+DTSTART:20261203T100000Z
+DTEND:20261203T110000Z
+UID:corpus-14@example.com
+ORGANIZER;CN=Alice Example:mailto:alice@example.com
+ATTENDEE;CN=Bob Example;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.org
+SUMMARY:Design review
+LOCATION:Room 4
+SEQUENCE:0
+STATUS:CONFIRMED
+END:VEVENT
+END:VCALENDAR
+
+--alt14--
+--mixed14
+Content-Type: application/ics; name="invite.ics"
+Content-Disposition: attachment; filename="invite.ics"
+Content-Transfer-Encoding: base64
+
+QkVHSU46VkNBTEVOREFSDQpQUk9ESUQ6LS8vRXhhbXBsZS8vQ29ycHVzLy9FTg0KVkVSU0lPTjoy
+LjANCk1FVEhPRDpSRVFVRVNUDQpCRUdJTjpWRVZFTlQNCkRUU1RBUlQ6MjAyNjEyMDNUMTAwMDAw
+Wg0KRFRFTkQ6MjAyNjEyMDNUMTEwMDAwWg0KVUlEOmNvcnB1cy0xNEBleGFtcGxlLmNvbQ0KT1JH
+QU5JWkVSO0NOPUFsaWNlIEV4YW1wbGU6bWFpbHRvOmFsaWNlQGV4YW1wbGUuY29tDQpBVFRFTkRF
+RTtDTj1Cb2IgRXhhbXBsZTtQQVJUU1RBVD1ORUVEUy1BQ1RJT047UlNWUD1UUlVFOm1haWx0bzpi
+b2JAZXhhbXBsZS5vcmcNClNVTU1BUlk6RGVzaWduIHJldmlldw0KTE9DQVRJT046Um9vbSA0DQpT
+RVFVRU5DRTowDQpTVEFUVVM6Q09ORklSTUVEDQpFTkQ6VkVWRU5UDQpFTkQ6VkNBTEVOREFSDQo=
+--mixed14--

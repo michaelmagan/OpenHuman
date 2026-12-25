@@ -5,8 +5,8 @@ import Synchronization
 public enum ReplyComposer {
     public static func skeleton(for original: ReplyContext, mode: ReplyMode,
                                 myAddresses: [String], locale: Locale, timeZone: TimeZone) -> ReplySkeleton {
-        let mine = Set(myAddresses.map { $0.lowercased() })
-        func isMe(_ a: EmailAddress) -> Bool { mine.contains(a.email.lowercased()) }
+        let mine = Set(myAddresses.map(mailbox))
+        func isMe(_ a: EmailAddress) -> Bool { mine.contains(mailbox(a.email)) }
 
         let fromMe = original.from.map(isMe) ?? false
         let target: [EmailAddress] = fromMe ? original.to
@@ -75,6 +75,17 @@ public enum ReplyComposer {
         return refs
     }
 
+    // The mailbox an address delivers to: Gmail ignores dots and a +tag in the local part, and googlemail.com is
+    // gmail.com. Other domains are compared as written, since a +tag or a dot can mean another person there.
+    static func mailbox(_ email: String) -> String {
+        let lower = email.trimmingCharacters(in: .whitespaces).lowercased()
+        guard let at = lower.lastIndex(of: "@") else { return lower }
+        let domain = lower[lower.index(after: at)...]
+        guard domain == "gmail.com" || domain == "googlemail.com" else { return lower }
+        let local = lower[..<at].prefix { $0 != "+" }.filter { $0 != "." }
+        return String(local) + "@gmail.com"
+    }
+
     private static func dedupe(_ list: [EmailAddress]) -> [EmailAddress] {
         var seen = Set<String>()
         return list.filter { seen.insert($0.email.lowercased()).inserted }
@@ -122,23 +133,25 @@ public enum ReplyComposer {
         return out
     }
 
-    private static func originalHTML(_ o: ReplyContext) -> String {
-        if let html = o.htmlBody { return HTMLQuote.clean(html) }
-        let text = escape(o.textBody ?? "").replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "<br>\n")
-        return "<div>\(text)</div>"
-    }
-
-    private static func originalText(_ o: ReplyContext) -> String {
-        let t = o.textBody ?? o.htmlBody.map { HTMLText.extract($0, maxBytes: 1024 * 1024) } ?? ""
-        return t.replacingOccurrences(of: "\r\n", with: "\n")
+    // The quoted original. Without a text part, the text is taken from the cleaned HTML, so it leaves out what the
+    // sender hid just as the HTML quote does.
+    private static func original(_ o: ReplyContext, mode: HTMLQuote.Mode) -> (html: String, text: String) {
+        let plain = o.textBody?.replacingOccurrences(of: "\r\n", with: "\n")
+        guard let source = o.htmlBody else {
+            let text = escape(plain ?? "").replacingOccurrences(of: "\n", with: "<br>\n")
+            return ("<div>\(text)</div>", plain ?? "")
+        }
+        let html = HTMLQuote.clean(source, mode: mode, inlineContentIDs: o.inlineContentIDs)
+        return (html, plain ?? HTMLText.extract(html, maxBytes: 1024 * 1024).replacingOccurrences(of: "\r\n", with: "\n"))
     }
 
     private static func replyBlocks(_ o: ReplyContext, date: String) -> (html: String, text: String) {
         let attribution = "On \(date), \(display(o.from)) wrote:"
+        let body = original(o, mode: .reply)
         let html = "<div class=\"gmail_quote\" data-oh-quote=\"1\"><div class=\"gmail_attr\">\(escape(attribution))<br></div>"
             + "<blockquote class=\"gmail_quote\" style=\"margin:0px 0px 0px 0.8ex;border-left:1px solid rgb(204,204,204);padding-left:1ex\">"
-            + originalHTML(o) + "</blockquote></div>"
-        let quoted = originalText(o).split(separator: "\n", omittingEmptySubsequences: false)
+            + body.html + "</blockquote></div>"
+        let quoted = body.text.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n")
         return (html, attribution + "\n" + quoted)
     }
@@ -147,8 +160,9 @@ public enum ReplyComposer {
         var lines = ["---------- Forwarded message ---------", "From: \(display(o.from))", "Date: \(date)",
                      "Subject: \(o.subject)", "To: \(displayList(o.to))"]
         if !o.cc.isEmpty { lines.append("Cc: \(displayList(o.cc))") }
+        let body = original(o, mode: .forward)
         let html = "<div class=\"gmail_quote\" data-oh-quote=\"1\"><div class=\"gmail_attr\">"
-            + lines.map(escape).joined(separator: "<br>") + "<br></div><br><br>" + originalHTML(o) + "</div>"
-        return (html, lines.joined(separator: "\n") + "\n\n" + originalText(o))
+            + lines.map(escape).joined(separator: "<br>") + "<br></div><br><br>" + body.html + "</div>"
+        return (html, lines.joined(separator: "\n") + "\n\n" + body.text)
     }
 }

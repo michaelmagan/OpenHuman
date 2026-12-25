@@ -40,6 +40,7 @@ extension AppRouter: ActionHost {
             c.scope = active.location.map { if case .reviewQueue = $0 { true } else { false } } == true ? .review : .list
             c.focusedThread = list?.cursor
             c.selection = active.selection.targets(cursor: c.focusedThread, in: list)
+            c.selectingEverything = list?.checkingEverything == true
         }
         if c.sender == nil, let focused = c.focusedThread, let row = list?.row(for: focused) {
             c.sender = row.participants.first { !$0.isMe }?.email.lowercased()

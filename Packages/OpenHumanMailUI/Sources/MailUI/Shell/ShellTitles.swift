@@ -37,6 +37,10 @@ public enum ShellTitles {
             return conversation.isEmpty ? [] : [conversation]
         }
         guard let location = state.location else { return [accountName(state.account)] }
+        if let list = state.list, let checked = SelectAllCheckbox.checkedPhrase(list) {
+            if case .search = location { return [checked] }
+            return [accountName(state.account), checked]
+        }
         if case .search = location {
             return state.list.map { [results($0.totalCount)] } ?? []
         }

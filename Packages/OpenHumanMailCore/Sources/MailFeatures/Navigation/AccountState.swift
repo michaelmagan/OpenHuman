@@ -344,7 +344,7 @@ public final class AccountState: Identifiable {
         case .allMail: "All mail"
         case .trash: "Trash"
         case .spam: "Spam"
-        case .snoozed: "Snoozed"
+        case .snoozed: "Reminders"
         case .scheduled: "Scheduled"
         case .reminders: "Reminders"
         case .done: "Done"
@@ -431,6 +431,10 @@ public final class AccountState: Identifiable {
         model.attachSuperhumanLabels(environment.superhumanLabels)
         model.attachVIPs(environment.vips)
         if !localReads.isEmpty { model.seedLocalReads(localReads) }
+        let notices = environment.notices
+        model.onCheckEverythingEnded = { outcome in
+            if let text = outcome.notice { notices.post(text, style: .info, duration: NoticeCenter.infoDuration) }
+        }
         list = model
         model.start()
         if let pending = selection.pendingCursor { restoreCursor(pending, in: model) }

@@ -10,16 +10,24 @@ public struct ComposeTiming: Sendable {
     public var bodySyncDelay: Duration
     public var now: @Sendable () -> Date
     public var sleep: @Sendable (Duration) async throws -> Void
+    /// The wait for a held send's undo window to end; `sleep` when nil
+    public var sendWait: (@Sendable (Duration) async throws -> Void)?
 
     public init(autosaveDelay: Duration = .seconds(1), discardWindow: Duration = .seconds(6),
                 bodySyncDelay: Duration = .milliseconds(250),
                 now: @escaping @Sendable () -> Date = { Date() },
-                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                sendWait: (@Sendable (Duration) async throws -> Void)? = nil) {
         self.autosaveDelay = autosaveDelay
         self.discardWindow = discardWindow
         self.bodySyncDelay = bodySyncDelay
         self.now = now
         self.sleep = sleep
+        self.sendWait = sendWait
+    }
+
+    func sleepUntilSend(_ duration: Duration) async throws {
+        try await (sendWait ?? sleep)(duration)
     }
 }
 
@@ -29,13 +37,57 @@ public struct DraftRecoveryRecord: Codable, Hashable, Sendable {
     public var document: RichTextDocument
     public var quotedText: String
     public var includeSignature: Bool
+    // Set for text kept as a new draft that is not stored yet; `draftID` is then the composer's own id
+    public var kept: KeptDraftText?
 
-    public init(draftID: String, version: Int, document: RichTextDocument, quotedText: String, includeSignature: Bool) {
+    public init(draftID: String, version: Int, document: RichTextDocument, quotedText: String, includeSignature: Bool,
+                kept: KeptDraftText? = nil) {
         self.draftID = draftID
         self.version = version
         self.document = document
         self.quotedText = quotedText
         self.includeSignature = includeSignature
+        self.kept = kept
+    }
+}
+
+/// Text a composer kept as a new draft after its stored draft was sent or deleted, held until that new draft is
+/// stored: everything needed to store it as a draft without the composer.
+public struct KeptDraftText: Codable, Hashable, Sendable {
+    public var account: AccountID
+    // Why: account ids are reused once an account is removed. The text is stored only in an account with this address
+    public var accountEmail: String?
+    public var mode: DraftMode
+    public var replyTo: MessageKey?
+    public var replyToGmailMessageID: GmailMessageID?
+    public var fields: DraftFields
+
+    public init(account: AccountID, accountEmail: String?, mode: DraftMode, replyTo: MessageKey?,
+                replyToGmailMessageID: GmailMessageID?, fields: DraftFields) {
+        self.account = account
+        self.accountEmail = accountEmail
+        self.mode = mode
+        self.replyTo = replyTo
+        self.replyToGmailMessageID = replyToGmailMessageID
+        self.fields = fields
+    }
+
+    // Stored as a whole message: it already holds its quote and forwarded files
+    public var input: DraftInput {
+        DraftInput(account: account, mode: mode, replyTo: replyTo, content: fields, carriesQuote: true,
+                   replyToGmailMessageID: replyToGmailMessageID)
+    }
+
+    // The same text outside its conversation, for when the message it answered is gone
+    public var unthreadedInput: DraftInput {
+        DraftInput(account: account, mode: .new, replyTo: nil, content: fields, carriesQuote: true,
+                   replyToGmailMessageID: nil)
+    }
+
+    /// Whether `candidate` is the account this text was written in. A record without an address never matches.
+    public func belongs(to candidate: Account) -> Bool {
+        guard candidate.id == account, let accountEmail, !accountEmail.isEmpty else { return false }
+        return candidate.email.caseInsensitiveCompare(accountEmail) == .orderedSame
     }
 }
 
@@ -43,6 +95,19 @@ public protocol DraftRecoveryStoring: Sendable {
     func save(_ record: DraftRecoveryRecord)
     func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord?
     func remove(_ draft: DraftKey)
+    /// Every record of kept text not stored as a draft yet.
+    func keptRecords() -> [DraftRecoveryRecord]
+    /// Marks these draft folders as just changed, after saves and removals already started, so a sweep of unused
+    /// folders by another Mail process gives them its full grace.
+    func markInUse(_ folders: Set<String>)
+    /// Returns once every save and removal started before the call is on disk.
+    func waitForPendingWrites()
+}
+
+extension DraftRecoveryStoring {
+    public func keptRecords() -> [DraftRecoveryRecord] { [] }
+    public func markInUse(_ folders: Set<String>) {}
+    public func waitForPendingWrites() {}
 }
 
 public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Sendable {
@@ -69,10 +134,17 @@ public final class InMemoryDraftRecovery: DraftRecoveryStoring, @unchecked Senda
     public func remove(_ draft: DraftKey) {
         lock.withLock { records[draft.rawValue] = nil }
     }
+
+    public func keptRecords() -> [DraftRecoveryRecord] {
+        lock.withLock { records.values.filter { $0.kept != nil }.sorted { $0.draftID < $1.draftID } }
+    }
 }
 
 public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
     public let directory: URL
+    // Why: a save runs after every autosave; encoding and writing the file there would hold up typing. One queue for
+    // every instance keeps the order, so a load after a save, from any instance, sees that save
+    private static let queue = DispatchQueue(label: "openhuman.draft-recovery", qos: .utility)
 
     public init(directory: URL) {
         self.directory = directory
@@ -83,8 +155,70 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
         return directory.appendingPathComponent(draftID, isDirectory: true).appendingPathComponent("draft.json")
     }
 
+    /// Returns at once; the file is written in the background.
     public func save(_ record: DraftRecoveryRecord) {
-        guard let url = url(record.draftID), let data = try? JSONEncoder().encode(record) else { return }
+        guard let url = url(record.draftID) else { return }
+        Self.queue.async { Self.write(record, to: url) }
+    }
+
+    /// Waits for saves and removals already started.
+    public func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord? {
+        guard let url = url(draft.rawValue) else { return nil }
+        return Self.queue.sync {
+            guard let data = try? Data(contentsOf: url),
+                  let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data) else { return nil }
+            guard record.version == version, record.draftID == draft.rawValue else {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            return record
+        }
+    }
+
+    /// Also removes the draft's folder when nothing else is in it.
+    public func remove(_ draft: DraftKey) {
+        guard let url = url(draft.rawValue) else { return }
+        Self.queue.async {
+            try? FileManager.default.removeItem(at: url)
+            // Why: the Store deletes the folder on its own thread when a draft is sent or discarded, and a save still
+            // on this queue then creates it again. rmdir only removes an empty folder, so staged attachments stay
+            _ = rmdir(url.deletingLastPathComponent().path)
+        }
+    }
+
+    /// Waits for saves and removals already started.
+    public func keptRecords() -> [DraftRecoveryRecord] {
+        Self.queue.sync {
+            let fm = FileManager.default
+            let names = (try? fm.contentsOfDirectory(atPath: directory.path)) ?? []
+            return names.sorted().compactMap { name -> DraftRecoveryRecord? in
+                guard let url = url(name), let data = try? Data(contentsOf: url),
+                      let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data),
+                      record.kept != nil, record.draftID == name else { return nil }
+                return record
+            }
+        }
+    }
+
+    public func markInUse(_ folders: Set<String>) {
+        let urls = folders.compactMap { url($0)?.deletingLastPathComponent() }
+        guard !urls.isEmpty else { return }
+        Self.queue.async {
+            let now = Date()
+            for folder in urls {
+                // A folder not made yet has nothing to protect
+                try? FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: folder.path)
+            }
+        }
+    }
+
+    /// Returns once every save and removal started before the call is on disk.
+    public func waitForPendingWrites() {
+        Self.queue.sync {}
+    }
+
+    private static func write(_ record: DraftRecoveryRecord, to url: URL) {
+        guard let data = try? JSONEncoder().encode(record) else { return }
         let fm = FileManager.default
         do {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
@@ -96,21 +230,6 @@ public final class FileDraftRecovery: DraftRecoveryStoring, Sendable {
         } catch {
             Log(.app).error("draft.json could not be written (\(String(describing: type(of: error))))")
         }
-    }
-
-    public func load(_ draft: DraftKey, version: Int) -> DraftRecoveryRecord? {
-        guard let url = url(draft.rawValue), let data = try? Data(contentsOf: url),
-              let record = try? JSONDecoder().decode(DraftRecoveryRecord.self, from: data) else { return nil }
-        guard record.version == version, record.draftID == draft.rawValue else {
-            remove(draft)
-            return nil
-        }
-        return record
-    }
-
-    public func remove(_ draft: DraftKey) {
-        guard let url = url(draft.rawValue) else { return }
-        try? FileManager.default.removeItem(at: url)
     }
 }
 

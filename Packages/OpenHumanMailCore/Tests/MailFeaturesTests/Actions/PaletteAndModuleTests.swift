@@ -133,7 +133,7 @@ import Testing
             #expect(env.actions.contains(id), "\(id)")
         }
         #expect(Set(env.modules.scheduleKinds) == [.snooze, .reminder, .sendLater])
-        #expect(env.modules.locations.map(\.title) == ["Snoozed", "Scheduled", "Reminders", "Review queue"])
+        #expect(env.modules.locations.map(\.title) == ["Scheduled", "Reminders", "Review queue"])
         #expect(env.modules.settingsPages.map(\.id)
             == ["importance", "notifications", "general.dockBadge", "general.loginItem", "blocked"])
         for id in ReviewActionHandler.ids { #expect(env.actions.contains(id), "\(id)") }

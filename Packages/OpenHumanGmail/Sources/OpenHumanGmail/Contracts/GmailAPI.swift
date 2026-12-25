@@ -68,7 +68,7 @@ public protocol GmailAPI: Sendable {
     func listMessages(_ query: ListQuery, priority: RequestPriority) async throws -> GmailListMessagesResponse
     func getMessage(id: String, format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> GmailMessage
     func getMessages(ids: [String], format: MessageFormat, metadataHeaders: [String], priority: RequestPriority) async throws -> [BatchItemResult<GmailMessage>]
-    func getAttachment(messageID: String, attachmentID: String) async throws -> Data
+    func getAttachment(messageID: String, attachmentID: String, priority: RequestPriority) async throws -> Data
     func batchModifyMessages(ids: [String], add: [String], remove: [String]) async throws
     func modifyMessage(id: String, add: [String], remove: [String]) async throws -> GmailMessage
     func trashMessage(id: String) async throws -> GmailMessage
@@ -117,4 +117,11 @@ public struct GmailClientConfig: Sendable {
 
 public protocol GmailClientFactory: Sendable {
     func client(for accountEmail: String) throws -> GmailAPI
+}
+
+extension GmailAPI {
+    // An attachment the user asked for, or one a send needs
+    public func getAttachment(messageID: String, attachmentID: String) async throws -> Data {
+        try await getAttachment(messageID: messageID, attachmentID: attachmentID, priority: .interactive)
+    }
 }

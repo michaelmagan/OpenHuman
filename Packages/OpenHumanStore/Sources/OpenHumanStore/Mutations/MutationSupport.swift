@@ -139,16 +139,38 @@ extension MailStore {
     }
 
     static func requireThread(_ ref: ThreadRef, in db: Database) throws -> Row {
-        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM threads WHERE tid = ? AND account_id = ?",
-                                         arguments: [ref.rowID.rawValue, ref.accountID.rawValue]) else {
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT * FROM threads WHERE tid = ? AND account_id = ? AND gmail_thread_id = ?
+            """, arguments: [ref.rowID.rawValue, ref.accountID.rawValue, ref.gmailThreadID.rawValue]) else {
             throw StoreError.notFound("thread \(ref.rowID.rawValue)")
         }
         return row
     }
 
-    static func byAccount(_ refs: [ThreadRef]) -> [(account: AccountID, tids: [Int64])] {
-        Dictionary(grouping: refs, by: \.accountID).keys.sorted().map { account in
-            (account, refs.filter { $0.accountID == account }.map(\.rowID.rawValue))
+    // Why: a thread row id can be given to a new thread once the old one is deleted, so a ref only names its row while
+    // that row still holds the same Gmail thread. An old ref (an undo, a stale selection) then changes nothing.
+    static func liveRefs(_ refs: [ThreadRef], in db: Database) throws -> [ThreadRef] {
+        let tids = Array(Set(refs.map(\.rowID.rawValue))).sorted()
+        guard !tids.isEmpty else { return [] }
+        var rows: [Int64: (account: Int64, gmail: String)] = [:]
+        for start in stride(from: 0, to: tids.count, by: 500) {
+            let chunk = Array(tids[start..<min(start + 500, tids.count)])
+            for r in try Row.fetchAll(db.cached("""
+                SELECT tid, account_id, gmail_thread_id FROM threads WHERE tid IN (SELECT value FROM json_each(?))
+                """), arguments: [SQLJSON.int64Array(chunk)]) {
+                rows[r["tid"]] = (r["account_id"], r["gmail_thread_id"])
+            }
+        }
+        return refs.filter { ref in
+            guard let row = rows[ref.rowID.rawValue] else { return false }
+            return row.account == ref.accountID.rawValue && row.gmail == ref.gmailThreadID.rawValue
+        }
+    }
+
+    static func byAccount(_ refs: [ThreadRef], in db: Database) throws -> [(account: AccountID, tids: [Int64])] {
+        let live = try liveRefs(refs, in: db)
+        return Dictionary(grouping: live, by: \.accountID).keys.sorted().map { account in
+            (account, live.filter { $0.accountID == account }.map(\.rowID.rawValue))
         }
     }
 

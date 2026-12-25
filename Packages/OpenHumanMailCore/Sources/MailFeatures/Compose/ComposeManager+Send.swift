@@ -32,13 +32,26 @@ extension ComposeManager {
             return .done
         }
         guard sendsStarting.insert(session.id).inserted else { return .done }
+        let keepsAtPress = session.keepCount
         return .started(Task {
-            await self.performSend(session)
+            await self.performSend(session, keepsAtPress: keepsAtPress)
             self.sendsStarting.remove(session.id)
         })
     }
 
-    private func performSend(_ session: ComposeSession) async {
+    /// True when the send must stop because this window kept its text as a new draft after Send was pressed, or a
+    /// kept draft lost attachments no send has stopped for yet. Either way the notice says why, and the composer stays
+    /// open so the user sees what would go out.
+    func stopsForKeptDraft(_ session: ComposeSession, keepsAtPress: Int, key: DraftKey, scheduling: Bool) -> Bool {
+        if let dropped = session.takeDroppedAttachmentsNotice(scheduling: scheduling) {
+            session.notice = dropped
+            return true
+        }
+        // The keep's own notice is already showing
+        return session.keepCount != keepsAtPress || session.draftKey != key
+    }
+
+    private func performSend(_ session: ComposeSession, keepsAtPress: Int) async {
         await session.preparation?.value
         await session.fromResolution?.value
         guard session.isOpen, held[session.id] == nil, canSend, let commands = environment.commands else { return }
@@ -59,7 +72,11 @@ extension ComposeManager {
         }
         if warnsBeforeSending(session, .send) { return }
         if await asksSendConfirmation(session, .send) { return }
+        // Why: an Undo of this send leaves a plain draft without the schedule, and says so
+        let wasScheduled = session.sendAt != nil
+        // Why: the forced save comes first, before any other wait, so a pending autosave is cancelled rather than run
         guard await session.save(force: true), let key = session.draftKey else {
+            guard stillSending(session) else { return }
             session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't save the draft, so it wasn't sent."),
                                                    offersSendAgain: true)
             return
@@ -67,35 +84,145 @@ extension ComposeManager {
         let seconds = AppSettings.undoSendHold(await Self.read(environment.settings, AppSettings.undoSendSeconds) ?? 10)
         undoSendSeconds = seconds
         let marksDone = await marksDoneWhenSent(session)
+        await adoptScheduledReminder(of: session, draft: key)
+        // Why: Discard or Delete pressed while the save or these reads ran wins; it owns the draft from here
+        guard stillSending(session) else { return }
+        // Why: the stored draft may have been sent or deleted elsewhere during this save; what the save kept as a new
+        // draft can lack attachments, and sending it would also send a second copy of a message that went out
+        if stopsForKeptDraft(session, keepsAtPress: keepsAtPress, key: key, scheduling: false) { return }
         session.expectsDraftGone = true
         let token: SendToken
         let intentWrite: Task<Void, Never>?
         do {
             token = try await commands.send(key, undoWindow: .seconds(seconds))
-            intentWrite = await rememberSendReminder(of: session, draft: key)
         } catch {
             session.expectsDraftGone = false
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
             session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't send. \(detail)"), offersSendAgain: true)
             return
         }
+        // Why: the composer stays open until `hide` below, so Discard or Delete can still be pressed during each wait
+        // from here on. Each check lets the discard win while the send can still be cancelled
+        if await yieldsToDiscard(session, token: token, commands: commands) { return }
+        intentWrite = await rememberSendReminder(of: session, draft: key)
+        if await yieldsToDiscard(session, token: token, commands: commands, intentWrite: intentWrite) { return }
         var earlier: Set<MessageKey> = []
         if let thread = session.thread { earlier = await knownMessages(in: thread) }
+        if await yieldsToDiscard(session, token: token, commands: commands, intentWrite: intentWrite) { return }
         addOutgoing(session, earlier: earlier)
         hide(session)
         returnToList(after: session)
-        let heldSend = HeldSend(session: session, token: token)
+        let heldSend = HeldSend(session: session, token: token, wasScheduled: wasScheduled)
         held[session.id] = heldSend
         if marksDone, let thread = session.thread { await archiveAfterSend(PendingSendDone(draft: key, thread: thread)) }
         let title: LocalizedStringResource = session.mode == .reply || session.mode == .replyAll
             ? "Reply sent."
             : "Sending to \(Self.recipientSummary(session.allRecipients))…"
-        let expiresAt = Date().addingTimeInterval(token.sendAfter.timeIntervalSince(timing.now()))
-        addSending(session, draft: key, state: .queued(until: expiresAt))
-        push(title, .send(session: session.id, token: token), expiresAt: expiresAt, view: session.id)
+        let window = token.sendAfter.timeIntervalSince(timing.now())
+        addSending(session, draft: key, state: .queued(until: Date().addingTimeInterval(window)))
+        push(title, .send(session: session.id, token: token), expiresAt: undoDeadline(after: window), view: session.id)
         track(watchHeldSend(heldSend, draft: key))
         // Why: the send counts as started only once its reminder intent is stored, so a crash can't lose it
         await intentWrite?.value
+    }
+
+    // A plain close while the save runs still sends, as it did before; only a discard or delete of the draft stops it
+    private func stillSending(_ session: ComposeSession) -> Bool {
+        pendingDiscards[session.id] == nil && held[session.id] == nil
+            && !pendingThreadDiscards.values.contains { $0.sessions.contains { $0 === session } }
+    }
+
+    // A discard or delete pressed after the send was stored owns the draft. The send is still inside its undo window,
+    // so it is cancelled and the discard then finishes on a plain draft. Returns true when the send was given up.
+    // With no undo window the cancel can come too late: the message is going out, so the discard gives way instead
+    // and never reports "Couldn't discard" for a message already sent
+    private func yieldsToDiscard(_ session: ComposeSession, token: SendToken, commands: any MailCommanding,
+                                 intentWrite: Task<Void, Never>? = nil) async -> Bool {
+        guard !stillSending(session) else { return false }
+        if (try? await commands.cancelSend(token)) == true {
+            await intentWrite?.value
+            if intentWrite != nil { forgetSendReminder(token.draft) }
+            session.expectsDraftGone = false
+            return true
+        }
+        giveUpDiscards(of: session)
+        return false
+    }
+
+    private func giveUpDiscards(of session: ComposeSession) {
+        if let pending = pendingDiscards.removeValue(forKey: session.id) {
+            releaseDraft(pending.hold)
+            // Why: its "Discarded draft" and Undo would be wrong; the message is going out
+            if let entry = pending.undoEntry { environment.undo?.discard(entry) }
+            environment.notices.post(Self.tooLateToDiscardText, style: .info)
+        }
+        for (id, pending) in pendingThreadDiscards where pending.sessions.contains(where: { $0 === session }) {
+            pendingThreadDiscards[id]?.sessions.removeAll { $0 === session }
+        }
+    }
+
+    static let tooLateToDiscardText = String(localized: "Too late to discard: the message is already on its way.")
+
+    // Why: a due scheduled draft waits while its composer is open, which a person away from that window can't see. The
+    // notice says so and offers both ways out; it goes when the composer no longer has the draft. The scheduler reports
+    // the hold on every pass, so a notice dismissed or not yet shown (a composer reopened by Undo) comes back
+    func scheduledSendHeldOpen(_ key: DraftKey, dueAt: Date? = nil) {
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        if let shown = heldOpenNotices[key], environment.notices.toasts.contains(where: { $0.id == shown }) { return }
+        let who = Self.recipientSummary(session.allRecipients)
+        let text: String
+        if let dueAt {
+            let when = formatSendAt(dueAt)
+            text = String(localized: "Scheduled message to \(who) was due \(when). It's waiting because its draft is open.")
+        } else {
+            text = String(localized: "Scheduled message to \(who) is due. It's waiting because its draft is open.")
+        }
+        postHeldOpenNotice(text, for: key, style: .info)
+    }
+
+    // Why: the scheduler gave up on a send held open too long; the waiting notice would now promise a send that won't
+    // happen. Returns false when no composer has the draft, so the caller tells the person another way
+    @discardableResult
+    func scheduledSendHeldOpenExpired(_ key: DraftKey) -> Bool {
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return false }
+        if let shown = heldOpenNotices.removeValue(forKey: key) { environment.notices.dismiss(shown) }
+        let who = Self.recipientSummary(session.allRecipients)
+        let text = String(localized: "Scheduled message to \(who) wasn't sent: its time passed while the draft was open.")
+        postHeldOpenNotice(text, for: key, style: .error)
+        return true
+    }
+
+    private func postHeldOpenNotice(_ text: String, for key: DraftKey, style: Toast.Style) {
+        heldOpenNotices[key] = environment.notices.post(
+            text, style: style, actionTitle: String(localized: "Send now"), duration: nil, pinned: true,
+            secondary: NoticeCenter.Choice(String(localized: "Show draft")) { [weak self] in self?.showHeldOpenDraft(key) },
+            action: { [weak self] in self?.sendHeldOpenDraft(key) })
+    }
+
+    private func showHeldOpenDraft(_ key: DraftKey) {
+        heldOpenNotices[key] = nil
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        showPlace(of: session)
+        bringForward(session)
+    }
+
+    // The composer's own send: its save, its checks and the normal undo window all apply
+    private func sendHeldOpenDraft(_ key: DraftKey) {
+        heldOpenNotices[key] = nil
+        guard let session = sessions.first(where: { $0.isOpen && $0.draftKey == key }) else { return }
+        showPlace(of: session)
+        bringForward(session)
+        perform(.send, in: session)
+    }
+
+    // A held-open notice goes once no open composer has its draft
+    func dropHeldOpenNotices() {
+        guard !heldOpenNotices.isEmpty else { return }
+        let open = Set(sessions.filter(\.isOpen).compactMap(\.draftKey))
+        for (key, toast) in heldOpenNotices where !open.contains(key) {
+            heldOpenNotices[key] = nil
+            environment.notices.dismiss(toast)
+        }
     }
 
     static func recipientSummary(_ recipients: [EmailAddress]) -> String {
@@ -129,20 +256,25 @@ extension ComposeManager {
         let (session, token) = (heldSend.session, heldSend.token)
         return Task { [weak self] in
             let wait = token.sendAfter.timeIntervalSince(timing.now())
-            if wait > 0 { try? await timing.sleep(.milliseconds(Int(wait * 1000))) }
+            if wait > 0 { try? await timing.sleepUntilSend(.milliseconds(Int(wait * 1000))) }
             guard let self, self.held[session.id]?.watcher == heldSend.watcher else { return }
             self.held[session.id] = nil
+            self.goingOut[session.id] = heldSend
             self.setOutgoing(session.id, .sending)
             self.setSending(session.id, .sending)
-            await self.reportOutcome(session, token: token, draft: key)
+            await self.reportOutcome(session, token: token, draft: key, watcher: heldSend.watcher)
+            if self.goingOut[session.id]?.watcher == heldSend.watcher { self.goingOut[session.id] = nil }
         }
     }
 
-    private func reportOutcome(_ session: ComposeSession, token: SendToken, draft key: DraftKey) async {
+    // `watcher` is set while the send is in `goingOut`; an Undo that cancels it ends the report without a word
+    private func reportOutcome(_ session: ComposeSession, token: SendToken, draft key: DraftKey,
+                               watcher: UUID? = nil) async {
         let queued = QueuedSendNotice(manager: self, session: session.id, account: session.account.id)
         defer { queued.stop() }
         do {
             for try await row in environment.data.draft(key) {
+                if let watcher, goingOut[session.id]?.watcher != watcher { return }
                 guard let row else {
                     sent(session, draft: key)
                     return
@@ -154,6 +286,11 @@ extension ComposeManager {
                     sent(session, draft: key)
                     return
                 case .failed, .editing:
+                    // An Undo under way cancelled it, or is about to learn it could not
+                    if watcher != nil, undoingSends.contains(session.id) {
+                        reportsStoppedForUndo.insert(session.id)
+                        return
+                    }
                     sendFailed(session, draft: key)
                     return
                 case .scheduled, .discarded:
@@ -198,12 +335,16 @@ extension ComposeManager {
     }
 
     func undoSend(session id: UUID, token: SendToken) async throws {
-        guard let heldSend = held.removeValue(forKey: id), let commands = environment.commands else { return }
+        guard let commands = environment.commands else { return }
+        guard let heldSend = held.removeValue(forKey: id) else {
+            try await undoGoingOut(session: id, token: token, commands: commands)
+            return
+        }
         let cancelled: Bool
         do {
             cancelled = try await commands.cancelSend(token)
         } catch {
-            let again = HeldSend(session: heldSend.session, token: token)
+            let again = HeldSend(session: heldSend.session, token: token, wasScheduled: heldSend.wasScheduled)
             held[id] = again
             track(watchHeldSend(again, draft: token.draft))
             throw error
@@ -214,6 +355,7 @@ extension ComposeManager {
             removeSending(id)
             showPlace(of: heldSend.session)
             reopen(heldSend.session)
+            if heldSend.wasScheduled { heldSend.session.notice = Self.unscheduledByUndoNotice }
         } else {
             setOutgoing(id, .sending)
             setSending(id, .sending)
@@ -221,6 +363,60 @@ extension ComposeManager {
                                      style: .info, duration: NoticeCenter.infoDuration)
             track(Task { [weak self] in await self?.reportOutcome(heldSend.session, token: token, draft: token.draft) })
         }
+    }
+
+    // Why: the undo window ended a moment ago, but the store can still cancel the send until the drainer takes it. An
+    // Undo pressed now either cancels it or says it is too late; it never reports success while the message goes out
+    private func undoGoingOut(session id: UUID, token: SendToken, commands: any MailCommanding) async throws {
+        // A second Undo of the same send while the first is still asking the store leaves it to the first
+        guard !undoingSends.contains(id) else { return }
+        guard let going = goingOut[id] else {
+            await tooLateToUndo(token.draft)
+            return
+        }
+        undoingSends.insert(id)
+        defer { undoingSends.remove(id) }
+        let cancelled: Bool
+        do {
+            cancelled = try await commands.cancelSend(token)
+        } catch {
+            resumeReporting(going, token: token)
+            throw error
+        }
+        guard cancelled else {
+            await tooLateToUndo(token.draft)
+            resumeReporting(going, token: token)
+            return
+        }
+        if goingOut[id]?.watcher == going.watcher { goingOut[id] = nil }
+        reportsStoppedForUndo.remove(id)
+        forgetSendDone(token.draft)
+        setOutgoing(id, nil)
+        removeSending(id)
+        showPlace(of: going.session)
+        reopen(going.session)
+        if going.wasScheduled { going.session.notice = Self.unscheduledByUndoNotice }
+    }
+
+    static let unscheduledByUndoNotice = ComposeSession.Notice(
+        .info, String(localized: "Not sent. It's a draft now and no longer scheduled."))
+
+    // A report that stopped when the row left `sending` during the undo starts again for what happens next. One that
+    // is still running, or already told the outcome, is left alone
+    private func resumeReporting(_ going: HeldSend, token: SendToken) {
+        let id = going.session.id
+        guard reportsStoppedForUndo.remove(id) != nil else { return }
+        setOutgoing(id, .sending)
+        setSending(id, .sending)
+        track(Task { [weak self] in await self?.reportOutcome(going.session, token: token, draft: token.draft) })
+    }
+
+    // Said only while the message is on its way or gone; a send that failed is reported as that instead
+    private func tooLateToUndo(_ draft: DraftKey) async {
+        let row = await Self.first(environment.data.draft(draft)) ?? nil
+        guard row == nil || row?.status == .sending || row?.status == .sent else { return }
+        environment.notices.post(String(localized: "Too late to undo: the message is already on its way."),
+                                 style: .info, duration: NoticeCenter.infoDuration)
     }
 
     func asksSendConfirmation(_ session: ComposeSession, _ kind: ComposeSession.SendConfirmation.Kind) async -> Bool {
@@ -299,6 +495,7 @@ extension ComposeManager {
     }
 
     func schedule(_ session: ComposeSession, at date: Date, condition: SendLaterCondition? = nil) async {
+        let keepsAtPress = session.keepCount
         let condition = condition ?? pendingSendConditions.removeValue(forKey: session.id) ?? .always
         await session.preparation?.value
         await session.fromResolution?.value
@@ -328,10 +525,20 @@ extension ComposeManager {
             pendingSendConditions[session.id] = condition
             return
         }
+        // Why: the old schedule may already be due; the scheduler must not send it while the new time is being stored
+        let hold = holdDraft(session.draftKey)
+        defer { releaseDraft(hold) }
         hide(session)
         returnToList(after: session)
         guard await session.save(force: true), let key = session.draftKey else {
             bringBack(session, String(localized: "Couldn't save the draft, so it wasn't scheduled."))
+            return
+        }
+        if stopsForKeptDraft(session, keepsAtPress: keepsAtPress, key: key, scheduling: true) {
+            let notice = session.notice
+            showPlace(of: session)
+            reopen(session)
+            session.notice = notice
             return
         }
         let previous = session.sendAt
@@ -385,8 +592,15 @@ extension ComposeManager {
         return .started(Task { [weak self] in
             do {
                 try await commands.cancelScheduledSend(key)
-                self?.forgetSending(draft: key)
-                self?.push("Send later canceled", .reschedule(draft: key.rawValue, to: at, condition: condition))
+                guard let self else { return }
+                // The scheduler, here or on another device, may have taken it first; the store then leaves it going out
+                if await self.isOnItsWay(key) {
+                    self.environment.notices.post(Self.tooLateToCancelText, style: .info,
+                                                  duration: NoticeCenter.infoDuration)
+                    return
+                }
+                self.forgetSending(draft: key)
+                self.push("Send later canceled", .reschedule(draft: key.rawValue, to: at, condition: condition))
             } catch {
                 let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
                 session.notice = ComposeSession.Notice(.error, String(localized: "Couldn't cancel. \(detail)"))
@@ -396,10 +610,14 @@ extension ComposeManager {
 
     func undoSchedule(session id: UUID, draft: DraftKey) async throws {
         try await environment.commands?.cancelScheduledSend(draft)
+        let session = scheduled.removeValue(forKey: id)
         removeSending(id)
-        if let session = scheduled.removeValue(forKey: id) {
+        if let session {
             showPlace(of: session)
             reopen(session)
+        } else {
+            // Its composer was let go when its line left the sending list
+            openDraft(draft)
         }
     }
 
@@ -421,6 +639,13 @@ extension ComposeManager {
 
     static let restoreLead: TimeInterval = 60
 
+    static let tooLateToCancelText = String(localized: "Too late to cancel: the message is already on its way.")
+
+    func isOnItsWay(_ key: DraftKey) async -> Bool {
+        let row = await Self.first(environment.data.draft(key)) ?? nil
+        return row?.status == .sending || row?.status == .sent
+    }
+
     static let tooSoonText = String(localized: "Pick a time at least a minute from now.")
 
     static let ifNoReplySuffix = String(localized: " if no reply")
@@ -438,6 +663,12 @@ extension ComposeManager {
             }
             do {
                 try await commands.cancelScheduledSend(row.id)
+                // The scheduler may have taken it after the lookup; the store then leaves it going out
+                if await self.isOnItsWay(row.id) {
+                    self.environment.notices.post(Self.tooLateToCancelText, style: .info,
+                                                  duration: NoticeCenter.infoDuration)
+                    return
+                }
                 self.forgetSending(draft: row.id)
                 self.push("Send later canceled", .reschedule(draft: row.id.rawValue, to: at, condition: row.sendCondition),
                           threads: [thread])
@@ -533,15 +764,21 @@ extension ComposeManager {
 
     func discard(_ session: ComposeSession) -> ActionPerformance {
         guard session.isOpen else { return .notHandled }
+        // Why: a past-due scheduled draft held for this composer would otherwise go out while the discard waits
+        let hold = holdDraft(session.draftKey)
         hide(session)
         session.stopObserving()
         let wasPendingReview = session.review == .pending
-        pendingDiscards[session.id] = PendingDiscard(session: session, wasPendingReview: wasPendingReview)
+        let parking = session.canPersist && session.sendAt != nil ? parkSchedules(of: session.draftKey.map { [$0] } ?? [])
+                                                                  : nil
+        pendingDiscards[session.id] = PendingDiscard(session: session, wasPendingReview: wasPendingReview, hold: hold,
+                                                     parking: parking)
         if wasPendingReview, let key = session.draftKey, let commands = environment.commands, session.canPersist {
             track(Task { try? await commands.setReviewState(key, .rejected) })
         }
-        push("Discarded draft", .discard(session: session.id),
-             expiresAt: Date().addingTimeInterval(NoticeCenter.seconds(timing.discardWindow)))
+        let entry = push("Discarded draft", .discard(session: session.id),
+                         expiresAt: undoDeadline(after: NoticeCenter.seconds(timing.discardWindow)))
+        pendingDiscards[session.id]?.undoEntry = entry
         let timing = self.timing
         let id = session.id
         track(Task { [weak self] in
@@ -553,29 +790,51 @@ extension ComposeManager {
 
     func finishDiscard(_ id: UUID) async {
         guard let pending = pendingDiscards.removeValue(forKey: id) else { return }
+        defer { releaseDraft(pending.hold) }
         let session = pending.session
+        let parked = await pending.parking?.value ?? []
         await session.settle()
         session.expectsDraftGone = true
+        // Text kept as a new draft that was never stored goes with the discard
+        session.dropKeptText()
         guard session.canPersist, let key = session.draftKey, let commands = environment.commands else { return }
+        discardedHere.insert(key)
         do {
             try await commands.discardDraft(key)
         } catch MailPortError.notFound(_) {
             // Deleted elsewhere already: nothing to bring back
         } catch {
+            discardedHere.remove(key)
             if pending.wasPendingReview { try? await commands.setReviewState(key, .pending) }
+            let (passed, failed) = await restoreParked(parked)
             let detail = (error as? MailPortError)?.description ?? String(localized: "Try again.")
-            bringBack(session, String(localized: "Couldn't discard the draft. \(detail)"))
+            bringBack(session, Self.failureText(String(localized: "Couldn't discard the draft. \(detail)"),
+                                                passed: passed, failed: failed))
             return
         }
         recovery.remove(key)
+        await forgetSendReminderIfDiscarded(key)
     }
 
     func undoDiscard(session id: UUID) async throws {
         guard let pending = pendingDiscards.removeValue(forKey: id) else { return }
         if pending.wasPendingReview, let key = pending.session.draftKey, let commands = environment.commands {
-            try await commands.setReviewState(key, .pending)
+            do {
+                try await commands.setReviewState(key, .pending)
+            } catch {
+                // Not undone: the discard stays pending, still holding the draft, and finishes after its window
+                pendingDiscards[id] = pending
+                throw error
+            }
         }
         reopen(pending.session)
+        // Released after the reopened composer has claimed the draft again
+        releaseDraft(pending.hold)
+        guard let parking = pending.parking else { return }
+        let (passed, failed) = await restoreParked(await parking.value)
+        if let notice = Self.unparkedNotice(passed: passed, failed: failed, deleted: false) {
+            pending.session.notice = notice
+        }
     }
 
     public func prepareForQuit() async {
@@ -593,19 +852,27 @@ extension ComposeManager {
         }
         await sendReminderUpdate?.value
         await sendDoneUpdate?.value
+        // Why: a kept record removed above is otherwise still queued when the app exits, and the next launch would
+        // store its text a second time and say it was unsent
+        recovery.waitForPendingWrites()
     }
 
     public var heldSendCount: Int { held.count + heldBatchSendCount }
 
     public var hasQuitWork: Bool {
-        !held.isEmpty || heldBatchSendCount > 0 || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
+        !held.isEmpty || heldBatchSendCount > 0 || isQueuingBatch || !pendingDiscards.isEmpty || !pendingThreadDiscards.isEmpty
             || !pendingDraftDiscards.isEmpty
             || sessions.contains { $0.canPersist && $0.hasUserEdits }
     }
 
+    // Where an undo window of `seconds` opened now ends, on the undo coordinator's clock, which decides expiry
+    func undoDeadline(after seconds: TimeInterval) -> Date {
+        environment.undo?.deadline(after: seconds) ?? Date().addingTimeInterval(seconds)
+    }
+
     @discardableResult
     func push(_ title: LocalizedStringResource, _ action: ComposeUndoAction, expiresAt: Date? = nil,
-              threads: [ThreadKey] = [], view: UUID? = nil) -> UndoCoordinator.Entry.ID? {
+              threads: [ThreadKey] = [], view: UUID? = nil, showsToast: Bool = true) -> UndoCoordinator.Entry.ID? {
         let secondary = view.map { viewChoice($0) }
         guard let undo = environment.undo, let payload = try? JSONEncoder().encode(action) else {
             environment.notices.post(String(localized: title), style: .info, secondary: secondary)
@@ -614,7 +881,7 @@ extension ComposeManager {
         let entry = UndoCoordinator.Entry(title: title, token: UndoToken(payload: payload), expiresAt: expiresAt,
                                           threads: threads, undoer: undoer, secondary: secondary)
         if let view { sendingUndoEntries[view] = entry.id }
-        undo.push(entry)
+        undo.push(entry, showsToast: showsToast)
         return entry.id
     }
 }

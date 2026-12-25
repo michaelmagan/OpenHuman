@@ -60,7 +60,7 @@ def is_test(path: str) -> bool:
 
 
 def run(args: list[str]) -> str:
-    return subprocess.run(args, capture_output=True, text=True).stdout
+    return subprocess.run(args, capture_output=True).stdout.decode("utf-8", errors="replace")
 
 
 def repository_lines(root: Path) -> list[tuple[str, int, str]]:
@@ -118,7 +118,7 @@ def check_inventory(counts: dict[str, dict[str, int]], baseline: dict[str, dict[
 
 def added_lines(base: str) -> list[tuple[str, int, str]]:
     out: list[tuple[str, int, str]] = []
-    diff = run(["git", "diff", "-U0", "--no-color", f"{base}...HEAD"]) + run(["git", "diff", "-U0", "--no-color", "HEAD"])
+    diff = run(["git", "diff", "-U0", "--no-color", f"{base}...HEAD", "--", "*.swift"]) + run(["git", "diff", "-U0", "--no-color", "HEAD", "--", "*.swift"])
     path, line = "", 0
     for raw in diff.splitlines():
         if raw.startswith("+++ "):
@@ -130,7 +130,7 @@ def added_lines(base: str) -> list[tuple[str, int, str]]:
             if path and is_test(path):
                 out.append((path, line, raw[1:]))
             line += 1
-    for f in run(["git", "ls-files", "--others", "--exclude-standard"]).split("\n"):
+    for f in run(["git", "ls-files", "--others", "--exclude-standard", "--", "*.swift"]).split("\n"):
         if f and is_test(f):
             for i, l in enumerate(Path(f).read_text(errors="replace").splitlines(), 1):
                 out.append((f, i, l))

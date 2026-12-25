@@ -9,6 +9,13 @@ struct CompiledSearch {
     var usesShortTermScan: Bool
 }
 
+extension SearchQuery {
+    /// Whether this search lists messages in Trash: the query names `in:trash` or `in:anywhere` outside a negation.
+    public var includesTrash: Bool { SearchCompiler.Scope(terms).trash }
+    /// Whether this search lists messages in Spam: the query names `in:spam` or `in:anywhere` outside a negation.
+    public var includesSpam: Bool { SearchCompiler.Scope(terms).spam }
+}
+
 enum SearchCompiler {
     static let minimumTrigramLength = 3
 
@@ -41,7 +48,8 @@ enum SearchCompiler {
             usesShortTermScan: context.usedShortTerm)
     }
 
-    private struct Scope {
+    /// Which hidden places a query opens. Negated terms never open a place.
+    struct Scope {
         var trash = false, spam = false, drafts = false
         init(_ terms: [SearchTerm]) { for term in terms { visit(term) } }
         mutating func visit(_ term: SearchTerm) {
@@ -232,6 +240,10 @@ enum SearchCompiler {
             "EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND t.\(column) IS NOT NULL)"
         }
 
+        func reminder() -> String {
+            "EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND (t.snoozed_until IS NOT NULL OR t.reminder_at IS NOT NULL))"
+        }
+
         func mailbox(_ box: SystemMailbox) -> String {
             switch box {
             case .inbox: return hasLabel("INBOX")
@@ -243,9 +255,9 @@ enum SearchCompiler {
             case .allMail: return "1"
             case .trash: return "m.in_trash = 1"
             case .spam: return "m.in_spam = 1"
-            case .snoozed: return thread("snoozed_until")
+            case .snoozed: return reminder()
             case .scheduled: return thread("scheduled_send_at")
-            case .reminders: return thread("reminder_at")
+            case .reminders: return reminder()
             case .done:
                 return "m.in_trash = 0 AND m.in_spam = 0 AND m.is_draft = 0 "
                     + "AND EXISTS (SELECT 1 FROM threads t WHERE t.tid = m.tid AND t.in_inbox = 0)"
@@ -262,7 +274,7 @@ enum SearchCompiler {
             case .starred: return "m.is_starred = 1"
             case .important: return hasLabel("IMPORTANT")
             case .draft: return "m.is_draft = 1"
-            case .snoozed: return thread("snoozed_until")
+            case .snoozed: return reminder()
             case .event: return SearchCompiler.eventSQL
             }
         }

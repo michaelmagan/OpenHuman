@@ -43,7 +43,34 @@ public final class ThreadListModel {
     public private(set) var groups = ThreadListGroups.none
     @ObservationIgnored public var groupFormatting = ThreadRowFormatting()
     @ObservationIgnored public private(set) var lastKeyAt: Date?
+    // Why: a key already on its way when another device removed the cursor row was meant for that row, not the next one
+    @ObservationIgnored public internal(set) var cursorDisplacedAt: Date?
+    @ObservationIgnored public internal(set) var displacementGrace = ThreadListModel.cursorDisplacementGrace
+    public nonisolated static let cursorDisplacementGrace: TimeInterval = 1
+    // Rows the user acted on here leave the list as a result of that action, so their removal displaces nothing
+    @ObservationIgnored private var actedOn: [ThreadKey: Date] = [:]
+    nonisolated static let actedOnMemory: TimeInterval = 30
     public private(set) var searchStatus: SearchWindowStatus?
+    /// Set from the click on "Select all" for the whole place until every conversation has loaded and is checked.
+    public internal(set) var checkEverythingRequest: CheckEverythingRequest?
+    /// How the last "Select all" for the whole place ended.
+    public internal(set) var checkEverythingOutcome: CheckEverythingOutcome?
+    @ObservationIgnored public var onCheckEverythingEnded: ((CheckEverythingOutcome) -> Void)?
+    /// The checks' revision when "Select all" for the whole place settled; the list keeps the place loaded while it holds.
+    @ObservationIgnored var everythingHold: Int?
+    @ObservationIgnored var checkEverythingTimeout: Duration = .seconds(120)
+    @ObservationIgnored var checkEverythingCap = ThreadListModel.checkEverythingLimit
+    @ObservationIgnored var checkEverythingRowLimit = ThreadListModel.checkEverythingRowBound
+    /// Waits between reads of the pages past the live window while the whole place is checked.
+    @ObservationIgnored var everythingRefreshPause: @Sendable () async -> Void = {
+        try? await Task.sleep(for: ThreadListModel.everythingRefreshInterval)
+    }
+    /// Checked conversations not loaded yet that the last read of the place's keys found still in it.
+    @ObservationIgnored var heldInPlace = Set<ThreadKey>()
+    @ObservationIgnored var holdKeysTask: Task<Void, Never>?
+    @ObservationIgnored var checkEverythingRuns = 0
+    @ObservationIgnored private var checkEverythingTasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var refreshesEverything = false
 
     public var displayCount: Int { rows.count + placeholderCount + groups.count }
 
@@ -61,7 +88,7 @@ public final class ThreadListModel {
     @ObservationIgnored private var provisionalLabels: [Int64: LabelInfo] = [:]
     @ObservationIgnored private var provisionalTickets: [OptimisticTicket: Int64] = [:]
     @ObservationIgnored private var nextProvisionalLabel: Int64 = -1
-    @ObservationIgnored private var requestedThrough = -1
+    @ObservationIgnored private(set) var requestedThrough = -1
     @ObservationIgnored private var visiblePages: ClosedRange<Int>?
     @ObservationIgnored private var groupsStamp: GroupsStamp?
     @ObservationIgnored private(set) var groupBuilds = 0
@@ -195,6 +222,7 @@ public final class ThreadListModel {
         Task { await pipeline?.stop() }
         for task in chromeTasks { task.cancel() }
         chromeTasks = []
+        dropCheckEverything()
         expiryTask?.cancel()
         expiryTask = nil
     }
@@ -202,7 +230,13 @@ public final class ThreadListModel {
     public func attach(selection: SelectionModel) {
         guard selection !== self.selection else { return }
         self.selection = selection
-        pruneSelection()
+        pruneSelection(local: true)
+    }
+
+    /// True for a short while after a background change removed the cursor's row and the cursor moved on by itself.
+    public var cursorRecentlyDisplaced: Bool {
+        guard let cursorDisplacedAt else { return false }
+        return now().timeIntervalSince(cursorDisplacedAt) < displacementGrace
     }
 
     private func install(_ build: ThreadListBuild) {
@@ -229,9 +263,10 @@ public final class ThreadListModel {
         } else if build.basedOn != displayedToken {
             change = Self.localChange(from: snapshot, to: next)
         }
-        show(next, change: change)
+        show(next, change: change, local: false)
         displayedToken = token
         if state != .loaded { state = .loaded }
+        settleCheckEverything()
         scheduleExpiry()
     }
 
@@ -240,7 +275,7 @@ public final class ThreadListModel {
         return ThreadListEdit.between(old, new)
     }
 
-    private func show(_ next: ThreadListSnapshot, change: ThreadListChange) {
+    private func show(_ next: ThreadListSnapshot, change: ThreadListChange, local: Bool) {
         let previous = snapshot
         let previousCursor = cursor
         let previousGroups = groups
@@ -256,8 +291,11 @@ public final class ThreadListModel {
         if placeholderCount != next.placeholderCount { placeholderCount = next.placeholderCount }
         if groups != nextGroups { groups = nextGroups }
         let nextCursor = Self.continuedCursor(previousCursor, old: previous, new: next)
+        if let previousCursor, nextCursor != previousCursor, !local, !userRemoved([previousCursor]) {
+            cursorDisplacedAt = now()
+        }
         if cursor != nextCursor { cursor = nextCursor }
-        pruneSelection()
+        pruneSelection(local: local)
         let shown = ThreadListGroups.translate(change, from: previousGroups, to: nextGroups)
         if lastChange != shown { lastChange = shown }
         revision += 1
@@ -283,13 +321,19 @@ public final class ThreadListModel {
         return new.rows[min(oldIndex, new.rows.count - 1)].id
     }
 
-    private func pruneSelection() {
+    func pruneSelection(local: Bool) {
         guard !selection.checked.isEmpty || selection.anchor != nil else { return }
+        // Why: while the whole place is checked, rows pushed past the loaded part by new mail are still in it; a read
+        // of the place's keys tells those from conversations that left, and the list loads only the ones still in it
+        if holdsEverything, hasUnloadedConversations, rows.count < checkEverythingRowLimit, !pagingFailed,
+           !isPagingUnavailable { return }
         let present = selection.checked.filter { snapshot.index(of: $0) != nil }
         var keep = Set(present)
         if let anchor = selection.anchor, snapshot.index(of: anchor) != nil { keep.insert(anchor) }
         if present.count != selection.checked.count || (selection.anchor.map { snapshot.index(of: $0) == nil } ?? false) {
-            selection.prune(keeping: keep)
+            // Why: checks the user's own action hid are consumed by it; checks a background change removed are not
+            let vanished = !local && present.isEmpty && !selection.checked.isEmpty && !userRemoved(selection.checked)
+            selection.prune(keeping: keep, vanished: vanished)
         }
     }
 
@@ -297,6 +341,8 @@ public final class ThreadListModel {
     public func moveCursor(by delta: Int) -> Bool {
         guard !rows.isEmpty else { return false }
         lastKeyAt = now()
+        cursorDisplacedAt = nil
+        selection.acknowledgeVanishedChecks()
         let current = cursorIndex ?? 0
         let next = min(max(current + delta, 0), rows.count - 1)
         visibleRowsDidChange(lastVisibleIndex: next)
@@ -306,7 +352,10 @@ public final class ThreadListModel {
     }
 
     public func setCursor(_ key: ThreadKey) {
-        guard snapshot.index(of: key) != nil, key != cursor else { return }
+        guard snapshot.index(of: key) != nil else { return }
+        cursorDisplacedAt = nil
+        selection.acknowledgeVanishedChecks()
+        guard key != cursor else { return }
         setCursorUnchecked(key)
     }
 
@@ -344,26 +393,121 @@ public final class ThreadListModel {
         }
     }
 
+    /// Grows the list toward every conversation in the place, for a check of all of them. Called again on each update
+    /// while more remain, so a place that grows during the load is still covered.
+    func loadEverything(through wanted: Int? = nil) {
+        guard let pipeline else { return }
+        let grows = limit < Self.maximumLiveWindow
+        if grows { limit = Self.maximumLiveWindow }
+        let through = min(wanted ?? conversationTotal + Self.pageSize, checkEverythingRowLimit + Self.pageSize)
+        let more = through > requestedThrough
+        if more { requestedThrough = through }
+        guard grows || more else { return }
+        let limit = self.limit
+        Task {
+            if grows { await pipeline.subscribe(limit: limit) }
+            if more { await pipeline.requestRows(through: through) }
+        }
+    }
+
+    func setRefreshesEverything(_ on: Bool) {
+        guard on != refreshesEverything, let pipeline else { return }
+        refreshesEverything = on
+        let pause = everythingRefreshPause
+        Task { await pipeline.refreshEverything(on, pause: pause) }
+    }
+
+    enum PlaceRead: Equatable { case keys(Set<ThreadKey>), tooMany, failed }
+
+    /// The conversations in the place now, or why they could not be read: the read failed, or the place is past what
+    /// a hold covers.
+    func placeKeys() async -> PlaceRead {
+        let limit = checkEverythingRowLimit + 1
+        guard let keys = try? await data.threadKeys(location, account: account, limit: limit) else { return .failed }
+        return keys.count < limit ? .keys(Set(keys)) : .tooMany
+    }
+
+    /// Reads the place's keys once, the set "Select all" checks, and bounds the load in time.
+    func startCheckEverything(run: Int) {
+        let data = self.data, location = self.location, account = self.account
+        let limit = checkEverythingCap + 1, timeout = checkEverythingTimeout
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = [
+            Task { [weak self] in
+                let keys = try? await data.threadKeys(location, account: account, limit: limit)
+                guard !Task.isCancelled else { return }
+                self?.receivedPlaceKeys(keys, run: run)
+            },
+            Task { [weak self] in
+                guard (try? await Task.sleep(for: timeout)) != nil else { return }
+                guard let self, self.checkEverythingRequest?.run == run else { return }
+                self.endCheckEverything(.failed)
+            },
+        ]
+    }
+
+    func endCheckEverything(_ kind: CheckEverythingOutcome.Kind, announced: Bool = false) {
+        guard let request = checkEverythingRequest else { return }
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = []
+        checkEverythingRequest = nil
+        if !holdsEverything { setRefreshesEverything(false) }
+        let outcome = CheckEverythingOutcome(kind: kind, checked: checkedCount, run: request.run, announced: announced)
+        checkEverythingOutcome = outcome
+        onCheckEverythingEnded?(outcome)
+    }
+
+    private func dropCheckEverything() {
+        checkEverythingTasks.forEach { $0.cancel() }
+        checkEverythingTasks = []
+        checkEverythingRequest = nil
+        everythingHold = nil
+        holdKeysTask?.cancel()
+        holdKeysTask = nil
+        heldInPlace = []
+        if refreshesEverything { setRefreshesEverything(false) }
+    }
+
     public func retryPaging() {
         guard pagingFailed, let pipeline else { return }
         Task { await pipeline.retry() }
     }
 
+    private func noteActedOn(_ keys: some Sequence<ThreadKey>) {
+        let at = now()
+        actedOn = actedOn.filter { at.timeIntervalSince($0.value) < Self.actedOnMemory }
+        for key in keys { actedOn[key] = at }
+    }
+
+    private func userRemoved(_ keys: Set<ThreadKey>) -> Bool {
+        let at = now()
+        let hidden = overlay.hiddenKeys
+        return keys.allSatisfy { key in
+            hidden.contains(key) || actedOn[key].map { at.timeIntervalSince($0) < Self.actedOnMemory } == true
+        }
+    }
+
     @discardableResult
     public func applyOptimistic(_ command: MailCommand) -> OptimisticTicket? {
-        applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
+        endCheckEverything(.stopped)
+        noteActedOn(command.threads)
+        return applyEffect(OptimisticEffect.of(command, in: location, labelRows: labelRowsByGmailID))
     }
 
     @discardableResult
     public func applyOptimisticImportance(_ key: ThreadKey, toImportant: Bool, changesGmail: Bool) -> OptimisticTicket? {
-        applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
-                                                    in: location, impliesImportance: impliesImportance))
+        endCheckEverything(.stopped)
+        noteActedOn([key])
+        return applyEffect(OptimisticEffect.importanceMove([key], toImportant: toImportant, changesGmail: changesGmail,
+                                                           in: location, impliesImportance: impliesImportance))
     }
 
     @discardableResult
     public func applyOptimisticLabel(named name: String, to keys: [ThreadKey]) -> OptimisticTicket? {
         let name = name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty, !keys.isEmpty else { return nil }
+        endCheckEverything(.stopped)
+        noteActedOn(keys)
         let effect = { (id: Int64) in
             OptimisticEffect(patches: Dictionary(keys.map { ($0, RowPatch(addUserLabels: [id])) },
                                                  uniquingKeysWith: { $1 }))
@@ -458,7 +602,7 @@ public final class ThreadListModel {
     }
 
     private func localEdit(_ next: ThreadListSnapshot, change: ThreadListChange, changedKeys: Set<ThreadKey>) {
-        show(next, change: change)
+        show(next, change: change, local: true)
         let token = nextLocalToken
         nextLocalToken -= 1
         displayedToken = token
@@ -497,6 +641,16 @@ public final class ThreadListModel {
                 }
             } catch {}
         })
+        if location == .system(.reminders) || location == .system(.snoozed) {
+            chromeTasks.append(Task.detached { [weak self] in
+                do {
+                    for try await items in data.reminders(account) {
+                        guard !Task.isCancelled else { return }
+                        await self?.applyReminderConditions(items)
+                    }
+                } catch {}
+            })
+        }
         if case .split(let key) = location {
             chromeTasks.append(Task.detached { [weak self] in
                 do {
@@ -569,7 +723,18 @@ public final class ThreadListModel {
             superhuman: superhumanLabels?.rules ?? SuperhumanLabelRules()),
                                               autoLabel: autoLabels?.title(for: row, labels: labels))
         if let vips, vips.hasVIPSender(row) { chips = ThreadRowFormatting.withVIPChip(chips, title: VIPCenter.chipTitle) }
+        if ifNoReplyThreads.contains(row.id) { chips.insert(.ifNoReply, at: 0) }
         return chips
+    }
+
+    /// In Reminders: conversations whose reminder returns only if no one replies.
+    @ObservationIgnored public private(set) var ifNoReplyThreads: Set<ThreadKey> = []
+
+    func applyReminderConditions(_ items: [ReminderItem]) {
+        let next = Set(items.filter { $0.kind == .ifNoReply && !$0.isSomeday }.map(\.thread))
+        guard next != ifNoReplyThreads else { return }
+        ifNoReplyThreads = next
+        chipRevision += 1
     }
 
     @ObservationIgnored public private(set) weak var vips: VIPCenter?

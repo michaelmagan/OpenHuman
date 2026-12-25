@@ -62,8 +62,34 @@ struct ComposerSpellingTests {
             .dashCheckingResult(range: dash, replacementString: "–"),
             .spellCheckingResult(range: trigger),
         ]
-        let kept = ComposerTextView.protecting(results, in: body)
+        let kept = ComposerTextView.protecting(results, in: body as NSString)
         #expect(kept.map(\.range) == [plain, dash, trigger], "the plain word, the dash and the spelling mark stay")
+    }
+
+    @Test func aCorrectionSearchesOnlyItsOwnParagraphForProtectedText() throws {
+        let filler = String(repeating: "Notes for ;;teh and teh@exmaple.com with {{frist}} at https://exmaple.com/teh\n",
+                            count: 5_000)
+        let edited = "I wrote teh word and ;;teh here\n"
+        let body = filler + edited + filler + "last line"
+        let ns = body as NSString
+        let line = ns.range(of: edited)
+        let plain = NSRange(location: line.location + 8, length: 3)
+        let trigger = NSRange(location: line.location + 23, length: 3)
+        #expect(ns.substring(with: plain) == "teh" && ns.substring(with: trigger) == "teh")
+        let results: [NSTextCheckingResult] = [
+            .correctionCheckingResult(range: plain, replacementString: "the"),
+            .correctionCheckingResult(range: trigger, replacementString: "the"),
+            .spellCheckingResult(range: NSRange(location: 8, length: 3)),
+        ]
+        let scope = try #require(ComposerTextView.protectedScope(for: results, in: ns))
+        #expect(scope == line, "the edited paragraph, not the \(ns.length) characters of the draft")
+        let kept = ComposerTextView.protecting(results, in: ns)
+        #expect(kept.map(\.range) == [plain, results[2].range], "the trigger stays protected in its own paragraph")
+
+        let quiet = ComposerTextView.protecting([.spellCheckingResult(range: plain)], in: ns)
+        #expect(quiet.map(\.range) == [plain])
+        #expect(ComposerTextView.protectedScope(for: [.spellCheckingResult(range: plain)], in: ns) == nil,
+                "a batch with nothing to rewrite searches nothing")
     }
 
     @Test func everyComposerSharesOneSpellDocument() {

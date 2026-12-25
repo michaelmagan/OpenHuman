@@ -26,7 +26,7 @@ extension MailStore: OperationQueueStoring {
                 WHERE o.account_id = ? AND o.status = 'pending' AND o.not_before <= ? AND o.next_retry_at <= ?
                   AND (o.depends_on IS NULL OR d.status = 'succeeded')
                   AND \(Self.notBehindAnOlderOp)
-                ORDER BY o.op_id LIMIT ?
+                ORDER BY CASE WHEN o.kind IN (\(Self.priorityKindsSQL)) THEN 0 ELSE 1 END, o.op_id LIMIT ?
                 """, arguments: [account.rawValue, t, t, max(limit, 0)])
             guard !ids.isEmpty else { return [] }
             var claimed: [OperationItem] = []
@@ -43,7 +43,10 @@ extension MailStore: OperationQueueStoring {
                     SELECT * FROM pending_operations WHERE op_id IN (SELECT value FROM json_each(?)) ORDER BY op_id
                     """), arguments: [idsJSON]).map(Self.operationItem)
             }
-            return claimed
+            // Why: a send or draft save is what a person waits on; it runs before label work claimed with it. Draft ops
+            // keep their own order, and label work keeps its order behind them
+            let rank = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($1, $0) })
+            return claimed.sorted { (rank[$0.id.rawValue] ?? 0) < (rank[$1.id.rawValue] ?? 0) }
         }
     }
 
@@ -117,9 +120,13 @@ extension MailStore: OperationQueueStoring {
                 try db.execute(sql: """
                     UPDATE pending_operations
                     SET status = 'pending', attempts = attempts + 1, next_retry_at = ?, claimed_by = NULL,
-                        last_error_code = ?, last_error_message = ?, updated_at = ?
+                        last_error_code = CASE WHEN last_error_code = ? THEN last_error_code ELSE ? END,
+                        last_error_message = CASE WHEN last_error_code = ?
+                            THEN CAST(last_error_message AS INTEGER) || ' messages done; ' || ? ELSE ? END,
+                        updated_at = ?
                     WHERE op_id = ? AND status IN ('pending', 'in_flight')
-                    """, arguments: [Self.storeMillis(retryAt), code, message, nowMillis(), id.rawValue])
+                    """, arguments: [Self.storeMillis(retryAt), Self.partlyApplied, code, Self.partlyApplied, code,
+                                     message, nowMillis(), id.rawValue])
                 return nil
             }
             if Self.cancellingCodes.contains(code) {
@@ -150,19 +157,25 @@ extension MailStore: OperationQueueStoring {
         guard anyInFlight else { return 0 }
         return try write { db in
             let rows = try Row.fetchAll(db, sql: """
-                SELECT o.op_id, o.claimed_by, c.pid FROM pending_operations o
+                SELECT o.op_id, o.kind, o.updated_at, o.claimed_by, c.pid FROM pending_operations o
                 LEFT JOIN change_feed c ON c.writer_id = o.claimed_by
                 WHERE o.account_id = ? AND o.status = 'in_flight' AND o.claimed_at < ?
                 ORDER BY o.op_id
                 """, arguments: [account.rawValue, Self.storeMillis(claimedBefore)])
             var alive: [Int32: Bool] = [:]
             var requeued = 0
+            let leaseStart = nowMillis() - Int64(Self.sendCallLease * 1000)
             for r in rows {
                 if (r["claimed_by"] as String?) == writerID { continue }
                 if let pid: Int32 = r["pid"] {
                     let live = alive[pid] ?? Self.processIsAlive(pid)
                     alive[pid] = live
                     if live { continue }
+                } else if (r["kind"] as String) == OperationKind.sendDraft.rawValue, (r["updated_at"] as Int64) > leaseStart {
+                    // Why: a claimer this store cannot see may still be inside drafts.send; a second runner would send
+                    // again. The send's last write, just before drafts.send, holds the op for longer than that call
+                    // can run.
+                    continue
                 }
                 try db.execute(sql: """
                     UPDATE pending_operations SET status = 'pending', attempts = attempts + 1, claimed_by = NULL, updated_at = ?
@@ -187,15 +200,23 @@ extension MailStore: OperationQueueStoring {
         }
     }
 
+    // Why: a later send of a draft reads what its earlier sends may have delivered from their rows, so those rows stay
+    // while the draft is neither sent nor discarded; without them an edit could be marked sent with an older copy. An
+    // old failed one is retired as cancelled instead, so it leaves the failure counts as it did when it was deleted.
     public func garbageCollectOperations(now: Date) throws {
         try write { db in
             let t = Self.storeMillis(now)
             try EchoGuard.expireAndRefresh(now: t, in: db)
             try db.execute(sql: """
+                UPDATE pending_operations SET status = 'cancelled'
+                WHERE status = 'failed' AND updated_at < ? AND \(Self.sendOfALiveDraft)
+                """, arguments: [t - 7 * 86_400_000])
+            try db.execute(sql: """
                 DELETE FROM pending_operations
                 WHERE ((status IN ('succeeded', 'cancelled') AND updated_at < ?) OR (status = 'failed' AND updated_at < ?))
                   AND NOT EXISTS (SELECT 1 FROM pending_operations d
                                   WHERE d.depends_on = pending_operations.op_id AND d.status IN ('pending', 'in_flight'))
+                  AND NOT \(Self.sendOfALiveDraft)
                 """, arguments: [t - 3_600_000, t - 7 * 86_400_000])
             try db.execute(sql: """
                 DELETE FROM reminders WHERE state <> 'active' AND MAX(set_at, due_at) < ?
@@ -205,8 +226,23 @@ extension MailStore: OperationQueueStoring {
 }
 
 extension MailStore {
-    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", deletedElsewhere]
+    // Why: "superseded" is a reminder change another device made first; it ends cancelled, never as a failure
+    static let cancellingCodes: Set<String> = ["target_gone", "stale_schedule", "superseded", deletedElsewhere, sentUnrecorded]
     public static let deletedElsewhere = "deleted_elsewhere"
+    // Gmail sent the draft, but its sent copy could not be recorded here: the op and the draft end as sent, and the
+    // copy arrives with the next sync
+    public static let sentUnrecorded = "sent_unrecorded"
+    // How long an in-flight send whose claimer cannot be seen is left alone after its last write. It must outlast one
+    // drafts.send call with all of its retries (GmailClient.sendDraftDurationLimit).
+    public static let sendCallLease: TimeInterval = 3 * 3_600
+
+    // A send_draft row whose draft is neither sent nor discarded: it holds what that send may have delivered
+    static let sendOfALiveDraft = """
+        (pending_operations.kind = 'send_draft'
+         AND EXISTS (SELECT 1 FROM drafts dr
+                     WHERE dr.draft_uuid = json_extract(pending_operations.payload_json, '$.draftID')
+                       AND dr.state NOT IN ('sent', 'discarded')))
+        """
 
     static let notBehindAnOlderOp = """
         NOT EXISTS (SELECT 1 FROM pending_op_messages mine
@@ -262,9 +298,12 @@ extension MailStore {
             try Self.fold(op, returned: messages, mids: &mids, tids: &tids, answered: &answered, in: db)
         case let .draftSaved(gmailDraftID, gmailMessageID, version, gmailThreadID):
             guard case let .upsertDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
+            // The upload's request went out after the op was claimed
+            let claimedAt = try Int64.fetchOne(db, sql: "SELECT claimed_at FROM pending_operations WHERE op_id = ?",
+                                               arguments: [id.rawValue])
             tids.formUnion(try Self.draftSaved(draftID, gmailDraftID: gmailDraftID, gmailMessageID: gmailMessageID,
                                                gmailThreadID: gmailThreadID, version: version, origin: op.origin,
-                                               in: db))
+                                               requestedAt: claimedAt, in: db))
         case .draftDeleted:
             guard case let .deleteDraft(draftID, _) = op.payload else { throw Self.mismatch(op, outcome) }
             tids.formUnion(try Self.draftDeleted(draftID, account: op.accountID.rawValue, in: db))
@@ -275,7 +314,7 @@ extension MailStore {
             let old = try Int64.fetchOne(db, sql: "SELECT tid FROM drafts WHERE draft_uuid = ?", arguments: [draftID.rawValue])
             try db.execute(sql: """
                 UPDATE drafts SET state = 'sent', last_error = NULL, tid = COALESCE(?, tid),
-                    gmail_thread_id = ?, updated_at = ? WHERE draft_uuid = ?
+                    gmail_thread_id = ?, gone_check_json = NULL, updated_at = ? WHERE draft_uuid = ?
                 """, arguments: [tid, message.gmailThreadID.rawValue, nowMillis(), draftID.rawValue])
             for t in [tid, old].compactMap({ $0 }) { tids.insert(t) }
             finished = draftID.rawValue
@@ -297,6 +336,22 @@ extension MailStore {
             try db.cached("DELETE FROM pending_op_messages WHERE op_id = ?").execute(arguments: [id.rawValue])
         }
         return finished
+    }
+
+    // The labels Gmail last reported on any of these messages, without the pending local overlay
+    public func serverLabelIDs(account: AccountID, messages ids: [GmailMessageID]) throws -> Set<GmailLabelID> {
+        try read { db in
+            var labels = Set<GmailLabelID>()
+            for id in ids {
+                let stored = try String.fetchOne(db.cached("""
+                    SELECT server_label_ids FROM messages WHERE account_id = ? AND gmail_message_id = ?
+                    """), arguments: [account.rawValue, id.rawValue]) ?? ""
+                for label in stored.split(separator: ",") where !label.isEmpty {
+                    labels.insert(GmailLabelID(String(label)))
+                }
+            }
+            return labels
+        }
     }
 
     static func mismatch(_ op: OperationItem, _ outcome: OperationOutcome) -> StoreError {
@@ -341,7 +396,7 @@ extension MailStore {
 
     static func draftSaved(_ id: DraftID, gmailDraftID: GmailDraftID, gmailMessageID: GmailMessageID,
                            gmailThreadID: GmailThreadID? = nil, version: Int,
-                           origin: OperationOrigin, in db: Database) throws -> Set<Int64> {
+                           origin: OperationOrigin, requestedAt: Int64? = nil, in db: Database) throws -> Set<Int64> {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return []
         }
@@ -357,12 +412,18 @@ extension MailStore {
         try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL WHERE account_id = ? AND gmail_draft_id = ? AND draft_uuid <> ?",
                        arguments: [row.account, gmailDraftID.rawValue, row.uuid])
         let dropConflict = row.conflict?.gmailMessageID == gmailMessageID.rawValue
+        // Why: the gone acknowledgement covers only the copy the user was told was gone. Once an upload has landed, a
+        // later gone answer is about a new copy that may have been sent elsewhere since, so it must not be created
+        // again with its schedule. With no digest the next gone answer clears the schedule and says so
         try db.execute(sql: """
             UPDATE drafts SET gmail_draft_id = ?, gmail_message_id = ?, synced_version = MAX(synced_version, ?),
-                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END, updated_at = ?
+                remote_conflict_json = CASE WHEN ? THEN NULL ELSE remote_conflict_json END,
+                synced_digest = CASE WHEN synced_digest = ? THEN NULL ELSE synced_digest END, gmail_seen_at = ?,
+                updated_at = ?
             WHERE draft_uuid = ?
             """, arguments: [gmailDraftID.rawValue, gmailMessageID.rawValue, min(version, row.localVersion), dropConflict,
-                             nowMillis(), row.uuid])
+                             DraftRow.goneAcknowledgedDigest, min(requestedAt ?? nowMillis(), nowMillis()), nowMillis(),
+                             row.uuid])
         if row.state == .discarded {
             _ = try OpWriter.insert(account: row.account, payload: .deleteDraft(draftID: id, gmailDraftID: gmailDraftID),
                                     origin: origin, coalesceKey: nil, in: db)
@@ -385,7 +446,12 @@ extension MailStore {
         return tids
     }
 
-    static func failPermanently(_ id: Int64, code: String, message: String, countsAttempt: Bool, in db: Database) throws {
+    @discardableResult
+    static func failPermanently(_ id: Int64, code: String, message: String, countsAttempt: Bool,
+                                in db: Database) throws -> Int64 {
+        if let failed = try splitFailure(id, code: code, message: message, countsAttempt: countsAttempt, in: db) {
+            return failed
+        }
         let linked = try linkedMessages(op: id, in: db)
         try db.execute(sql: """
             UPDATE pending_operations
@@ -393,7 +459,7 @@ extension MailStore {
                 last_error_message = ?, updated_at = ?
             WHERE op_id = ? AND status IN ('pending', 'in_flight')
             """, arguments: [countsAttempt ? 1 : 0, code, message, nowMillis(), id])
-        guard db.changesCount == 1 else { return }
+        guard db.changesCount == 1 else { return id }
         try db.execute(sql: "DELETE FROM pending_op_messages WHERE op_id = ?", arguments: [id])
         if let op = try operationItem(id: id, in: db) {
             switch op.payload {
@@ -408,7 +474,10 @@ extension MailStore {
         }
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: Set(linked.map(\.tid)), in: db)
+        // Why: a failed trash or spam brings its conversations back, which releases the scheduled replies it held
+        try ScheduledSendHolds.update(tids: Set(linked.map(\.tid)), in: db)
         try failDependents(of: id, in: db)
+        return id
     }
 
     @discardableResult
@@ -431,34 +500,47 @@ extension MailStore {
             if code == "target_gone" {
                 try setDraftState(draft, to: .discarded, from: [.sending], error: nil, in: db)
                 removed = draft.rawValue
+            } else if code == sentUnrecorded {
+                // Only a draft that was sending is the one that went out; any other keeps its files
+                let state = try String.fetchOne(db, sql: "SELECT state FROM drafts WHERE draft_uuid = ?",
+                                                arguments: [draft.rawValue])
+                try setDraftState(draft, to: .sent, from: [.sending], error: nil, in: db)
+                if state == DraftState.sending.rawValue { removed = draft.rawValue }
             } else if code == "stale_schedule" {
                 try setDraftState(draft, to: .scheduled, from: [.sending], error: nil, in: db)
             }
         }
         try LabelOverlay.recompute(mids: Set(linked.map(\.mid)), in: db)
         try ThreadAggregator.refresh(tids: tids, in: db)
+        // Why: a cancelled trash or spam leaves its conversations where they were, which releases the scheduled replies
+        // it held, as Undo and a failure do
+        try ScheduledSendHolds.update(tids: tids, in: db)
         try failDependents(of: id, in: db)
         return removed
     }
 
     // Why: a save of an unchanged draft whose Gmail copy is gone means it was deleted elsewhere; creating it again
-    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again.
+    // would bring back a draft the user deleted. A draft edited since keeps its text and is uploaded again, without a
+    // schedule (GoneDrafts.settle). A failed send's kept text is never discarded here.
     static func draftDeletedElsewhere(_ id: DraftID, in db: Database) throws -> (tids: Set<Int64>, removed: String?) {
         guard let r = try Row.fetchOne(db, sql: "SELECT * FROM drafts WHERE draft_uuid = ?", arguments: [id.rawValue]) else {
             return ([], nil)
         }
         let row = DraftRow(r)
         guard [.editing, .scheduled, .failed].contains(row.state) else { return ([], nil) }
+        let tids = Set([row.tid].compactMap { $0 })
         if row.isDirty {
+            if case .kept = try GoneDrafts.settle(row, in: db) { return (tids, nil) }
             try db.execute(sql: "UPDATE drafts SET gmail_draft_id = NULL, gmail_message_id = NULL, updated_at = ? WHERE draft_uuid = ?",
                            arguments: [nowMillis(), row.uuid])
-            _ = try DraftMutations.enqueueUpsert(row, origin: row.opOrigin, in: db)
-            return (Set([row.tid].compactMap { $0 }), nil)
+            _ = try DraftMutations.enqueueUpsert(try DraftRow.load(id, in: db), origin: row.opOrigin, in: db)
+            return (tids, nil)
         }
+        if row.state == .failed, isKeptAfterFailedSendError(row.lastError) { return (tids, nil) }
         // Its message is left to history sync: a draft sent from another device can keep its message id
         try db.execute(sql: "UPDATE drafts SET state = 'discarded', updated_at = ? WHERE draft_uuid = ?",
                        arguments: [nowMillis(), row.uuid])
-        return (Set([row.tid].compactMap { $0 }), row.uuid)
+        return (tids, row.uuid)
     }
 
     static func failDependents(of id: Int64, in db: Database) throws {

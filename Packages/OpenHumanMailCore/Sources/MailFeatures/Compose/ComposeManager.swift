@@ -31,21 +31,40 @@ public final class ComposeManager: ActionPresenting {
     @ObservationIgnored public var calendar: Calendar = .current
     @ObservationIgnored public var locale: Locale = .current
     @ObservationIgnored public var batchPacing = BatchSendPacing()
+    // Where composers mark their drafts open; the send-later scheduler reads the same registry
+    @ObservationIgnored var openDrafts: OpenDraftRegistry = .shared
+    // Where composers and recovered kept text mark the draft folders they use; the sweep of unused folders reads it
+    @ObservationIgnored var draftFolders: DraftFolderClaims = .shared
 
     @ObservationIgnored unowned let environment: AppEnvironment
     @ObservationIgnored let handler: ComposeActionHandler
     @ObservationIgnored lazy var undoer = ComposeUndoer(manager: self)
     @ObservationIgnored var held: [UUID: HeldSend] = [:]
+    // Sends whose undo window ended and whose outcome is being watched; the store may still cancel them
+    @ObservationIgnored var goingOut: [UUID: HeldSend] = [:]
+    @ObservationIgnored var undoingSends: Set<UUID> = []
+    @ObservationIgnored var reportsStoppedForUndo: Set<UUID> = []
+    // The notice for each draft whose due scheduled send waits for its open composer
+    @ObservationIgnored var heldOpenNotices: [DraftKey: Toast.ID] = [:]
     @ObservationIgnored var sendsStarting: Set<UUID> = []
     @ObservationIgnored var pendingDiscards: [UUID: PendingDiscard] = [:]
     @ObservationIgnored var pendingThreadDiscards: [UUID: PendingThreadDiscard] = [:]
     @ObservationIgnored var pendingDraftDiscards: [UUID: DraftKey] = [:]
+    // Schedules taken off for a Discard in a conversation or a Delete in Drafts, by its pending id, until it is
+    // stored or undone
+    @ObservationIgnored var parkedSchedules: [UUID: Task<[ParkedSchedule], Never>] = [:]
     @ObservationIgnored var scheduled: [UUID: ComposeSession] = [:]
     @ObservationIgnored var pendingSendConditions: [UUID: SendLaterCondition] = [:]
     @ObservationIgnored var archivedBySend: [DraftKey: ArchivedBySend] = [:]
     @ObservationIgnored var sendDoneUpdate: Task<Void, Never>?
     @ObservationIgnored var sendReminderDrafts: Set<DraftKey> = []
     @ObservationIgnored var sendReminderUpdate: Task<Void, Never>?
+    // Drafts deleted on this device. The store marks a draft discarded also when it left Gmail elsewhere, where it may
+    // have been sent, so only these count as never sent
+    @ObservationIgnored var discardedHere: Set<DraftKey> = []
+    // Followers of scheduled sends that have ended. A follower can wait for days, so settling does not wait for it;
+    // tests read this instead
+    @ObservationIgnored var endedSendReminderFollowers = 0
     @ObservationIgnored var sendingUndoEntries: [UUID: UndoCoordinator.Entry.ID] = [:]
     @ObservationIgnored var batches: [UUID: BatchSend] = [:]
     @ObservationIgnored private var defaultFrom: [AccountID: String?] = [:]
@@ -307,6 +326,7 @@ public final class ComposeManager: ActionPresenting {
         restored = true
         resumePendingSendDone()
         resumePendingSendReminders()
+        recoverKeptText()
         guard let last = router.openDraftIDs.last else { return }
         openDraft(DraftKey(last))
     }
@@ -321,7 +341,7 @@ public final class ComposeManager: ActionPresenting {
         if session.placement == .window { openWindow?(session) }
     }
 
-    private func bringForward(_ session: ComposeSession) {
+    func bringForward(_ session: ComposeSession) {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
         sessions.remove(at: index)
         sessions.append(session)
@@ -341,6 +361,7 @@ public final class ComposeManager: ActionPresenting {
         // The editor may be gone before the save below reads the body
         session.syncBody()
         sessions.remove(at: index)
+        session.savingOnClose = true
         session.isOpen = false
         session.closeSnippetPicker()
         session.dropMentionUndo()
@@ -352,7 +373,10 @@ public final class ComposeManager: ActionPresenting {
         let recovery = self.recovery
         track(Task {
             await session.settle()
-            defer { session.stopObserving() }
+            defer {
+                session.stopObserving()
+                session.savingOnClose = false
+            }
             guard session.canPersist, let commands else { return }
             if session.mode != .new, !session.hasUserEdits, !session.resumed, let key = session.draftKey {
                 session.expectsDraftGone = true
@@ -377,6 +401,18 @@ public final class ComposeManager: ActionPresenting {
         updateOpenDrafts()
     }
 
+    // Why: hiding a composer gives up its claim on the draft, and the send-later scheduler sends a due draft once no
+    // composer has it. A discard, delete or reschedule still under way keeps the draft claimed until the store has it
+    func holdDraft(_ key: DraftKey?) -> DraftKey? {
+        guard let key else { return nil }
+        openDrafts.opened(key)
+        return key
+    }
+
+    func releaseDraft(_ key: DraftKey?) {
+        if let key { openDrafts.closed(key) }
+    }
+
     func reopen(_ session: ComposeSession) {
         session.isOpen = true
         session.notice = nil
@@ -396,6 +432,7 @@ public final class ComposeManager: ActionPresenting {
     func updateOpenDrafts() {
         let ids = sessions.compactMap { $0.draftKey?.rawValue }
         if router.openDraftIDs != ids { router.openDraftIDs = ids }
+        dropHeldOpenNotices()
     }
 
     private func makeSession(account: Account, mode: DraftMode, thread: ThreadKey?,
@@ -422,7 +459,8 @@ public final class ComposeManager: ActionPresenting {
                 guard let commands = environment?.commands else { return }
                 Task { try? await commands.recordSnippetUse(id) }
             },
-            draftOpened: { [weak self] _ in self?.updateOpenDrafts() })
+            draftOpened: { [weak self] _ in self?.updateOpenDrafts() },
+            openDrafts: openDrafts, draftFolders: draftFolders)
     }
 
     private func rememberFrom(_ email: String, thread: ThreadKey, settings: (any SettingsPort)?) {
@@ -483,10 +521,18 @@ public final class ComposeManager: ActionPresenting {
 struct HeldSend {
     let session: ComposeSession
     let token: SendToken
+    // The draft had a send time when Send was pressed; an Undo of the send takes it off
+    var wasScheduled = false
     var watcher = UUID()
 }
 
 struct PendingDiscard {
     let session: ComposeSession
     let wasPendingReview: Bool
+    // The draft kept claimed from the scheduler until the discard is stored or undone
+    var hold: DraftKey?
+    // Its "Discarded draft" undo entry, withdrawn if the discard gives way to a send already going out
+    var undoEntry: UndoCoordinator.Entry.ID?
+    // The schedule taken off for the window, which Undo puts back
+    var parking: Task<[ParkedSchedule], Never>?
 }

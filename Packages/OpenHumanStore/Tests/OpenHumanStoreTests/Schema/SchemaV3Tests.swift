@@ -6,7 +6,7 @@ import Synchronization
 import Testing
 @testable import OpenHumanStore
 
-private let v3Indexes = ["messages_body_stored", "messages_draft_or_spam", "messages_need_body_visible", "pending_ops_depends_on"]
+let v3Indexes = ["messages_body_stored", "messages_draft_or_spam", "messages_need_body_visible", "pending_ops_depends_on"]
 
 private final class StatementLog: Sendable {
     let sql = Mutex<[String]>([])
@@ -77,30 +77,12 @@ private func indexNames(_ db: Database) throws -> [String] {
         let before = try store.read(facts)
         try store.close()
 
-        // The queue table as version 2 wrote it (schema v4 widens its kind list), read from a fresh version-2 database
-        let v2Database = try DatabaseQueue()
-        try MailStore.migrator().migrate(v2Database, upTo: "v2")
-        let v2QueueSQL = try v2Database.read { db in
-            try String.fetchAll(db, sql: """
-                SELECT sql FROM sqlite_master WHERE tbl_name = 'pending_operations' AND sql IS NOT NULL ORDER BY type DESC
-                """)
-        }
         let file = try DatabaseQueue(path: location.databaseURL.path)
-        try file.writeWithoutTransaction { db in
-            try db.execute(sql: "PRAGMA foreign_keys = OFF")
-            try db.execute(sql: "DROP TABLE pending_operations")
-            for statement in v2QueueSQL { try db.execute(sql: statement) }
-            try db.execute(sql: "PRAGMA foreign_keys = ON")
-            // Schema v5 added a sync id column, two triggers and unique indexes
-            for trigger in ["splits_sync_id_ai", "snippets_sync_id_ai"] { try db.execute(sql: "DROP TRIGGER IF EXISTS \(trigger)") }
-            for index in ["splits_sync_id", "snippets_sync_id", "importance_rules_sync_id"] {
-                try db.execute(sql: "DROP INDEX IF EXISTS \(index)")
-            }
-            for table in ["splits", "snippets", "importance_rules"] { try db.execute(sql: "ALTER TABLE \(table) DROP COLUMN sync_id") }
-            // Schema v6 added two tables
-            for table in ["sync_id_renames", "removed_default_splits"] { try db.execute(sql: "DROP TABLE IF EXISTS \(table)") }
-            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier IN ('v3', 'v4', 'v5', 'v6')")
-            for name in v3Indexes { try db.execute(sql: "DROP INDEX IF EXISTS \(name)") }
+        try file.write { db in
+            for name in v3Indexes { try db.execute(sql: "DROP INDEX \(name)") }
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3'")
+            // Later migrations come off too: the witness is migrated up to the last applied one
+            try dropMigrationsAfterV3(db)
         }
         #expect(try file.read(indexNames).isEmpty, "the file is now a v2 store")
         try file.close()
@@ -111,7 +93,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         let (again, _) = try openTemp(dir: dir)
         #expect(try again.read(indexNames) == v3Indexes)
         #expect(try again.read(facts) == before)
-        #expect(try again.doctor().appliedMigrations == ["v1", "v2", "v3", "v4", "v5", "v6"])
+        #expect(try again.doctor().appliedMigrations == MailStore.migrator().migrations)
         #expect(try again.accounts().map(\.email).sorted() == ["user0@example.com", "user1@example.com"])
         #expect(try again.read { try Row.fetchAll($0, sql: "PRAGMA foreign_key_check") }.isEmpty)
         #expect(try again.read { try String.fetchOne($0, sql: "PRAGMA integrity_check") } == "ok")
