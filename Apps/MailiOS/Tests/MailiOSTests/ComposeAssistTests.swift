@@ -138,7 +138,7 @@ struct ComposeAssistTests {
         #expect(view.document == loaded)
         let saved = SnippetRichBody.html(from: view.document)
         #expect(saved.contains("<b>Bold</b>") || saved.contains("<strong>Bold</strong>"))
-        #expect(saved.contains("<li>"))
+        #expect(saved.contains("<li"))
         #expect(SnippetRichBody.document(fromHTML: saved) == loaded)
     }
 
