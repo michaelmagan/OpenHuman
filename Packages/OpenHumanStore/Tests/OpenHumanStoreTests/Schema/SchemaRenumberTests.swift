@@ -65,6 +65,18 @@ CREATE INDEX pending_ops_depends_on ON pending_operations (depends_on);
         legacy.registerMigration("v6") { db in try SchemaV8.migrate(db) }
         return legacy
     }
+
+    /// The same build opening a store that main had taken to v4: main's v1 to v4 are recorded, so only "v5" and "v6" run
+    static func migratorAfterMainV4() -> DatabaseMigrator {
+        var legacy = DatabaseMigrator()
+        legacy.registerMigration("v1") { db in try db.execute(sql: SchemaV1.sql) }
+        legacy.registerMigration("v2") { db in try db.execute(sql: SchemaV2.sql) }
+        legacy.registerMigration("v3") { db in try db.execute(sql: SchemaV3.sql) }
+        legacy.registerMigration("v4") { db in try db.execute(sql: SchemaV4.sql) }
+        legacy.registerMigration("v5") { db in try SchemaV7.migrate(db) }
+        legacy.registerMigration("v6") { db in try SchemaV8.migrate(db) }
+        return legacy
+    }
 }
 
 private let draftColumns = ["synced_digest", "gone_check_json", "gmail_seen_at"]
@@ -74,13 +86,17 @@ private func columns(_ db: Database, _ table: String) throws -> Set<String> {
 }
 
 private func queueAcceptsRenameLabel(_ db: Database) throws -> Bool {
+    try queueAccepts(db, kind: "rename_label")
+}
+
+private func queueAccepts(_ db: Database, kind: String) throws -> Bool {
     try db.execute(sql: "SAVEPOINT probe")
     defer { try? db.execute(sql: "ROLLBACK TO probe; RELEASE probe") }
     do {
         try db.execute(sql: """
             INSERT INTO pending_operations (account_id, kind, payload_json, created_at, updated_at)
-            VALUES (1, 'rename_label', '{}', 1, 1)
-            """)
+            VALUES (1, ?, '{}', 1, 1)
+            """, arguments: [kind])
         return true
     } catch {
         return false
@@ -316,6 +332,125 @@ private func legacyIPhoneFile(_ dir: URL, upTo: String) throws -> DatabaseQueue 
             #expect(try MailStore.migrator().hasSchemaChanges(db), "the schema text differs from a fresh store's")
         }
         try store.close()
+    }
+
+    // An old iPhone build marked the account's default splits removed; a main build then added the account again and
+    // seeded new ones without shared ids. Running v8 again gives them the shared ids, which are no longer removed
+    @Test func aDefaultSplitSeededAgainAfterTheOldIPhoneMarkedItRemovedIsNotReportedRemoved() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = try DatabaseQueue(path: StoreLocation(directory: dir).databaseURL.path)
+        let legacy = LegacyIOS.migrator()
+        try legacy.migrate(file, upTo: "v4")
+        try file.write(seedAccount)
+        try legacy.migrate(file, upTo: "v6")
+        try file.read { db throws in
+            #expect(Set(try String.fetchAll(db, sql: "SELECT sync_id FROM removed_default_splits")) == [importantID, calendarID])
+        }
+        // What main's account seeding writes: the seed's rule, created with the account, and the split's own id as sync id
+        try file.write { db in
+            try db.execute(sql: "DELETE FROM accounts WHERE account_id = 1")
+            try db.execute(sql: "INSERT INTO accounts (account_id, email, added_at, updated_at) VALUES (2, ?, 300, 300)",
+                           arguments: [legacyEmail])
+            for seed in DefaultSplits.seeds {
+                let splitID = "reseeded-\(seed.kind.rawValue)"
+                try db.execute(sql: """
+                    INSERT INTO labels (account_id, key, kind, name, display_name, position, updated_at)
+                    VALUES (2, ?, 'split', ?, ?, ?, 300)
+                    """, arguments: ["oh:split:" + splitID, seed.name, seed.name, seed.position])
+                try db.execute(sql: """
+                    INSERT INTO splits (split_id, account_id, label_rid, name, position, rule_text, rule_json, role, sync_id,
+                                        created_at, updated_at)
+                    VALUES (?, 2, ?, ?, ?, ?, '{}', ?, ?, 300, 300)
+                    """, arguments: [splitID, db.lastInsertedRowID, seed.name, seed.position, seed.ruleText,
+                                     seed.isImportanceSplit ? "important" : nil, splitID])
+            }
+        }
+        try file.close()
+
+        let store = try openDirectory(dir)
+        try store.read { db throws in
+            #expect(try String.fetchAll(db, sql: "SELECT sync_id FROM splits WHERE account_id = 2 ORDER BY rowid")
+                    == [importantID, calendarID])
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM removed_default_splits WHERE sync_id IN (?, ?)",
+                                     arguments: [importantID, calendarID]) == 0)
+        }
+        try store.close()
+    }
+
+    // A main store at v4 that the old iPhone build then opened: it found "v4" recorded, so it never rebuilt the queue,
+    // and recorded its "v5" and "v6". Only the repair after migrate rebuilds the table
+    @Test func aMainStoreThatTheOldIPhoneBuildOpenedHasItsQueueRebuiltByTheRepair() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let location = StoreLocation(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = try DatabaseQueue(path: location.databaseURL.path)
+        let legacy = LegacyIOS.migratorAfterMainV4()
+        try legacy.migrate(file, upTo: "v4")
+        try legacy.migrate(file)
+        try file.write { db in
+            try seedAccount(db)
+            try db.execute(sql: "INSERT INTO threads (account_id, gmail_thread_id, updated_at) VALUES (1, 't1', 1)")
+            try db.execute(sql: """
+                INSERT INTO messages (account_id, gmail_message_id, tid, internal_date, updated_at)
+                VALUES (1, 'm1', 1, 1, 1), (1, 'm2', 1, 2, 1)
+                """)
+            try db.execute(sql: """
+                INSERT INTO pending_operations (op_id, account_id, kind, payload_json, depends_on, created_at, updated_at)
+                VALUES (1, 1, 'modify_labels', '{}', NULL, 1, 1), (2, 1, 'trash', '{}', 1, 1, 1)
+                """)
+            try db.execute(sql: "INSERT INTO pending_op_messages (mid, op_id) VALUES (1, 1), (2, 1), (2, 2)")
+        }
+        try file.read { db throws in
+            #expect(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY identifier")
+                    == (1...6).map { "v\($0)" })
+            #expect(try SchemaV6.needsRebuild(db))
+            #expect(try !queueAccepts(db, kind: "rename_label"))
+        }
+        try file.close()
+
+        func queueRows(_ db: Database) throws -> [String] {
+            try Row.fetchAll(db, sql: "SELECT op_id, kind, depends_on FROM pending_operations ORDER BY op_id").map { "op \($0)" }
+                + Row.fetchAll(db, sql: "SELECT mid, op_id FROM pending_op_messages ORDER BY op_id, mid").map { "link \($0)" }
+        }
+        let expectedRows = try DatabaseQueue().write { db -> [String] in
+            try db.execute(sql: """
+                CREATE TABLE pending_operations (op_id INTEGER, kind TEXT, depends_on INTEGER);
+                CREATE TABLE pending_op_messages (mid INTEGER, op_id INTEGER);
+                INSERT INTO pending_operations VALUES (1, 'modify_labels', NULL), (2, 'trash', 1);
+                INSERT INTO pending_op_messages VALUES (1, 1), (2, 1), (2, 2);
+                """)
+            return try queueRows(db)
+        }
+
+        let first = try openDirectory(dir)
+        #expect(try first.doctor().appliedMigrations == (1...8).map { "v\($0)" })
+        try first.read { db throws in
+            #expect(try queueRows(db) == expectedRows, "every row, dependency and message link is kept")
+            #expect(try !SchemaV6.needsRebuild(db))
+            #expect(try SchemaRepair.wasRepaired(db))
+            #expect(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty)
+        }
+        try first.write { db throws in
+            #expect(try queueAccepts(db, kind: "rename_label"))
+            #expect(try queueAccepts(db, kind: "delete_label"))
+        }
+        #expect(try first.writer.write { try Int.fetchOne($0, sql: "PRAGMA foreign_keys") } == 1,
+                "the writer has foreign keys on again after the repair")
+        let schemaAfterFirst = try first.read(schemaDump)
+        try first.close()
+        #expect(!MailStore.schemaChangeWouldErase(location))
+
+        let second = try openDirectory(dir)
+        #expect(try second.read(schemaDump) == schemaAfterFirst, "opening again changes nothing")
+        #expect(try second.read(queueRows) == expectedRows)
+        #expect(try second.read(SchemaRepair.wasRepaired))
+        try second.close()
+        #if DEBUG
+        #expect(try backups(in: dir).isEmpty, "a repaired store is never erased")
+        #endif
     }
 
     @Test func aFreshStoreIsNotMarkedRepaired() throws {

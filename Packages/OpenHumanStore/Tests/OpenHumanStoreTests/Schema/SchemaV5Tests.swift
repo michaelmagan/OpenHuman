@@ -7,18 +7,28 @@ import Testing
 
 let schemaV5DraftColumns = ["gone_check_json", "gmail_seen_at"]
 
-// Takes a file back to a v3 store: every migration after v3 comes off, newest first. The queue table stays as v6 rebuilt
-// it: SQLite cannot narrow a CHECK, and v6 skips a table that already accepts the new kinds.
+// Takes a file back to a v5 store: v6 to v8 come off, newest first, and every row stays. Call it outside a transaction:
+// foreign keys go off around the queue rebuild, since dropping the queue table with them on would empty
+// pending_op_messages and clear depends_on.
 func dropMigrationsAfterV5(_ db: Database) throws {
-    // Schema v6 rebuilt the queue table with a wider kind list; put back the table as version 5 left it
+    try db.execute(sql: "PRAGMA foreign_keys = OFF")
+    let outcome = Result { try db.inTransaction { try removeMigrationsAfterV5(db); return .commit } }
+    try db.execute(sql: "PRAGMA foreign_keys = ON")
+    try outcome.get()
+}
+
+private func removeMigrationsAfterV5(_ db: Database) throws {
+    // Schema v6 rebuilt the queue table with a wider kind list; put back the table as version 5 left it, with its rows
     let reference = try DatabaseQueue()
     try MailStore.migrator().migrate(reference, upTo: "v5")
     let earlierQueueSQL = try reference.read { ref in
         try String.fetchAll(ref, sql: "SELECT sql FROM sqlite_master WHERE tbl_name = 'pending_operations' AND sql IS NOT NULL ORDER BY type DESC")
     }
-    try db.execute(sql: "PRAGMA defer_foreign_keys = ON")
+    try db.execute(sql: "CREATE TEMP TABLE pending_operations_saved AS SELECT * FROM pending_operations")
     try db.execute(sql: "DROP TABLE pending_operations")
     for statement in earlierQueueSQL { try db.execute(sql: statement) }
+    try db.execute(sql: "INSERT INTO pending_operations SELECT * FROM pending_operations_saved")
+    try db.execute(sql: "DROP TABLE temp.pending_operations_saved")
     // A caller that already took schema v3 off wants the v2 indexes only
     if try Int.fetchOne(db, sql: "SELECT count(*) FROM grdb_migrations WHERE identifier = 'v3'") == 0 {
         for name in v3Indexes { try db.execute(sql: "DROP INDEX IF EXISTS \(name)") }
@@ -72,7 +82,7 @@ func dropMigrationsAfterV3(_ db: Database) throws {
 
         let file = try DatabaseQueue(path: location.databaseURL.path)
         try file.writeWithoutTransaction { db in
-            try db.inTransaction { try dropMigrationsAfterV5(db); return .commit }
+            try dropMigrationsAfterV5(db)
             for column in schemaV5DraftColumns.reversed() {
                 try db.execute(sql: "ALTER TABLE drafts DROP COLUMN \(column)")
             }

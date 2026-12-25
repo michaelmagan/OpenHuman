@@ -78,7 +78,7 @@ private func indexNames(_ db: Database) throws -> [String] {
         try store.close()
 
         let file = try DatabaseQueue(path: location.databaseURL.path)
-        try file.write { db in
+        try file.writeWithoutTransaction { db in
             for name in v3Indexes { try db.execute(sql: "DROP INDEX \(name)") }
             try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'v3'")
             // Later migrations come off too: the witness is migrated up to the last applied one

@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS removed_default_splits (sync_id TEXT PRIMARY KEY);
                 }
                 try recordRename(db, from: split, to: target)
                 try db.execute(sql: "UPDATE splits SET sync_id = ? WHERE split_id = ?", arguments: [target, split])
+                // Why: an earlier run may have marked this split removed before a build without sync ids seeded it again
+                try db.execute(sql: "DELETE FROM removed_default_splits WHERE sync_id = ?", arguments: [target])
             }
         }
     }

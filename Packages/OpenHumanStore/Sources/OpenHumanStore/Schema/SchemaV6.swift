@@ -1,4 +1,5 @@
 import GRDB
+import OpenHumanCore
 
 enum SchemaV6 {
     // The queue's kind list is a CHECK, which SQLite cannot widen in place: the table is rebuilt with the same columns
@@ -86,8 +87,17 @@ CREATE INDEX pending_ops_depends_on ON pending_operations (depends_on);
                 return .commit
             }
         }
-        // Attempted on every path; a connection left without foreign keys is worse than the rebuild's own error
-        try db.execute(sql: "PRAGMA foreign_keys = ON")
+        // Attempted on every path, so the connection never stays without foreign keys
+        do {
+            try db.execute(sql: "PRAGMA foreign_keys = ON")
+        } catch {
+            // Why: the rebuild's error says what went wrong; a pragma failure after it would hide that
+            if case .failure(let rebuildError) = outcome {
+                Log(.store).error("foreign keys were not turned back on after a failed queue rebuild (\(storeLogCode(error)))")
+                throw rebuildError
+            }
+            throw error
+        }
         try outcome.get()
         return true
     }
