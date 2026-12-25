@@ -33,7 +33,6 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
         var id: String
         var subject: String
         var due: Date
-        var isSnooze: Bool
         var link: URL
     }
 
@@ -93,7 +92,7 @@ struct WidgetSnapshot: Codable, Equatable, Sendable {
                      Event(id: "2", title: "Design review", start: date.addingTimeInterval(7_200),
                            end: date.addingTimeInterval(10_800), isAllDay: false)],
             reminderCount: 1,
-            reminders: [Reminder(id: "1", subject: "Send the invoice", due: date.addingTimeInterval(3_600), isSnooze: false,
+            reminders: [Reminder(id: "1", subject: "Send the invoice", due: date.addingTimeInterval(3_600),
                                  link: WidgetDeepLink.reminders.url)])
     }
 }

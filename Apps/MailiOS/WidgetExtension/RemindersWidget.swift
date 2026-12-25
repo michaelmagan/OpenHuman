@@ -7,7 +7,7 @@ struct RemindersWidget: Widget {
             RemindersWidgetView(snapshot: entry.snapshot)
         }
         .configurationDisplayName("Reminders")
-        .description("Reminders and snoozed mail due today.")
+        .description("Reminders due today.")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -68,7 +68,7 @@ struct RemindersWidgetView: View {
                 ForEach(snapshot.reminders.prefix(4)) { item in
                     Link(destination: item.link) {
                         HStack(spacing: 6) {
-                            Image(systemName: item.isSnooze ? "clock" : "bell").font(.caption).foregroundStyle(.tint)
+                            Image(systemName: "bell").font(.caption).foregroundStyle(.tint)
                             Text(item.subject).font(.subheadline).lineLimit(1)
                         }
                     }

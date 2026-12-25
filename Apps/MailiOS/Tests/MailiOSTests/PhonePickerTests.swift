@@ -8,8 +8,8 @@ import Testing
 @Suite(.timeLimit(.minutes(1)))
 struct PhonePickerTests {
     @Test func aTimeRequestIsIdentifiedByItselfNotItsPayload() {
-        let first = PhoneTimePickRequest(purpose: .snooze, threads: [])
-        let second = PhoneTimePickRequest(purpose: .snooze, threads: [])
+        let first = PhoneTimePickRequest(purpose: .remind, threads: [])
+        let second = PhoneTimePickRequest(purpose: .remind, threads: [])
         #expect(first == first)
         #expect(first != second)
         #expect(Set([first, first, second]).count == 2)

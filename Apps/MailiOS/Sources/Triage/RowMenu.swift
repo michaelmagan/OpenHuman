@@ -44,7 +44,7 @@ extension PhoneMail {
         func entries(_ ids: [ActionID]) -> [RowMenuEntry] {
             ids.compactMap { id in
                 let availability = environment.actions.availability(id, host: router, context: context)
-                guard availability != .hidden, !(id == .remind && count > 1), let look = Self.menuLook(id, context: context) else { return nil }
+                guard availability != .hidden, let look = Self.menuLook(id, context: context) else { return nil }
                 return RowMenuEntry(kind: .action(id), title: look.title, symbol: look.symbol,
                                     isDestructive: look.isDestructive, isEnabled: availability.isEnabled)
             }
@@ -53,8 +53,7 @@ extension PhoneMail {
         var menu = RowMenuModel()
         menu.reply = count == 1 ? entries([.reply, .replyAll, .forward]) : []
         menu.drafts = entries([.openDraft, .sendDrafts, .sendScheduledNow, .rescheduleSend, .cancelScheduledSend])
-        menu.organize = entries([.markDone, .moveToInbox, .snooze, .unsnooze, .remind, .clearReminder, .label, .move,
-                                 .removeLabel])
+        menu.organize = entries([.markDone, .moveToInbox, .remind, .unsnooze, .label, .move, .removeLabel])
         menu.state = entries([.toggleStar, .toggleRead, .toggleMute])
         menu.importance = entries([.moveToImportant, .moveToOther, .alwaysImportantSender, .alwaysImportantDomain,
                                    .neverImportant, .neverImportantDomain, .removeFromSplit, .explainPlacement])
@@ -100,10 +99,8 @@ extension PhoneMail {
         case .cancelScheduledSend: return ("Cancel send", "calendar.badge.minus", false)
         case .markDone: return ("Done", "checkmark", false)
         case .moveToInbox: return ("Move to Inbox", "tray.and.arrow.down", false)
-        case .snooze: return ("Remind me", "clock", false)
-        case .unsnooze: return ("Unsnooze", "clock.badge.xmark", false)
-        case .remind: return ("Remind if no reply", "bell", false)
-        case .clearReminder: return ("Clear reminder", "bell.slash", false)
+        case .remind, .snooze: return ("Remind me", "bell", false)
+        case .unsnooze, .clearReminder: return ("Cancel reminder", "tray.and.arrow.down", false)
         case .label: return ("Label", "tag", false)
         case .move: return ("Move to…", "folder", false)
         case .removeLabel: return ("Remove label", "tag.slash", false)

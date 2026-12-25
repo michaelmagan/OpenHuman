@@ -28,11 +28,9 @@ private func sampleInputs(events: [WidgetSnapshot.Event] = []) -> WidgetInputs {
             otherUnread: 2,
             threads: [WidgetInputs.Thread(id: "t1", sender: "Dana", subject: "Lunch", date: noon.addingTimeInterval(-100)),
                       WidgetInputs.Thread(id: "t2", sender: "Lee", subject: "Budget", date: noon.addingTimeInterval(-50))],
-            reminders: [WidgetInputs.Reminder(id: "r1", threadID: "t1", subject: "Reply to Dana", due: noon.addingTimeInterval(600),
-                                              isSnooze: false),
-                        WidgetInputs.Reminder(id: "r2", threadID: "t9", subject: "Next year", due: ReminderItem.someday, isSnooze: false),
-                        WidgetInputs.Reminder(id: "r3", threadID: "t3", subject: "Tomorrow", due: noon.addingTimeInterval(86_400 * 2),
-                                              isSnooze: true)])
+            reminders: [WidgetInputs.Reminder(id: "r1", threadID: "t1", subject: "Reply to Dana", due: noon.addingTimeInterval(600)),
+                        WidgetInputs.Reminder(id: "r2", threadID: "t9", subject: "Next year", due: ReminderItem.someday),
+                        WidgetInputs.Reminder(id: "r3", threadID: "t3", subject: "Tomorrow", due: noon.addingTimeInterval(86_400 * 2))])
     ], events: events)
 }
 
@@ -131,7 +129,7 @@ struct WidgetSnapshotBuilderTests {
         #expect(WidgetSnapshotBuilder.build(sampleInputs(events: many), now: noon, calendar: utc).events.count == WidgetSnapshot.maxEvents)
     }
 
-    @Test func onlyRemindersAndSnoozesDueTodayAreListed() {
+    @Test func onlyRemindersDueTodayAreListed() {
         let snapshot = WidgetSnapshotBuilder.build(sampleInputs(), now: noon, calendar: utc)
         #expect(snapshot.reminders.map(\.id) == ["r1"], "someday and later days are left out")
         #expect(snapshot.reminderCount == 1)

@@ -78,7 +78,8 @@ struct TouchTheme: Sendable {
     var onAccent: Color { tokens.accentOnFill.color }
     var unreadDot: Color { tokens.component.row.unreadDot.color }
     var swipeDone: Color { tokens.component.swipe.done.color }
-    var swipeSnooze: Color { tokens.component.swipe.snooze.color }
+    /// The Remind me swipe. The shared token keeps its older name, `swipe.snooze`.
+    var swipeRemind: Color { tokens.component.swipe.snooze.color }
     var swipeText: Color { tokens.component.swipe.text.color }
     var toastBackground: Color { tokens.component.toast.bg.color }
     var toastText: Color { tokens.component.toast.text.color }

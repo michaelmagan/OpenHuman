@@ -7,12 +7,6 @@ import MailTheme
 import Observation
 import OpenHumanCore
 
-struct RemindTarget: Identifiable, Hashable {
-    let thread: ThreadKey
-    let source: ActionSource
-    var id: ThreadKey { thread }
-}
-
 struct HeldSwipe: Equatable {
     let thread: ThreadKey
     let offset: Double
@@ -137,14 +131,16 @@ final class PhoneMail {
         perform(.markDone, on: key, source: source)
     }
 
+    /// Opens the Remind me picker for one conversation: times, Someday, "Only if no one replies" and, when one is
+    /// set, Cancel reminder. The conversation leaves the Inbox until the reminder is due.
     func askReminder(_ key: ThreadKey, source: ActionSource = .swipe) {
-        present(.remind(RemindTarget(thread: key, source: source)))
+        askReminder([key], source: source)
     }
 
-    @discardableResult
-    func remind(_ key: ThreadKey, until date: Date, source: ActionSource) -> Task<Void, Never>? {
-        dismiss(.remind)
-        return environment.actions.threadActions?.snooze([key], until: date, host: router, source: source)
+    /// The Remind me picker for several conversations: each gets a plain reminder at the time picked.
+    func askReminder(_ keys: [ThreadKey], source: ActionSource = .menu) {
+        guard !keys.isEmpty else { return }
+        present(.timePicker(PhoneTimePickRequest(purpose: .remind, threads: keys)))
     }
 
     func newMessage() {

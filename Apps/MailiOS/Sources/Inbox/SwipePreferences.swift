@@ -9,6 +9,14 @@ enum SwipeChoice: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    /// Reads a saved choice. Snooze became part of Remind me, so a saved "snooze" (or "reminder") opens Remind me.
+    init?(stored: String) {
+        switch stored {
+        case "snooze", "reminder", "remindMe": self = .remind
+        default: self.init(rawValue: stored)
+        }
+    }
+
     var title: String {
         switch self {
         case .done: "Done"
@@ -23,7 +31,7 @@ enum SwipeChoice: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .done: "checkmark"
-        case .remind: "clock"
+        case .remind: "bell"
         case .trash: "trash"
         case .star: "star"
         case .read: "envelope.open"
@@ -34,7 +42,7 @@ enum SwipeChoice: String, CaseIterable, Identifiable {
     var action: ActionID {
         switch self {
         case .done: .markDone
-        case .remind: .snooze
+        case .remind: .remind
         case .trash: .trash
         case .star: .toggleStar
         case .read: .toggleRead
@@ -62,8 +70,8 @@ final class SwipePreferences {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        leading = defaults.string(forKey: Self.leadingKey).flatMap(SwipeChoice.init) ?? .remind
-        trailing = defaults.string(forKey: Self.trailingKey).flatMap(SwipeChoice.init) ?? .done
+        leading = defaults.string(forKey: Self.leadingKey).flatMap(SwipeChoice.init(stored:)) ?? .remind
+        trailing = defaults.string(forKey: Self.trailingKey).flatMap(SwipeChoice.init(stored:)) ?? .done
     }
 
     func setLeading(_ choice: SwipeChoice) {

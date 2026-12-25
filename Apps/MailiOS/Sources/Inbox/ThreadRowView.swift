@@ -109,15 +109,14 @@ struct ThreadRowView: View, Equatable {
 
     private var scheduledBadge: Bool { row.scheduledSendAt != nil && location != .system(.scheduled) }
 
-    /// Small marks next to the date: attachment, reminder and snooze.
+    /// Small marks next to the date: attachment and a coming reminder. Reminders shows the due time in the date
+    /// column instead of the bell.
     private var glyphs: [RowGlyph] {
         var marks: [RowGlyph] = []
         if row.attachmentCount > 0 { marks.append(RowGlyph(symbol: "paperclip", words: "Has attachment")) }
-        if row.reminderAt != nil, location != .system(.reminders) {
-            marks.append(RowGlyph(symbol: "bell", words: "Reminder set"))
-        }
-        if row.snoozedUntil != nil, location != .system(.snoozed) {
-            marks.append(RowGlyph(symbol: "clock", words: "Snoozed"))
+        let inReminders = location == .system(.reminders) || location == .system(.snoozed)
+        if !inReminders, let due = ThreadRowFormatting.reminderDue(row), due > Date() {
+            marks.append(RowGlyph(symbol: ThreadRowIndicator.reminder.symbol, words: "Reminder set"))
         }
         return marks
     }

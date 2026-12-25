@@ -5,7 +5,7 @@ import Observation
 
 #if DEBUG || OH_DEV_TOOLS
 enum PhoneLaunchScreen: String, CaseIterable {
-    case inbox, reader, swipe, done, compose, search, mailboxes, settings, remind
+    case inbox, reader, swipe, done, compose, search, mailboxes, settings, remind, reminders
 
     static let argument = "-OHScreen"
 
@@ -45,6 +45,8 @@ extension PhoneMail {
             presentSettings()
         case .remind:
             askReminder(first)
+        case .reminders:
+            go(to: .system(.reminders))
         }
     }
 }

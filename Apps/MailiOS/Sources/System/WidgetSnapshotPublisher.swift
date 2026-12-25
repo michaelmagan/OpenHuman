@@ -24,7 +24,6 @@ struct WidgetInputs: Sendable, Equatable {
         var threadID: String
         var subject: String
         var due: Date
-        var isSnooze: Bool
     }
 
     struct Account: Sendable, Equatable {
@@ -61,7 +60,7 @@ enum WidgetSnapshotBuilder {
             reminderCount: dueReminders.count,
             reminders: dueReminders.prefix(WidgetSnapshot.maxReminders).map { email, item in
                 WidgetSnapshot.Reminder(id: item.id, subject: WidgetSnapshot.clipped(item.subject), due: item.due,
-                                        isSnooze: item.isSnooze, link: threadURL(account: email, thread: item.threadID))
+                                        link: threadURL(account: email, thread: item.threadID))
             })
         return locked ? snapshot.redacted() : snapshot
     }
@@ -128,12 +127,12 @@ struct EnvironmentWidgetCollector {
             let counts = await Self.first(data.counts(account.id))
             let splits = (await Self.first(data.splits(account.id)) ?? []).filter(\.enabled).sorted { $0.position < $1.position }
             let inbox = await Self.first(data.threadWindow(.system(.inbox), account: account.id, limit: 30))?.rows ?? []
-            let snoozed = await Self.first(data.threadWindow(.system(.snoozed), account: account.id, limit: 30))?.rows ?? []
-            let reminders = await Self.first(data.reminders(account.id)) ?? []
-            let snoozeItems = snoozed.compactMap { row in
-                row.snoozedUntil.map {
-                    WidgetInputs.Reminder(id: "snooze.\(row.id.gmailThreadID.rawValue)", threadID: row.id.gmailThreadID.rawValue,
-                                          subject: row.subject, due: $0, isSnooze: true)
+            // Why: Remind me is one list; it holds every reminder, synced through Gmail or still only on this device
+            let reminded = await Self.first(data.threadWindow(.system(.reminders), account: account.id, limit: 30))?.rows ?? []
+            let reminders = reminded.compactMap { row in
+                ThreadRowFormatting.reminderDue(row).map {
+                    WidgetInputs.Reminder(id: "reminder.\(row.id.gmailThreadID.rawValue)",
+                                          threadID: row.id.gmailThreadID.rawValue, subject: row.subject, due: $0)
                 }
             }
             inputs.append(WidgetInputs.Account(
@@ -146,10 +145,7 @@ struct EnvironmentWidgetCollector {
                     WidgetInputs.Thread(id: $0.id.gmailThreadID.rawValue, sender: $0.participantsDisplay, subject: $0.subject,
                                         date: $0.sortAt)
                 },
-                reminders: reminders.map {
-                    WidgetInputs.Reminder(id: $0.id, threadID: $0.thread.gmailThreadID.rawValue, subject: $0.subject, due: $0.dueAt,
-                                          isSnooze: false)
-                } + snoozeItems))
+                reminders: reminders))
         }
         var events: [WidgetSnapshot.Event] = []
         if let calendar = environment.calendar,

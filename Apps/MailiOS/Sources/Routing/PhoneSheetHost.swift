@@ -64,7 +64,6 @@ struct PhoneSheetContent: View {
         case .mailboxes: MailboxesSheet(phone: phone)
         case .search: SearchSheet(phone: phone)
         case .settings(let page): SettingsSheet(phone: phone, initialPage: page)
-        case .remind(let target): RemindSheet(phone: phone, target: target)
         case .splitPicker(let keys): SplitPickerSheet(phone: phone, threads: keys)
         case .importanceExplain(let key): ImportanceExplainSheet(phone: phone, thread: key)
         case .domainRuleConfirm(let key): DomainRuleConfirmSheet(phone: phone, thread: key)

@@ -46,10 +46,13 @@ struct NotificationsSettingsPage: View {
             } footer: {
                 Text(NotificationsSettingsModel.newMailNote)
             }
-            Section("Also notify me") {
-                Toggle("Snoozed conversations come back", isOn: Binding(
-                    get: { model.preferences.snoozeReturned }, set: { on in Task { await model.setSnoozeReturned(on) } }))
-                Toggle("Reminders", isOn: Binding(get: { model.remindersOn }, set: { on in Task { await model.setReminders(on) } }))
+            Section {
+                Toggle(NotificationsSettingsModel.remindersTitle, isOn: Binding(
+                    get: { model.reminderNotices }, set: { on in Task { await model.setReminderNotices(on) } }))
+            } header: {
+                Text("Also notify me")
+            } footer: {
+                Text(NotificationsSettingsModel.remindersNote)
             }
             Section {
                 Toggle("Show previews", isOn: Binding(get: { !model.preferences.hidePreviews },

@@ -59,14 +59,8 @@ extension PhoneMail {
             present(.labelPicker(keys))
         case .move:
             present(.movePicker(keys))
-        case .snooze:
-            if keys.count == 1 {
-                askReminder(first, source: source)
-            } else {
-                present(.timePicker(PhoneTimePickRequest(purpose: .snooze, threads: keys)))
-            }
-        case .remind:
-            present(.timePicker(PhoneTimePickRequest(purpose: .remind, threads: [first])))
+        case .remind, .snooze:
+            askReminder(keys, source: source)
         case .explainPlacement:
             present(.importanceExplain(first))
         case .addToSplit:

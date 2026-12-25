@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-SCREENS_ALL="inbox reader swipe done compose search mailboxes settings remind"
+SCREENS_ALL="inbox reader swipe done compose search mailboxes settings remind reminders"
 BUNDLE_ID="dev.openhuman.mail.ios"
 
 usage() {
@@ -17,7 +17,7 @@ the PNGs.
   --out <dir>                output folder (default ~/Downloads/OpenHuman-renders/ios-<timestamp>)
   --device <udid>            simulator to use (default: the first available iPhone)
   --screens <a,b,...>        only these screens: inbox, reader, swipe, done, compose, search,
-                             mailboxes, settings, remind (default: all)
+                             mailboxes, settings, remind, reminders (default: all)
   --appearances <a,b>        light, dark or both (default: light,dark)
   --data <fake|fixture|fake-gmail>
                              the sample mail: the fake mail store (default), the real mail store

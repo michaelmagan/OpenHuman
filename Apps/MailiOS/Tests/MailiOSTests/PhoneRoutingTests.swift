@@ -1,4 +1,5 @@
 import Foundation
+import MailActions
 import MailFeatures
 import MailModel
 import SwiftUI
@@ -63,9 +64,24 @@ struct PhoneRoutingTests {
 
         let key = try #require(phone.list?.rows.first?.id)
         phone.askReminder(key)
-        #expect(phone.remindTarget?.thread == key)
-        phone.remind(key, until: Date().addingTimeInterval(3600), source: .swipe)
-        #expect(phone.sheet == nil)
+        guard case .timePicker(let request)? = phone.sheet else {
+            Issue.record("Remind me should open the time picker")
+            return
+        }
+        #expect(request.purpose == .remind)
+        #expect(request.threads == [key])
+    }
+
+    @Test func aSavedSnoozeSwipeOpensRemindMe() throws {
+        let suite = "swipe-migration-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("snooze", forKey: SwipePreferences.leadingKey)
+        defaults.set("trash", forKey: SwipePreferences.trailingKey)
+        let preferences = SwipePreferences(defaults: defaults)
+        #expect(preferences.leading == .remind)
+        #expect(preferences.leading.action == .remind)
+        #expect(preferences.trailing == .trash)
     }
 
     @Test func goingToALocationClosesTheMailboxList() async throws {

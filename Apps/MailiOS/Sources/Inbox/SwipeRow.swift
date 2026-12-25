@@ -67,7 +67,7 @@ struct SwipeRow<Content: View>: View {
     private func color(_ choice: SwipeChoice) -> Color {
         switch choice {
         case .done: theme.swipeDone
-        case .remind: theme.swipeSnooze
+        case .remind: theme.swipeRemind
         case .trash: theme.tokens.component.swipe.trash.color
         case .star, .read, .move: theme.accent
         }

@@ -15,11 +15,10 @@ struct GeneralSettingsPage: View {
         _model = State(initialValue: GeneralSettingsModel(environment: phone.environment))
     }
 
-    static let snoozeNote = "Snoozed threads wake on your other devices too, because a snooze is a label in Gmail. "
-        + "Turning this off pauses waking on this iPhone only."
     static let sendLaterNote = "Scheduled messages wait as drafts in Gmail and go out from the first device running "
         + "Mail after their time. Turning this off stops this iPhone sending them."
-    static let remindersNote = "Reminders stay on this iPhone only."
+    static let remindMeNote = "Swipe a conversation or tap the bell to set one. It leaves the Inbox until then. "
+        + "Reminders are Gmail labels, so they come back on your other devices too."
 
     private var modules: [FeatureModuleID] { phone.environment.modules.modules }
     private var canEdit: Bool { model.availability.canEditSettings }
@@ -74,35 +73,31 @@ struct GeneralSettingsPage: View {
                           note: "Move to also lists Inbox, Important, Other and your splits above the labels.")
             }
             .disabled(!canEdit)
-            if modules.contains(.snooze) || modules.contains(.sendLater) || modules.contains(.reminders) {
+            if modules.contains(.sendLater) {
                 Section {
-                    if modules.contains(.snooze) {
-                        switchRow("Snoozing", model.snooze, note: Self.snoozeNote)
-                        switchRow("Mark unread when snoozed mail returns", model.snoozeMarkUnread)
-                    }
-                    if modules.contains(.sendLater) {
-                        switchRow("Send later", model.sendLater, note: Self.sendLaterNote)
-                    }
-                    if modules.contains(.reminders) {
-                        switchRow("Reminders", model.reminders, note: Self.remindersNote)
-                    }
+                    switchRow("Send later", model.sendLater, note: Self.sendLaterNote)
                 } header: {
                     Text("On this iPhone")
                 }
                 .disabled(!canEdit)
             }
-            if modules.contains(.snooze) || modules.contains(.reminders) {
+            if modules.contains(.reminders) {
                 Section {
-                    Picker("Default time", selection: binding(model.defaultReminderTime)) {
-                        ForEach(model.defaultReminderTimeChoices, id: \.self) {
-                            Text(GeneralSettingsModel.defaultReminderTimeTitle($0)).tag($0)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Picker("Default time", selection: binding(model.defaultReminderTime)) {
+                            ForEach(model.defaultReminderTimeChoices, id: \.self) {
+                                Text(GeneralSettingsModel.defaultReminderTimeTitle($0)).tag($0)
+                            }
                         }
+                        Text(GeneralSettingsModel.defaultReminderTimeNote).font(.footnote).foregroundStyle(theme.textSecondary)
                     }
                     switchRow("Weekdays only", model.reminderWeekdaysOnly, note: GeneralSettingsModel.reminderWeekdaysOnlyNote)
+                    switchRow(GeneralSettingsModel.returnedUnreadTitle, model.snoozeMarkUnread,
+                              note: GeneralSettingsModel.returnedUnreadNote)
                 } header: {
-                    Text("Reminders and snooze")
+                    Text("Remind me")
                 } footer: {
-                    Text(GeneralSettingsModel.defaultReminderTimeNote)
+                    Text(Self.remindMeNote)
                 }
                 .disabled(!canEdit)
             }

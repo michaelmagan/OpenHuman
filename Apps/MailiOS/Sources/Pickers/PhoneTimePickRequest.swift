@@ -2,12 +2,12 @@ import Foundation
 import MailFeatures
 import MailModel
 
-enum PhoneTimePurpose: Hashable { case snooze, remind, sendLater }
+/// What the time picker is for. "Remind me" covers what was snooze: the conversation leaves the Inbox until then.
+enum PhoneTimePurpose: Hashable { case remind, sendLater }
 
 extension PhoneTimePurpose {
     var kind: TimePickerKind {
         switch self {
-        case .snooze: .snooze
         case .remind: .remind
         case .sendLater: .sendLater
         }
@@ -15,7 +15,6 @@ extension PhoneTimePurpose {
 
     init(_ kind: TimePickerKind) {
         switch kind {
-        case .snooze: self = .snooze
         case .remind: self = .remind
         case .sendLater: self = .sendLater
         }
@@ -25,7 +24,7 @@ extension PhoneTimePurpose {
 /// Asks for a time. Any screen can present it with `phone.present(.timePicker(request))` or
 /// `phone.presentNested(...)`.
 ///
-/// Without `onChoose`, a snooze or reminder is applied to `threads`. With `onChoose`, the picker only reports the
+/// Without `onChoose`, a reminder is set on `threads`. With `onChoose`, the picker only reports the
 /// choice, which is how a draft's send-later time or a reminder on a draft is taken. `model` carries a picker that
 /// is already wired by the shared overlay code.
 struct PhoneTimePickRequest: Hashable {

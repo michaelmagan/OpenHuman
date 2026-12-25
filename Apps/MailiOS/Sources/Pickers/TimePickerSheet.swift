@@ -3,7 +3,7 @@ import MailFeatures
 import MailModel
 import SwiftUI
 
-/// Presets, a typed time and a custom date and time for snooze, reminders and send later.
+/// Presets, a typed time and a custom date and time for Remind me and send later.
 struct TimePickerSheet: View {
     let phone: PhoneMail
     let request: PhoneTimePickRequest
@@ -56,21 +56,20 @@ struct TimePickerSheet: View {
         let registry = phone.environment.actions
         let router = phone.router
         switch (request.purpose, choice) {
-        case (.snooze, .at(let date, _)):
-            registry.threadActions?.snooze(request.threads, until: date, host: router)
-        case (.snooze, .wakeNow):
+        case (.remind, .at(let date, let kind)):
+            // Why: one conversation can take "only if no one replies"; several get a plain reminder each
+            if request.threads.count == 1, let thread = request.threads.first {
+                registry.threadActions?.remindPicked(thread, at: date, kind: kind, host: router)
+            } else {
+                registry.threadActions?.remind(request.threads, at: date, host: router)
+            }
+        case (.remind, .clearReminder):
             guard let first = request.threads.first else { return }
             var context = phone.context(for: first)
             context.selection = request.threads
             context.targets.anySnoozed = true
-            registry.perform(.unsnooze, source: .palette, host: router, context: context)
-        case (.remind, .at(let date, let kind)):
-            for thread in request.threads { registry.threadActions?.remind(thread, at: date, kind: kind, host: router) }
-        case (.remind, .clearReminder):
-            guard let first = request.threads.first else { return }
-            var context = phone.context(for: first)
             context.targets.anyReminder = true
-            registry.perform(.clearReminder, source: .palette, host: router, context: context)
+            registry.perform(.unsnooze, source: .palette, host: router, context: context)
         default:
             break
         }
@@ -120,8 +119,7 @@ private struct TimePickerContent: View {
 
     private var footer: String {
         switch model.kind {
-        case .snooze: "Comes back to your inbox at that time."
-        case .remind: "You get a reminder at that time."
+        case .remind: model.footer
         case .sendLater: "Goes out at that time."
         }
     }

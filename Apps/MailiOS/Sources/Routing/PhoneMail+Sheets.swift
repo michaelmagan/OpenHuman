@@ -56,11 +56,6 @@ extension PhoneMail {
 
     func isShowing(_ kind: PhoneSheet.Kind) -> Bool { sheet?.kind == kind }
 
-    var remindTarget: RemindTarget? {
-        if case .remind(let target) = sheet { return target }
-        return nil
-    }
-
     func presentSettings(page: SettingsPage? = nil) { present(.settings(page)) }
     func presentCalendar() { present(.calendar) }
 }

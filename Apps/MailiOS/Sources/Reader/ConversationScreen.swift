@@ -234,7 +234,8 @@ struct ReaderBottomBars: View {
                 }
                 .accessibilityIdentifier("reader.done")
                 Spacer(minLength: 0)
-                PillIconButton(systemImage: "clock", label: "Remind me") { phone.askReminder(thread, source: .toolbar) }
+                PillIconButton(systemImage: "bell", label: "Remind me") { phone.askReminder(thread, source: .toolbar) }
+                    .accessibilityIdentifier("reader.remind")
                 Spacer(minLength: 0)
                 PillIconButton(systemImage: reader.isStarred ? "star.fill" : "star",
                                label: reader.isStarred ? "Unstar" : "Star", isOn: reader.isStarred) {
@@ -252,7 +253,11 @@ struct ReaderBottomBars: View {
                     Divider()
                     Button("Label", systemImage: "tag") { phone.perform(.label, on: thread, source: .toolbar) }
                     Button("Move", systemImage: "folder") { phone.perform(.move, on: thread, source: .toolbar) }
-                    Button("Snooze", systemImage: "clock") { phone.perform(.snooze, on: thread, source: .toolbar) }
+                    if phone.availability(of: .unsnooze, for: [thread]) != .hidden {
+                        Button("Cancel reminder", systemImage: "tray.and.arrow.down") {
+                            phone.perform(.unsnooze, on: thread, source: .toolbar)
+                        }
+                    }
                     if reader.messages.contains(where: { $0.accessory != nil }) {
                         Divider()
                         Button("Unsubscribe", systemImage: "envelope.badge.shield.half.filled") {

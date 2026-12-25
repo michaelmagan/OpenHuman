@@ -11,7 +11,6 @@ enum PhoneSheet: Identifiable, Hashable {
     case mailboxes
     case search
     case settings(SettingsPage?)
-    case remind(RemindTarget)
     // Inbox and triage
     case splitPicker([ThreadKey])
     case importanceExplain(ThreadKey)
@@ -50,7 +49,7 @@ enum PhoneSheet: Identifiable, Hashable {
     case feedback
 
     enum Kind: String, CaseIterable, Sendable {
-        case mailboxes, search, settings, remind
+        case mailboxes, search, settings
         case splitPicker, importanceExplain, domainRuleConfirm
         case labelPicker, movePicker, timePicker, getMeToZero, reviewQueue, batchSend, actions
         case contextSheet, attachment, share
@@ -70,7 +69,6 @@ enum PhoneSheet: Identifiable, Hashable {
         case .mailboxes: .mailboxes
         case .search: .search
         case .settings: .settings
-        case .remind: .remind
         case .splitPicker: .splitPicker
         case .importanceExplain: .importanceExplain
         case .domainRuleConfirm: .domainRuleConfirm
@@ -121,7 +119,7 @@ extension PhoneSheet.Kind {
 
     var detents: Set<PresentationDetent> {
         switch self {
-        case .mailboxes, .remind, .labelPicker, .movePicker, .timePicker, .actions, .fromPicker, .attachmentSource,
+        case .mailboxes, .labelPicker, .movePicker, .timePicker, .actions, .fromPicker, .attachmentSource,
              .sendLater, .snippetPicker, .splitPicker, .importanceExplain, .domainRuleConfirm, .calendarSources,
              .availability, .slots, .dayContext, .savedSearches:
             [.medium, .large]

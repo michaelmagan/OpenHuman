@@ -2,7 +2,7 @@ import MailFeatures
 import SwiftUI
 
 extension View {
-    /// Shows the pickers and confirmations that shared actions raise through `OverlayCenter` (snooze, label,
+    /// Shows the pickers and confirmations that shared actions raise through `OverlayCenter` (Remind me, label,
     /// move, send later, batch send, get me to zero, the palette) as phone sheets. Attach once, at the root.
     func phoneOverlayBridge(_ phone: PhoneMail, enabled: Bool = true) -> some View {
         modifier(PhoneOverlayBridge(phone: phone, enabled: enabled))
