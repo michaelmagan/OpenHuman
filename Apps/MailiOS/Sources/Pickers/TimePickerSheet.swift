@@ -91,10 +91,8 @@ private struct TimePickerContent: View {
         }, content: {
             ScrollView {
                 VStack(alignment: .leading, spacing: theme.tokens.space4) {
-                    if let line = model.currentLine {
-                        Text(line).font(theme.snippet).foregroundStyle(theme.textSecondary)
-                    }
                     if model.datePick == nil {
+                        current
                         field
                         list
                         if model.offersOnlyIfNoReply {
@@ -106,6 +104,9 @@ private struct TimePickerContent: View {
                         }
                         Text(footer).font(theme.date).foregroundStyle(theme.textTertiary)
                     } else {
+                        if let line = model.currentLine {
+                            Text(line).font(theme.snippet).foregroundStyle(theme.textSecondary)
+                        }
                         custom
                     }
                 }
@@ -113,6 +114,8 @@ private struct TimePickerContent: View {
                 .padding(.top, theme.tokens.space3)
                 .padding(.bottom, theme.tokens.space8)
             }
+            // Why: the sheet's rounded bottom corner overlaps the last card unless the scroll content clears it
+            .contentMargins(.bottom, theme.tokens.space6, for: .scrollContent)
             .scrollDismissesKeyboard(.interactively)
         })
     }
@@ -147,12 +150,43 @@ private struct TimePickerContent: View {
         }
     }
 
+    private var cancelRow: TimePickerModel.Row? { model.rows.first { $0.kind == .clearReminder } }
+
+    /// The current reminder and "Cancel reminder" lead the sheet so they are seen before the presets.
+    @ViewBuilder
+    private var current: some View {
+        let line = model.currentLine
+        let cancel = cancelRow
+        if line != nil || cancel != nil {
+            VStack(spacing: 0) {
+                if let line {
+                    HStack(spacing: theme.tokens.space3) {
+                        Image(systemName: "bell.fill").font(theme.date).foregroundStyle(theme.textWarning)
+                            .accessibilityHidden(true)
+                        Text(line).font(theme.body).foregroundStyle(theme.textPrimary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, theme.tokens.space5)
+                    .frame(minHeight: 48)
+                    .accessibilityElement(children: .combine)
+                }
+                if line != nil, cancel != nil { PickerRowSeparator() }
+                if let cancel {
+                    Button { model.choose(cancel) } label: { rowLabel(cancel) }
+                        .buttonStyle(.plain)
+                }
+            }
+            .cardSurface()
+        }
+    }
+
     private var list: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
+        let rows = model.rows.filter { $0.kind != .clearReminder }
+        return VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
                 Button { model.choose(row) } label: { rowLabel(row) }
                     .buttonStyle(.plain)
-                if index < model.rows.count - 1 { PickerRowSeparator() }
+                if index < rows.count - 1 { PickerRowSeparator() }
             }
         }
         .cardSurface()

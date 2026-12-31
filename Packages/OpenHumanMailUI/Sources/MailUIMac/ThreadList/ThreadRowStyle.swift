@@ -666,6 +666,9 @@ final class ThreadRowStyle {
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
+        if ThreadRowFormatting.lacksReminderTime(row, location: location) {
+            return dateEntry(ThreadRowFormatting.noReminderTimeTitle, unread: row.isUnread && !muted, upcoming: true)
+        }
         let window = cachedDayWindow(calendar: format.calendar, locale: format.locale, now: now, day: day)
         let bucket: DateBucket
         if let upcoming {
@@ -710,6 +713,9 @@ final class ThreadRowStyle {
         case .system(.snoozed), .system(.reminders): ThreadRowFormatting.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
+        }
+        if ThreadRowFormatting.lacksReminderTime(row, location: location) {
+            return (ThreadRowFormatting.noReminderTimeTitle, true)
         }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return (String(localized: "Someday"), true) }
         // Why: a reminder's time matters as much as its day, so Reminders shows it on every row ("Tomorrow 8:00 AM")

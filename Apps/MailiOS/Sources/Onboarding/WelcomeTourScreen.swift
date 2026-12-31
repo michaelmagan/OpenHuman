@@ -76,7 +76,7 @@ struct WelcomeTourScreen: View {
         switch step {
         case .swipe:
             HStack(spacing: theme.tokens.space3) {
-                chip("clock", "Remind me", "Swipe right")
+                chip("bell", "Remind me", "Swipe right")
                 chip("checkmark", "Done", "Swipe left")
             }
         case .hold:

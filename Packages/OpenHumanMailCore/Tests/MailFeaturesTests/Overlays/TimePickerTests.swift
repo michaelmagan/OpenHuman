@@ -52,6 +52,43 @@ private final class Recorder {
         #expect(night.map(\.number) == Array(1...night.count), "numbers follow the visible rows")
     }
 
+    @Test func aFridayDropsTheWeekendWhenItMatchesTomorrowMorning() {
+        let friday = utc("2026-10-16T10:00:00Z")
+        let presets = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: false))
+            .presets(for: .remind, now: friday)
+        #expect(presets.map(\.id) == ["laterToday", "tomorrowMorning", "nextWeek", "pickDate"])
+        #expect(presets.map(\.number) == [1, 2, 3, 4], "numbers follow the visible rows")
+        #expect(presets[1].date == utc("2026-10-17T09:00:00Z"), "Saturday 09:00 keeps the specific label")
+
+        let eastern = TimePresets(timeZone: newYork, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: false))
+            .presets(for: .remind, now: utc("2026-10-16T14:00:00Z"))
+        #expect(eastern.map(\.id) == ["laterToday", "tomorrowMorning", "nextWeek", "pickDate"], "Friday 10:00 in New York")
+        #expect(eastern[1].date == utc("2026-10-17T13:00:00Z"))
+    }
+
+    @Test func aFridayWithWeekdaysOnlyDropsNextWeekWhenItMatchesTomorrowMorning() {
+        let friday = utc("2026-10-16T10:00:00Z")
+        let presets = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: true))
+            .presets(for: .remind, now: friday)
+        #expect(presets.map(\.id) == ["laterToday", "tomorrowMorning", "weekend", "pickDate"])
+        #expect(presets.map(\.number) == [1, 2, 3, 4])
+        #expect(presets[1].date == utc("2026-10-19T09:00:00Z"), "Monday 09:00")
+        #expect(presets[2].date == utc("2026-10-17T09:00:00Z"), "This weekend is still Saturday")
+        #expect(Set(presets.compactMap(\.date)).count == presets.filter { !$0.isPickDate }.count, "no two rows share a time")
+    }
+
+    @Test func aWednesdayKeepsEveryPreset() {
+        for weekdaysOnly in [false, true] {
+            let presets = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: weekdaysOnly))
+                .presets(for: .remind, now: wednesday)
+            #expect(presets.map(\.id) == ["laterToday", "tomorrowMorning", "weekend", "nextWeek", "pickDate"])
+            #expect(presets.map(\.number) == [1, 2, 3, 4, 5])
+        }
+        let sendLater = TimePresets(timeZone: zone, defaults: TimeDefaults(defaultTime: 540, weekdaysOnly: true))
+            .presets(for: .sendLater, now: wednesday)
+        #expect(sendLater.map(\.id) == ["inAnHour", "tomorrowMorning", "tomorrowAfternoon", "monday", "pickDate"])
+    }
+
     @Test func weekendPresetIsHiddenOnTheWeekend() {
         let saturday = utc("2026-10-17T10:00:00Z")
         let titles = TimePresets(timeZone: zone).presets(for: .remind, now: saturday).map(\.title)

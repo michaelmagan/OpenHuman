@@ -106,7 +106,11 @@ enum PhoneSheet: Identifiable, Hashable {
     var id: String { kind.rawValue }
 
     var style: Style { kind.style }
-    var detents: Set<PresentationDetent> { kind.detents }
+    var detents: Set<PresentationDetent> {
+        // Why: Remind me carries the condition toggle and the current reminder; at half height they fall below the fold
+        if case .timePicker(let request) = self, request.purpose == .remind { return [.large] }
+        return kind.detents
+    }
 }
 
 extension PhoneSheet.Kind {

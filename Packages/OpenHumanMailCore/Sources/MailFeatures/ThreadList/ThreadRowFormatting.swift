@@ -155,12 +155,21 @@ public struct ThreadRowFormatting: Sendable {
     /// When a row's reminder is due: one held in Gmail labels, or one not yet moved off this device.
     public static func reminderDue(_ row: ThreadRow) -> Date? { row.reminderAt ?? row.snoozedUntil }
 
+    /// In Reminders, where the due time goes on a reminder whose return time is not known.
+    public static let noReminderTimeTitle = String(localized: "No time")
+
+    /// True in Reminders for a row with no known return time; it shows `noReminderTimeTitle` styled as a due time.
+    public static func lacksReminderTime(_ row: ThreadRow, location: MailLocation) -> Bool {
+        location.isRemindersList && reminderDue(row) == nil
+    }
+
     public func dateColumn(_ row: ThreadRow, location: MailLocation, now: Date) -> (text: String, isUpcoming: Bool) {
         let upcoming: Date? = switch location {
         case .system(.snoozed), .system(.reminders): Self.reminderDue(row)
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
+        if Self.lacksReminderTime(row, location: location) { return (Self.noReminderTimeTitle, true) }
         if let upcoming, ReminderItem.isSomeday(upcoming) { return ("Someday", true) }
         if let upcoming { return (upcomingDate(upcoming, now: now, withTime: location.isRemindersList), true) }
         return (listDate(row.lastMessageAt, now: now), false)
@@ -303,8 +312,12 @@ public struct ThreadRowFormatting: Sendable {
         parts.append(sender(row).name)
         parts.append(subject(row) ?? String(localized: "No subject"))
         let date = dateColumn(row, location: location, now: now)
-        parts.append(date.isUpcoming ? String(localized: "until \(spokenDate(row, location: location, now: now, column: date.text))")
-                                     : spokenListDate(row.lastMessageAt, now: now))
+        if Self.lacksReminderTime(row, location: location) {
+            parts.append(String(localized: "no return time"))
+        } else {
+            parts.append(date.isUpcoming ? String(localized: "until \(spokenDate(row, location: location, now: now, column: date.text))")
+                                         : spokenListDate(row.lastMessageAt, now: now))
+        }
         if row.attachmentCount > 0 { parts.append(ThreadRowIndicator.attachment.spoken) }
         for indicator in Self.indicators(for: row, location: location, now: now, muted: muted) where indicator != .attachment {
             parts.append(indicator.spoken)

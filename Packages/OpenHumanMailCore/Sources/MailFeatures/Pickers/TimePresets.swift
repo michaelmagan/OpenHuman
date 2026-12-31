@@ -122,6 +122,10 @@ public struct TimePresets: Sendable {
             items.append(("tomorrowAfternoon", "Tomorrow afternoon", local(day(1), hour: defaults.afternoonHour, fallback: now)))
             items.append(("monday", "Monday", morningOf(nextWeekday(2))))
         }
+        // Why: on a Friday "Tomorrow morning" can land on the same moment as "This weekend" or, with
+        // Weekdays only, "Next week"; the earlier, more specific row wins.
+        var seen = Set<Date>()
+        items = items.filter { item in item.2.map { seen.insert($0).inserted } ?? true }
         items.append(("pickDate", "Pick a date…", nil))
         return items.enumerated().map { TimePreset(id: $1.0, number: $0 + 1, title: $1.1, date: $1.2) }
     }

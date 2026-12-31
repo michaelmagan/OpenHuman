@@ -104,6 +104,21 @@ private let labels: [Int64: LabelInfo] = [
     #expect(scheduled == "OCT 18", "other lists keep the short date")
 }
 
+@Test func theRemindersListSaysNoTimeForAReminderWithoutAReturnTime() {
+    let unknown = row()
+    let shown = format.dateColumn(unknown, location: .system(.reminders), now: now)
+    #expect(shown.text == ThreadRowFormatting.noReminderTimeTitle && shown.text == "No time")
+    #expect(shown.isUpcoming, "styled like a due time, not the grey last-message time")
+    #expect(format.dateColumn(unknown, location: .system(.snoozed), now: now).text == "No time")
+    let inbox = format.dateColumn(unknown, location: .system(.inbox), now: now)
+    #expect(inbox.text == format.listDate(unknown.lastMessageAt, now: now) && !inbox.isUpcoming,
+            "other lists keep the last message")
+    let scheduled = format.dateColumn(unknown, location: .system(.scheduled), now: now)
+    #expect(!scheduled.isUpcoming, "only Reminders says No time")
+    let spoken = format.accessibilityLabel(unknown, chips: [], location: .system(.reminders), now: now, includeSnippet: false)
+    #expect(spoken.contains("no return time") && !spoken.contains("until"), "\(spoken)")
+}
+
 @Test func voiceOverReadsTheWholeRow() {
     let context = ThreadRowChipContext(location: .system(.inbox), labels: labels)
     let r = row(important: true, categories: [10], labels: [20], starred: true, attachments: 1)

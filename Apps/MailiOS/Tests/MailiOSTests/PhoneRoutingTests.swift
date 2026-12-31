@@ -100,6 +100,13 @@ struct PhoneRoutingTests {
         }
     }
 
+    @Test func remindMeOpensFullHeightAndSendLaterCanStayHalf() {
+        let remind = PhoneSheet.timePicker(PhoneTimePickRequest(purpose: .remind, threads: []))
+        #expect(remind.detents == [.large])
+        let later = PhoneSheet.timePicker(PhoneTimePickRequest(purpose: .sendLater, threads: []))
+        #expect(later.detents == [.medium, .large])
+    }
+
     @Test func identityIsTheDestinationNotItsPayload() {
         #expect(PhoneSheet.settings(nil).id == PhoneSheet.settings(.general).id)
         #expect(PhoneSheet.dayContext(Date(timeIntervalSince1970: 0)).id == PhoneSheet.dayContext(Date()).id)
