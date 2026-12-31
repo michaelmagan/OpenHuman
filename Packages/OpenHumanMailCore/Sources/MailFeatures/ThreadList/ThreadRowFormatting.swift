@@ -126,8 +126,12 @@ public struct ThreadRowFormatting: Sendable {
 
     public func upcomingDate(_ date: Date, now: Date, withTime: Bool = false) -> String {
         let text = spokenUpcomingDate(date, now: now, withTime: withTime)
-        guard !calendar.isDate(date, inSameDayAs: now), Self.isLatinScript(text) else { return text }
-        return text.uppercased(with: locale)
+        guard !calendar.isDate(date, inSameDayAs: now) else { return text }
+        return columnCased(text)
+    }
+
+    private func columnCased(_ text: String) -> String {
+        Self.isLatinScript(text) ? text.uppercased(with: locale) : text
     }
 
     /// `withTime` adds the time to every day, as a reminder's due time ("Tomorrow 8:00 AM", "Oct 14 8:00 AM").
@@ -169,8 +173,8 @@ public struct ThreadRowFormatting: Sendable {
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
-        if Self.lacksReminderTime(row, location: location) { return (Self.noReminderTimeTitle, true) }
-        if let upcoming, ReminderItem.isSomeday(upcoming) { return ("Someday", true) }
+        if Self.lacksReminderTime(row, location: location) { return (columnCased(Self.noReminderTimeTitle), true) }
+        if let upcoming, ReminderItem.isSomeday(upcoming) { return (columnCased("Someday"), true) }
         if let upcoming { return (upcomingDate(upcoming, now: now, withTime: location.isRemindersList), true) }
         return (listDate(row.lastMessageAt, now: now), false)
     }
@@ -350,7 +354,8 @@ public struct ThreadRowFormatting: Sendable {
         case .system(.scheduled): row.scheduledSendAt
         default: nil
         }
-        guard let upcoming, !ReminderItem.isSomeday(upcoming) else { return column }
+        guard let upcoming else { return column }
+        if ReminderItem.isSomeday(upcoming) { return "Someday" }
         return spokenUpcomingDate(upcoming, now: now, withTime: location.isRemindersList)
     }
 

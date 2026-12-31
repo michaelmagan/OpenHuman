@@ -107,9 +107,9 @@ private let labels: [Int64: LabelInfo] = [
 @Test func theRemindersListSaysNoTimeForAReminderWithoutAReturnTime() {
     let unknown = row()
     let shown = format.dateColumn(unknown, location: .system(.reminders), now: now)
-    #expect(shown.text == ThreadRowFormatting.noReminderTimeTitle && shown.text == "No time")
+    #expect(shown.text == "NO TIME" && ThreadRowFormatting.noReminderTimeTitle == "No time")
     #expect(shown.isUpcoming, "styled like a due time, not the grey last-message time")
-    #expect(format.dateColumn(unknown, location: .system(.snoozed), now: now).text == "No time")
+    #expect(format.dateColumn(unknown, location: .system(.snoozed), now: now).text == "NO TIME")
     let inbox = format.dateColumn(unknown, location: .system(.inbox), now: now)
     #expect(inbox.text == format.listDate(unknown.lastMessageAt, now: now) && !inbox.isUpcoming,
             "other lists keep the last message")

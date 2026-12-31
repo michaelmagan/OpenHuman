@@ -83,7 +83,7 @@ final class RecordingPrinter: ConversationPrinting {
                             isImportant: false, userLabelIDs: [], lastMessageAt: fixedNow, sortAt: ReminderItem.someday,
                             reminderAt: ReminderItem.someday)
         let shown = ThreadRowFormatting().dateColumn(row, location: .system(.reminders), now: fixedNow)
-        #expect(shown.text == "Someday" && shown.isUpcoming)
+        #expect(shown.text == "SOMEDAY" && shown.isUpcoming)
     }
 
     @Test func quickQuoteKeepsTheAttributionAndQuotesOnlyTheSelection() {
