@@ -253,8 +253,8 @@ private final class RealLaunch {
     let transport = DenyListTransport(wrapping: wire)
     let api = "https://gmail.googleapis.com/gmail/v1/users/me/"
     let denied: [(String, String)] = [
-        ("DELETE", "messages/m1"), ("DELETE", "threads/t1"), ("POST", "messages/batchDelete"), ("DELETE", "labels/Label_1"),
-        ("POST", "settings/filters"), ("POST", "settings/forwardingAddresses"), ("PUT", "settings/autoForwarding"),
+        ("DELETE", "messages/m1"), ("DELETE", "threads/t1"), ("POST", "messages/batchDelete"), ("DELETE", "labels/INBOX"),
+        ("PATCH", "labels/SENT"), ("POST", "settings/filters"), ("POST", "settings/forwardingAddresses"), ("PUT", "settings/autoForwarding"),
         ("POST", "settings/delegates"), ("POST", "settings/sendAs"), ("PUT", "settings/vacation"), ("DELETE", "trash"),
     ]
     for (method, path) in denied {
